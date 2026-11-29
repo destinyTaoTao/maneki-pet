@@ -70,9 +70,10 @@ function mapLifecycleHook(host: "claude-code" | "codex", raw: Record<string, unk
       summary = cleanText(raw.tool_name) ? `等待确认 ${cleanText(raw.tool_name)}` : "等待权限确认";
       break;
     case "Notification": {
-      const msg = cleanText(raw.message) ?? cleanText(raw.title);
+      if (host !== "claude-code" || (raw.notification_type !== undefined &&
+        !["permission_prompt", "idle_prompt", "elicitation_dialog"].includes(String(raw.notification_type)))) return null;
       phase = "waiting_input";
-      summary = msg ?? "等待你关注";
+      summary = "等待你关注";
       break;
     }
     case "Interrupt":
@@ -134,7 +135,7 @@ export async function runHookCommand(argv: string[]): Promise<void> {
     const { values, positionals } = parseArgs({
       args: argv.slice(1),
       allowPositionals: true,
-      options: { "token-file": { type: "string" } },
+      options: { "token-file": { type: "string" }, "maneki-managed": { type: "boolean" } },
     });
     const tokenFile = values["token-file"] ?? process.env.MANEKI_TOKEN_FILE;
     if (!tokenFile || positionals.length > (target === "codex" ? 1 : 0)) return;

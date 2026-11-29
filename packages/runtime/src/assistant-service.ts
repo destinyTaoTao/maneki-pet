@@ -71,6 +71,7 @@ export interface AssistantServiceOptions {
   now?: () => number;
   expressionState?: () => string;
   observations?: () => SessionObservationSource[];
+  observationReport?: () => { host: string; receivedAt: number } | undefined;
 }
 
 /**
@@ -138,6 +139,7 @@ export class AssistantService {
       todos: this.store.todos(),
       reminders: this.store.reminders(),
       messages: this.store.messages(Number.MAX_SAFE_INTEGER, 24),
+      observationReport: this.deps.observationReport?.(),
       ...(this.deps.observations ? { observations: this.deps.observations() } : {}),
     };
   }

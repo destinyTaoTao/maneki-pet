@@ -1,5 +1,5 @@
 import type { CompanionUtterance } from "@maneki-pet/core";
-type BubbleValue = { utteranceId:string; text:string; mode:"automatic"|"manual"|"important"|"external"; utterance?:CompanionUtterance };
+type BubbleValue = { utteranceId:string; text:string; mode:"automatic"|"manual"|"important"|"external"; utterance?:CompanionUtterance; openWatchdog?: () => void };
 /** 单槽气泡的定时器属于其展示实例，不影响后继内容。 */
 export class CompanionBubble {
   private current:BubbleValue|null=null; private timer:ReturnType<typeof setTimeout>|undefined; private busy=false;
@@ -10,6 +10,15 @@ export class CompanionBubble {
     if(utterance.actionId)this.deps.playAction(utterance.actionId);return true;
   }
   showImportant(id:string,text:string):void {if(!this.busy&&this.current?.mode!=="manual")this.replace({utteranceId:id,text,mode:"important"},4000);}
+  showWaiting(id: string, text: string, openWatchdog: () => void): boolean {
+    if (this.busy || this.current?.mode === "manual" ||
+      (this.current?.mode === "important" && !this.current.openWatchdog)) return false;
+    this.replace({ utteranceId: id, text, mode: "important", openWatchdog }, 6000);
+    return true;
+  }
+  dropWaiting(): void {
+    if (this.current?.openWatchdog) this.dismiss(this.current.utteranceId);
+  }
   showExternal(id:string,text:string,duration:number):void {
     if (!this.busy && (!this.current || this.current.mode === "automatic" || this.current.mode === "external")) {
       this.replace({utteranceId:id,text,mode:"external"},duration);

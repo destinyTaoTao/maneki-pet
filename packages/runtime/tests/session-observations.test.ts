@@ -13,9 +13,10 @@ function setup() {
   let now = 1000;
   const active = new Set(["owner", "other"]);
   const publish = vi.fn();
-  const feed = new SessionObservations({ active: (client) => active.has(client), publish, now: () => now });
+  const onWaitingInput = vi.fn();
+  const feed = new SessionObservations({ active: (client) => active.has(client), publish, onWaitingInput, now: () => now });
   feeds.push(feed);
-  return { feed, active, publish, advance: (ms: number) => { now += ms; } };
+  return { feed, active, publish, onWaitingInput, advance: (ms: number) => { now += ms; } };
 }
 
 it("A 等待与 B 完成分别保留，完整 ID 和项目目录名可定位", () => {
@@ -144,4 +145,44 @@ it("跨来源仅取最近八条等待观测，截断只取决于在线数据", (
   expect(result.partialSessions).toBe(true);
   feed.report("other", { ...report(2, []), connected: false, truncated: true });
   expect(feed.briefing()).toMatchObject({ partialSessions: false, onlineSources: 1, offlineSources: 1 });
+});
+
+it("事件等待持续八小时，工作状态仍在三十分钟过期", () => {
+  const { feed, advance } = setup();
+  feed.reportEvent("owner", { host: "codex", sessionId: "wait", projectName: "alpha", phase: "waiting_input" });
+  feed.reportEvent("owner", { host: "codex", sessionId: "work", projectName: "beta", phase: "working" });
+  advance(30 * 60_000 + 1);
+  expect(feed.aggregatePetState()).toBe("waiting_input");
+  expect(feed.briefing()).toMatchObject({ onlineSources: 1, activeCount: 0, waiting: [{ sessionId: "wait" }] });
+  expect(feed.snapshot()[0]?.sessions.map((row) => row.sessionId)).toEqual(["wait"]);
+  advance(7.5 * 60 * 60_000);
+  expect(feed.aggregatePetState()).toBeNull();
+  expect(feed.snapshot()).toEqual([]);
+});
+
+it("快照和 Hook 的新等待独立通知，同宿主和会话合并", () => {
+  const { feed, onWaitingInput } = setup();
+  const dsh = { host: "dsh", sessionId: "session-A", projectName: "project-A", phase: "waiting_input" };
+  feed.report("owner", report());
+  feed.report("owner", report(2));
+  feed.reportEvent("other", dsh);
+  feed.reportEvent("other", { ...dsh, host: "codex", projectName: "other-project" });
+  feed.reportEvent("other", { ...dsh, host: "codex", projectName: "other-project" });
+  expect(onWaitingInput.mock.calls.map(([event]) => [event.host, event.sessionId, event.waitingCount]))
+    .toEqual([["dsh", "session-A", 1], ["codex", "session-A", 2]]);
+});
+
+it("忽略只影响选定观测，同阶段心跳不恢复，阶段变化后重新显示", () => {
+  const { feed, onWaitingInput } = setup();
+  feed.report("owner", report());
+  const selection = { clientId: "owner", sourceId, host: "dsh", sessionId: "session-A", sequence: 1 };
+  expect(() => feed.dismiss({ ...selection, sequence: 0 })).toThrow("observation_changed");
+  feed.dismiss(selection);
+  feed.report("owner", report(2));
+  expect(feed.briefing().waiting).toEqual([]);
+  expect(feed.snapshot()[0]?.sessions.map((row) => row.sessionId)).toEqual(["session-B"]);
+  feed.report("owner", report(3, rows("working", 2)));
+  feed.report("owner", report(4, rows("waiting_input", 3)));
+  expect(onWaitingInput).toHaveBeenCalledTimes(2);
+  expect(feed.briefing().waiting).toHaveLength(1);
 });

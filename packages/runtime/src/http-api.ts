@@ -240,6 +240,27 @@ export class LocalHttpApi {
       return;
     }
 
+    if (method === "POST" && url === "/v1/observations/dismiss") {
+      if (!hasScope(client, DESKTOP_SCOPE)) {
+        this.forbidden(res, "desktop scope required");
+        return;
+      }
+      if (!this.deps.observations) {
+        this.sendJson(res, 503, { error: "observations_unavailable" });
+        return;
+      }
+      const body = await this.readJson(req, res, 2048);
+      if (body === undefined) return;
+      try {
+        this.deps.observations.dismiss(body);
+        this.sendJson(res, 200, { dismissed: true });
+      } catch (error) {
+        if (!(error instanceof ObservationReportError)) throw error;
+        this.sendJson(res, error.status, { error: error.message });
+      }
+      return;
+    }
+
     // ---- Work Briefing ----
     if (method === "GET" && url === "/v1/briefing") {
       if (!hasAnyScope(client, BRIEFING_SCOPE, DESKTOP_SCOPE, ASSISTANT_SCOPE, ADMIN_SCOPE)) {

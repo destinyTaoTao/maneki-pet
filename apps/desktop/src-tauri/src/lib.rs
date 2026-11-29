@@ -1,4 +1,5 @@
 mod assistant_control;
+mod autostart;
 mod desktop_credential;
 mod interaction;
 mod companion_power;
@@ -327,6 +328,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            autostart::autostart_enabled,
+            autostart::set_autostart,
             runtime_info,
             companion_window_visible,
             companion_power::companion_power_generation,

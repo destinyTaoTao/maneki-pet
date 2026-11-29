@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -21,6 +21,14 @@ afterEach(async () => {
 });
 
 describe("Hook 事件映射", () => {
+  it("Claude Code 仅接受等待通知且不转发通知正文", () => {
+    const raw = { hook_event_name: "Notification", session_id: "s1", message: "private" };
+    expect(mapClaudeCodeHook({ ...raw, notification_type: "auth_success" })).toBeNull();
+    for (const notification_type of ["permission_prompt", "idle_prompt", "elicitation_dialog", undefined]) {
+      expect(mapClaudeCodeHook({ ...raw, notification_type })).toMatchObject({ phase: "waiting_input", summary: "等待你关注" });
+    }
+    expect(mapCodexHook(raw)).toBeNull();
+  });
   it("正确映射 Claude Code 与 Codex 生命周期事件", () => {
     const waiting = mapClaudeCodeHook({
       hook_event_name: "PermissionRequest",
@@ -169,3 +177,31 @@ describe("统一 CLI 配对、Hook 上报与单 MCP 桥集成", () => {
     expect(JSON.parse(revoke.stdout).name).toBe("orca-bot");
   });
 });
+
+it("setup 备份原始配置，重复安装幂等，卸载保留其他处理器", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "maneki setup fixture-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const configDir = join(dir, "runtime"), hostDir = join(dir, "host");
+  mkdirSync(hostDir);
+  const settings = join(hostDir, "hooks.json");
+  const existing = { description: "existing", hooks: { Stop: [{ hooks: [{ type: "command", command: "echo existing" }] }] } };
+  const original = JSON.stringify(existing);
+  writeFileSync(settings, original);
+  const runtime = await startRuntime({ configDir });
+  cleanups.push(() => runtime.stop());
+  const run = (...args: string[]) => execFileAsync(process.execPath, [CLI_BIN, "setup", "codex", ...args], {
+    env: { ...process.env, CODEX_HOME: hostDir, MANEKI_CONFIG_DIR: configDir, MANEKI_RUNTIME_PORT: String(runtime.port) },
+  });
+  await run();
+  const installed = readFileSync(settings, "utf8");
+  expect(JSON.parse(installed).hooks.Stop).toHaveLength(2);
+  expect(JSON.parse(installed).hooks.Stop[1].hooks[0].command).toContain(" --maneki-managed");
+  const backup = readdirSync(hostDir).find((file) => file.endsWith(".bak"))!;
+  expect(readFileSync(join(hostDir, backup), "utf8")).toBe(original);
+  await run("--check");
+  await run();
+  expect(readFileSync(settings, "utf8")).toBe(installed);
+  expect(readdirSync(hostDir).filter((file) => file.endsWith(".bak"))).toHaveLength(1);
+  await run("--uninstall");
+  expect(JSON.parse(readFileSync(settings, "utf8"))).toEqual(existing);
+}, 15_000);

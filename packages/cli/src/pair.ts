@@ -12,7 +12,7 @@ import {
   type ExternalScope,
 } from "@maneki-pet/runtime";
 
-function defaultConfigDir(): string {
+export function defaultConfigDir(): string {
   if (process.env.MANEKI_CONFIG_DIR) return process.env.MANEKI_CONFIG_DIR;
   if (process.platform === "win32" && process.env.APPDATA) {
     return join(process.env.APPDATA, "com.manekipet.desktop", "runtime");
@@ -20,7 +20,7 @@ function defaultConfigDir(): string {
   return join(homedir(), ".maneki-pet", "runtime");
 }
 
-function defaultPort(): number {
+export function defaultPort(): number {
   const fromEnv = process.env.MANEKI_RUNTIME_PORT;
   if (fromEnv && /^[1-9]\d{0,4}$/.test(fromEnv) && Number(fromEnv) <= 65535) return Number(fromEnv);
   return 18100;

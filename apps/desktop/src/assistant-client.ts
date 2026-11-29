@@ -3,6 +3,7 @@ import type {
   PersonalTodo,
   PersonalReminder,
   SessionObservationSource,
+  ObservationHost,
   CompanionPreferences,
 } from "@maneki-pet/core";
 import { readBounded } from "./bounded-fetch.js";
@@ -18,6 +19,7 @@ export interface AssistantSnapshot {
   reminders: PersonalReminder[];
   settings: AssistantSettingsView;
   observations?: SessionObservationSource[];
+  observationReport?: { host: ObservationHost; receivedAt: number };
 }
 
 export interface PairedClient {

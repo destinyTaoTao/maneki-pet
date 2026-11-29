@@ -1,5 +1,8 @@
 import { CompanionPowerGuard } from "./companion-power.js";
 import {
+  observationHostLabel,
+  observationHosts,
+  type ObservationHost,
   petStates,
   validatePetPack,
   type PetPack,
@@ -160,6 +163,9 @@ quickMenu.append(quickCaption,quickDndLabel,quickWatch,quickAll);
 assistantHost.append(quickMenu);
 let runtimeToken: string | undefined;
 let runtimeDnd = true;
+let pendingWaiting: runtimeClient.RuntimeEvent | undefined;
+let waitingTimer: ReturnType<typeof setTimeout> | undefined;
+let lastWaitingAt = -Infinity;
 let latestExpression: PetState = "idle";
 let companionClient:CompanionClient|undefined;
 let companionPresence:CompanionPresence|undefined;
@@ -264,7 +270,15 @@ companionBubble=new CompanionBubble({
     companionPresence?.setBusy("important",value?.mode==="important" || value?.mode==="external");
     if(!value){delete status.dataset.interactive;return;}
     const text=document.createElement("span");text.textContent=value.text;status.append(text);
-    if(value.utterance){
+    if (value.openWatchdog) {
+      status.dataset.interactive = "true";
+      const open = document.createElement("button");
+      open.type = "button";
+      open.textContent = uiText.openWatchdog;
+      open.addEventListener("click", value.openWatchdog);
+      status.replaceChildren(open);
+      open.textContent = `${value.text} · ${uiText.openWatchdog}`;
+    } else if(value.utterance){
       status.dataset.interactive="true";
       const close=document.createElement("button");close.type="button";close.textContent=assistantText.companionClose;close.addEventListener("click",()=>companionBubble?.dismiss(value.utteranceId));status.append(close);
     } else delete status.dataset.interactive;
@@ -608,9 +622,46 @@ function showFeedback(text:string):void {
   if(companionBubble){companionBubble.showFeedback(crypto.randomUUID(),text);return;}
   showBubble(text);
 }
+function clearWaitingNotice(): void {
+  clearTimeout(waitingTimer);
+  waitingTimer = undefined;
+  pendingWaiting = undefined;
+  companionBubble?.dropWaiting();
+}
+
+function queueWaitingNotice(event: runtimeClient.RuntimeEvent): void {
+  if (runtimeDnd) return;
+  pendingWaiting = event;
+  if (waitingTimer !== undefined) return;
+  const show = () => {
+    waitingTimer = undefined;
+    const latest = pendingWaiting;
+    pendingWaiting = undefined;
+    if (!latest || runtimeDnd) return;
+    const { host, projectName, waitingCount } = latest.payload;
+    if (!observationHosts.includes(host as ObservationHost) || typeof projectName !== "string" ||
+      typeof waitingCount !== "number" || !Number.isSafeInteger(waitingCount) || waitingCount < 1) return;
+    const origin = observationHostLabel[host as ObservationHost];
+    const count = waitingCount > 1 ? uiText.waitingCount(waitingCount) : "";
+    const text = uiText.sessionWaiting(origin, projectName, count);
+    if (companionBubble?.showWaiting(latest.eventId, text, () => {
+      companionBubble?.dismiss(latest.eventId);
+      void openAssistant(undefined, "sessions").catch(() => showBubble(uiText.runtimeUnavailable));
+    })) {
+      lastWaitingAt = performance.now();
+      player.playAction("wave");
+    }
+  };
+  const delay = 900 - (performance.now() - lastWaitingAt);
+  if (delay > 0) waitingTimer = setTimeout(show, delay);
+  else show();
+}
+window.addEventListener("pagehide", clearWaitingNotice, { once: true });
+
 function setRuntimeDnd(enabled: boolean): void {
   runtimeDnd = enabled;
   if (enabled) {
+    clearWaitingNotice();
     companionBubble?.dropAutomatic();
     companionBubble?.dropExternal();
   }
@@ -685,15 +736,10 @@ async function connectRuntime(): Promise<void> {
     void refreshRuntimePanel(token);
   });
   let stateRevision = 0;
-  const applyExpressionState = (state: unknown, live = false): void => {
+  const applyExpressionState = (state: unknown): void => {
     if (typeof state === "string" && petStates.includes(state as PetState)) {
-      const enteredWaiting = state === "waiting_input" && latestExpression !== state;
       latestExpression = state as PetState;
       player.setState(latestExpression);
-      if (live && enteredWaiting && !runtimeDnd) {
-        player.playAction("wave");
-        showBubble(uiText.sessionWaiting);
-      }
       stateSelect.value = state;
     }
   };
@@ -702,7 +748,11 @@ async function connectRuntime(): Promise<void> {
     (event) => {
       if (event.kind === "expression.state") {
         stateRevision += 1;
-        applyExpressionState(event.payload.state, true);
+        applyExpressionState(event.payload.state);
+        return;
+      }
+      if (event.kind === "observations.waiting") {
+        queueWaitingNotice(event);
         return;
       }
       if (event.kind === "expression.say") {

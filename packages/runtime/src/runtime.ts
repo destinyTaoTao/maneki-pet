@@ -138,6 +138,9 @@ export async function startRuntime(options: RuntimeOptions): Promise<StartedRunt
       onAggregateState: (state) => {
         expressions.setObservedState(state);
       },
+      onWaitingInput: (notice) => {
+        if (!dnd.get()) feed.publish("observations.waiting", notice);
+      },
       onCompleted: () => {
         const now = Date.now();
         if (now < nextCompletionNoticeAt || dnd.get() || expressions.current() === "waiting_input") return;
@@ -172,6 +175,7 @@ export async function startRuntime(options: RuntimeOptions): Promise<StartedRunt
       },
       expressionState: () => expressions.current(),
       observations: () => observations.snapshot(),
+      observationReport: () => observations.latestReport(),
     });
     cleanup.assistant = () => assistant.stop();
 

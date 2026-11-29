@@ -219,6 +219,7 @@ pub fn dispatch_cli() -> bool {
             return Ok(serde_json::json!({"registered": true}));
         }
         if action == "unregister" {
+            super::autostart::set_autostart(false).map_err(|_| "autostart_cleanup_failed".to_string())?;
             return Ok(serde_json::json!({"unregistered": unregister_installation()?}));
         }
         if !["connect", "pair", "status", "show", "assistant", "quit"].contains(&action) {

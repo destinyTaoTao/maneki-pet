@@ -97,7 +97,7 @@ Runtime 在内存中维护按 `clientId + sourceId` 隔离的会话观察表，�
   - `thinking` 和 `working` 保留 30 分钟，`waiting_input` 保留 8 小时，终态保留 10 分钟。事件来源只要还有有效会话就在线。
   - 新观测更新阶段；较旧事件不得覆盖新阶段。聚合状态控制持续动画。
   - 进入等待时按 `(host, sessionId)` 去重，两种上报模式都参与。Runtime 在勿扰关闭时向桌面推送 `observations.waiting`，携带 `host`、`projectName`、`sessionId`、可选 `summary` 与去重后的 `waitingCount`。桌面合并短时间内的提示，招手并显示可打开守夜看板的气泡。聚合状态变化不触发提示。
-  - 桌面通过 `POST /v1/observations/dismiss`（`desktop` scope）提交 `clientId / sourceId / sessionId / sequence` 忽略指定观测。若状态已改变则请求冲突。仍处于同一阶段的后续上报不会恢复该条目，阶段变化后重新显示。忽略只影响本机视图、聚合与简报。看板提供复制定位信息与最近一次接受上报的宿主和接收时间。
+  - 桌面通过 `POST /v1/observations/dismiss`（`desktop` scope）提交 `clientId / sourceId / host / sessionId / sequence` 忽略指定观测。若状态已改变则请求冲突。仍处于同一阶段的后续上报不会恢复该条目，阶段变化后重新显示。忽略只影响本机视图、聚合与简报。看板提供复制定位信息与最近一次会话更新的宿主和接收时间。
 
 ### 4.2 全量快照上报（`POST /v1/observations/sessions`，需 `observe`）
 

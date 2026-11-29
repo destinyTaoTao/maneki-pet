@@ -210,6 +210,8 @@ export class WsHub {
       const event=message.event as RuntimeEvent|undefined;
       if(event?.kind==="assistant.companion"&&(!audience||Buffer.byteLength(text)>16384))continue;
       if(event?.kind.startsWith("assistant.")&&!scopes?.some(s=>s==="assistant"||s==="desktop"))continue;
+      if (event?.kind === "observations.waiting" && !scopes?.includes("desktop") &&
+          !(scopes?.includes("settings") && scopes.includes("notify"))) continue;
       if(!event?.kind.startsWith("assistant.")&&!scopes?.some(s=>s===EXPRESS_SCOPE||s==="desktop"))continue;
       this.send(connection.socket, text);
     }

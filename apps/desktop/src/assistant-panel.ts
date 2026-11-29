@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import {
   assistantCall, assistantToken, localCall, AssistantClientError,
   type AssistantSettingsView, type AssistantSnapshot, type PairedClient,
@@ -411,6 +412,8 @@ export function createAssistantPanel(
   function renderSessions(): void {
     const view = views.get("sessions")!;
     view.replaceChildren();
+    const last = snapshot?.observationReport;
+    if (last) view.append(el("p", `${t.lastObservation} ${observationHostLabel[last.host]} · ${new Date(last.receivedAt).toLocaleString("zh-CN")}`));
     const sources = snapshot?.observations ?? [];
     if (!sources.length) {
       view.append(el("p", snapshot ? t.noSessions : t.loading));
@@ -425,14 +428,31 @@ export function createAssistantPanel(
     for (const { source, session } of rows.slice(0, 20)) {
       const card = el("article");
       card.dataset.phase = source.connected ? session.phase : "offline";
-      const hostName = observationHostLabel[session.host ?? source.host ?? "dsh"];
+      const host = session.host ?? source.host ?? "dsh";
+      const hostName = observationHostLabel[host];
       const phase = sessionPhaseText[session.phase];
       card.append(el("small", hostName), el("strong", session.projectName || t.unknownProject),
         el("p", source.connected ? phase : `${t.offline} · ${phase}`));
       if (session.summary) card.append(el("p", session.summary));
       const meta = el("small", new Date(session.observedAt).toLocaleString("zh-CN"));
       meta.title = session.sessionId;
-      card.append(meta);
+      const copy = button(t.copyLocation, () => void perform(async () => {
+        await navigator.clipboard.writeText(`${hostName} / ${session.projectName} / ${session.sessionId}`)
+          .catch(() => { throw new AssistantClientError("observation_copy_failed"); });
+        notice.textContent = t.locationCopied;
+      }));
+      const dismiss = button(t.dismissObservation, () => {
+        dismiss.disabled = true;
+        void perform(async () => {
+          try {
+            await localCall(token!, "/observations/dismiss", {
+              clientId: source.clientId, sourceId: source.sourceId, host,
+              sessionId: session.sessionId, sequence: session.sequence,
+            });
+          } finally { await refresh(); }
+        }).finally(() => { dismiss.disabled = false; });
+      });
+      card.append(meta, copy, dismiss);
       view.append(card);
     }
     if (!rows.length) view.append(el("p", t.noSessions));
@@ -441,6 +461,25 @@ export function createAssistantPanel(
 
   const settings = views.get("settings")!;
   const dnd = check(t.dnd, false);
+  const autostart = check(t.autostart, false);
+  autostart.input.disabled = true;
+  let autostartUpdating = false;
+  autostart.input.addEventListener("change", () => {
+    const enabled = autostart.input.checked;
+    autostartUpdating = true;
+    autostart.input.disabled = true;
+    void perform(async () => {
+      try {
+        autostart.input.checked = await invoke<boolean>("set_autostart", { enabled });
+      } catch {
+        autostart.input.checked = await invoke<boolean>("autostart_enabled").catch(() => !enabled);
+        throw new AssistantClientError("autostart_failed");
+      } finally {
+        autostartUpdating = false;
+        autostart.input.disabled = false;
+      }
+    });
+  });
   const murmur = check(t.companionEnabled, false);
   const companionStatus = el("p");
   const snooze = button(t.companionSnooze, () => void perform(snoozeCompanion));
@@ -448,7 +487,7 @@ export function createAssistantPanel(
   const appearanceBlock = el("section");
   appearanceBlock.className = "assistant-appearance";
   appearanceBlock.append(el("h2", t.appearanceTitle), appearance);
-  settings.append(el("h2", t.preferences), dnd.label, murmur.label, snooze,
+  settings.append(el("h2", t.preferences), dnd.label, autostart.label, murmur.label, snooze,
     button(t.companionSay, () => void perform(companion.say)), companionStatus,
     el("h2", t.pairedClients), partners, appearanceBlock);
   dnd.input.disabled = true;
@@ -488,11 +527,16 @@ export function createAssistantPanel(
   async function refreshSettings(): Promise<void> {
     if (!token) return;
     const generation = ++clientsGeneration;
-    const [enabled, result] = await Promise.all([
+    const [enabled, result, startup] = await Promise.all([
       runtime.getDnd(token),
       localCall<{ clients: PairedClient[] }>(token, "/clients"),
+      invoke<boolean>("autostart_enabled").catch(() => undefined),
     ]);
     if (disposed || generation !== clientsGeneration) return;
+    if (!autostartUpdating) {
+      autostart.input.disabled = startup === undefined;
+      autostart.input.checked = startup ?? false;
+    }
     dnd.input.checked = enabled;
     dnd.input.disabled = false;
     const externalScopes = ["observe", "express", "briefing", "remind"];

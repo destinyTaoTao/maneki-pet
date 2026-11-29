@@ -19,7 +19,7 @@ corepack pnpm --filter @maneki-pet/desktop tauri build --no-bundle
 
 - **守夜**展示宿主、项目、会话阶段及摘要，优先显示在线且等待输入的会话。
 - **提醒与待办**可管理桌面的待办和单次提醒。外部客户端可通过 MCP 管理自己安排的单次和重复提醒。
-- **设置与形象**可换装、切换勿扰或轻陪伴，暂停自动碎碎念两小时，查看和撤销外部客户端授权。
+- **设置与形象**可换装、设置 Windows 登录启动、切换勿扰或轻陪伴，暂停自动碎碎念两小时，查看和撤销外部客户端授权。
 - **快捷指令**可试「哪个会话在等我」「待办：明天交周报」「半小时后提醒我休息」或「来一句」。
 
 ## 一条配对命令，一个 MCP 服务
@@ -45,9 +45,21 @@ node $cli pair orca-bot --preset bot
 
 `watchdog` 只允许上报，`bot` 允许表达、简报和提醒，`full` 包含两者。也可以用 `--scopes` 选取所需能力。工具列表随授权变化。凭证文件只交给对应的本机宿主。可在桌宠设置中撤销，或运行 `node $cli revoke orca-bot`。该客户端此前安排的提醒仍会照常触发。
 
-### Claude Code
+### 一键接入 Claude Code / Codex
 
-运行 `node $cli pair claude-code --preset watchdog`。将以下配置合入本机的 `~/.claude/settings.json`，将 CLI 与配对输出的 `tokenFile` 替换为实际路径。Hook 读取宿主标准输入中的事件。
+小招运行后，使用 CLI 生成独立的守夜凭证并合入用户级 Hooks：
+
+```powershell
+node $cli setup claude-code
+node $cli setup codex
+node $cli setup codex --check
+```
+
+更改前会备份已有配置。使用 `setup <宿主> --uninstall` 移除 Maneki 管理的 Hook。Codex 需要通过 `/hooks` 审阅并信任新 Hook。守夜页显示最近收到的更新，可复制会话定位信息，或忽略已无需处理的状态。
+
+### Claude Code 手动配置
+
+运行 `node $cli pair claude-code --preset watchdog`。将以下配置合入本机的 `~/.claude/settings.json`，将 CLI 与配对输出的 `tokenFile` 替换为实际路径。Hook 读取宿主标准输入中的事件。`Notification` 只上报等待类通知。已使用 `setup` 的用户可跳过手动配置。
 
 ```json
 {
@@ -56,6 +68,7 @@ node $cli pair orca-bot --preset bot
     "PreToolUse": [{"hooks": [{"type": "command", "command": "node C:/src/maneki-pet/packages/cli/dist/main.js hook claude-code --token-file C:/Users/you/AppData/Roaming/com.manekipet.desktop/runtime/clients/claude-code.json"}]}],
     "PermissionRequest": [{"hooks": [{"type": "command", "command": "node C:/src/maneki-pet/packages/cli/dist/main.js hook claude-code --token-file C:/Users/you/AppData/Roaming/com.manekipet.desktop/runtime/clients/claude-code.json"}]}],
     "PostToolUse": [{"hooks": [{"type": "command", "command": "node C:/src/maneki-pet/packages/cli/dist/main.js hook claude-code --token-file C:/Users/you/AppData/Roaming/com.manekipet.desktop/runtime/clients/claude-code.json"}]}],
+    "Notification": [{"hooks": [{"type": "command", "command": "node C:/src/maneki-pet/packages/cli/dist/main.js hook claude-code --token-file C:/Users/you/AppData/Roaming/com.manekipet.desktop/runtime/clients/claude-code.json"}]}],
     "Stop": [{"hooks": [{"type": "command", "command": "node C:/src/maneki-pet/packages/cli/dist/main.js hook claude-code --token-file C:/Users/you/AppData/Roaming/com.manekipet.desktop/runtime/clients/claude-code.json"}]}]
   }
 }
@@ -63,7 +76,7 @@ node $cli pair orca-bot --preset bot
 
 需要从 Claude Code 调用小招提醒、简报等工具时，另外配对 `claude-bot --preset bot`，把前面的 MCP 对象放在本机 MCP 配置的 `mcpServers.maneki` 下。Hook 与 MCP 使用各自的凭证。 [Claude Code 配置文档](https://code.claude.com/docs/en/settings)
 
-### Codex
+### Codex 手动配置
 
 运行 `node $cli pair codex --preset watchdog`。将配对输出的 `tokenFile` 填入下方命令。若宿主支持 Codex 生命周期 Hooks，将下列配置合入本机 `~/.codex/hooks.json`，然后在 Codex 的 `/hooks` 中检查并信任对应脚本。权限事件只上报等候状态。
 

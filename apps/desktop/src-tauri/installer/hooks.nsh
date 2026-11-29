@@ -50,6 +50,7 @@ FunctionEnd
 !macro NSIS_HOOK_PREUNINSTALL
   Push "$INSTDIR"
   Call un.ManekiCheckPath
+  ; 原生注销只清除此安装路径拥有的登录启动项。
   ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --assistant unregister' $0
   ${If} $0 != 0
     SetErrorLevel 5
