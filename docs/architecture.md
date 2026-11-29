@@ -94,9 +94,10 @@ Runtime 在内存中维护按 `clientId + sourceId` 隔离的会话观察表，�
   - `summary`：可选纯文本，最多 120 字符，移除控制字符，展示时严格按纯文本转义
   - `observedAt`：可选 UTC 毫秒（缺省由 Runtime 取当前时钟；不得超前超过 60 秒）
 - **事件驱动生命周期（无需 15 秒心跳）**：
-  - 活跃阶段（`thinking` / `working` / `waiting_input`）在收到新事件后保持在线 **30 分钟**，超时无新事件自动标记来源或会话为过期（不作为“当前仍在等待”上报给简报）；
-  - 终态阶段（`completed` / `failed` / `cancelled`）保留 **10 分钟**供用户查看后自动清理，不阻断其他会话的 `waiting_input`；
-  - 同一 `(host, sessionId)` 的新事件直接覆盖更新状态与 `observedAt`；当存在任意在线 `waiting_input` 会话时，Runtime 自动向表现状态仲裁注入 `waiting_input` 意图（或由事件联动触发桌宠招手），用户点开或会话恢复工作/结束后自然回落。
+  - `thinking` 和 `working` 保留 30 分钟，`waiting_input` 保留 8 小时，终态保留 10 分钟。事件来源只要还有有效会话就在线。
+  - 新观测更新阶段；较旧事件不得覆盖新阶段。聚合状态控制持续动画。
+  - 进入等待时按 `(host, sessionId)` 去重，两种上报模式都参与。Runtime 在勿扰关闭时向桌面推送 `observations.waiting`，携带 `host`、`projectName`、`sessionId`、可选 `summary` 与去重后的 `waitingCount`。桌面合并短时间内的提示，招手并显示可打开守夜看板的气泡。聚合状态变化不触发提示。
+  - 桌面通过 `POST /v1/observations/dismiss`（`desktop` scope）提交 `clientId / sourceId / sessionId / sequence` 忽略指定观测。若状态已改变则请求冲突。仍处于同一阶段的后续上报不会恢复该条目，阶段变化后重新显示。忽略只影响本机视图、聚合与简报。看板提供复制定位信息与最近一次接受上报的宿主和接收时间。
 
 ### 4.2 全量快照上报（`POST /v1/observations/sessions`，需 `observe`）
 
@@ -138,11 +139,16 @@ stdio 桥读取 `MANEKI_RUNTIME_URL`（缺省 `http://127.0.0.1:18100`）与 `MA
 - `maneki hook codex`：读取 Codex 生命周期 Hook 的 stdin（含等待确认），或 `notify` 的回合完成 JSON 参数；同样快速超时、静默退出 0，不阻塞 Codex。
 - `maneki report --host <host> --session <id> --project <name> --phase <phase> [--summary <text>]`：通用单次上报命令，供 ZCode 或任意脚本使用。
 
+- `maneki setup <claude-code|codex>` 使用独立 `observe` 凭证配置用户级 Hook。仅修改各宿主的 JSON Hook 配置，变更前备份原文件，重复执行不产生重复条目。`--uninstall` 移除 Maneki 管理的 Hook，保留配置中其他条目及配对凭证。Codex Hook 仍遵循宿主的信任确认。
+- Claude Code `Notification` 接受 `permission_prompt`、`idle_prompt`、`elicitation_dialog`，以及无类型的兼容事件。其他类型忽略；通知正文不上报。
+
 ## 7. 桌面壳、提醒可靠性与模板轻陪伴
 
 - **桌面壳（Tauri v2）**：保留透明置顶窗、人物轮廓鼠标穿透、托盘（显示/穿透/勿扰/退出）、手动拖拽与边界夹取、动作包 v1 校验与 LRU 缓存、以及三色猫娘正式素材与配方。面板精简为 **守夜看板 / 提醒与待办 / 设置与形象** 三页；底部快捷输入框仅走确定性本地指令解析（设提醒、记待办、查进度、“来一句”），零 LLM 依赖。
 - **提醒调度与持久化**：保留 SQLite 单文件存储、单次提醒、每日/工作日/指定星期重复提醒、乐观锁 `version` 改期、幂等 `requestId`、每本地日单次认领防重投、勿扰延后与 Windows 原生通知投递。
 - **模板轻陪伴**：沿用 [ADR-0006](./adr/0006-template-first-companionship.md) 的原创模板、独立持久预算、暂停两小时/关闭、“来一句”及勿扰让位；系统提醒与等待输入事件优先级始终高于闲聊碎碎念。
+
+- **登录启动**：Windows 桌面在设置中显式开启后，登记当前安装路径的 HKCU Run 项，默认关闭。关闭开关和卸载只清理该安装拥有的登记。
 
 ## 8. 性能与安全预算
 
