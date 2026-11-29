@@ -1,6 +1,6 @@
 # 小招 · 拟人橘猫娘 v1 素材配方
 
-日期：2026-11-03。范围、外观方向、第一版设定图与三段试片观感均已由用户确认；全量 17 段动画覆盖七状态十动作，素材与 Windows release 功能检查通过。用户明确确认总预算 300 MiB、Runtime 75 MiB，保留原画质，固定场景资源采样符合新预算；正式默认 `xiaozhao-default@1.1.0` 已完成交付，附 MIT 授权。证据与剩余边界见[验收记录](../../../docs/audits/2026-11-03-catgirl-default-acceptance.md)，规范基线见 [architecture §3.1](../../../docs/architecture.md#31-动画与交互)。
+日期：2026-11-03。范围、外观方向、第一版设定图与三段试片观感均已由用户确认；全量 17 段动画覆盖七状态十动作，素材与 Windows release 功能检查通过。用户明确确认总预算 300 MiB、Runtime 75 MiB，保留原画质，固定场景资源采样符合新预算；正式默认 `xiaozhao-default@1.1.0` 已完成交付，附 MIT 授权。证据与剩余边界见[验收记录](../../../docs/audits/2026-11-03-catgirl-default-acceptance.md)，规范基线见 [桌面壳与动作包](../../../docs/architecture.md#7-桌面壳提醒可靠性与模板轻陪伴)。
 
 增量规格：[Spec #59：默认形象与首版动作包](https://github.com/destinyTaoTao/maneki-pet/issues/59)。
 

@@ -19,7 +19,7 @@
 ### 架构不变量
 
 1. **依赖向 Core 收敛**：`packages/core` 为纯 TypeScript，不依赖 UI、Node/Rust IO、SQLite 或宿主 SDK；`packages/runtime` 负责装配、持久化、鉴权与调度；`apps/desktop`（Shell）仅通过本机 HTTP/WS 与 Runtime 通信。
-2. **本机回环 + 最小授权**：Runtime 只监听 `127.0.0.1`，所有接口均校验 Host、Origin 白名单与可撤销 Bearer Token，按客户端 scope 分权。
+2. **本机回环 + 最小授权**：Runtime 只监听 `127.0.0.1`，请求校验 Host 与 Origin。除健康发现外，需要可撤销的 Bearer Token，并按 scope 分权。
 3. **外部内容即数据**：所有来自 Agent/Bot 的项目名、摘要、表达气泡、提醒正文一律作为不可信数据校验、截断并以纯文本渲染，禁止注入指令或修改策略。
 4. **单实例与明确生命周期**：每个配置目录仅运行一个 Runtime，Windows 由内核级文件句柄锁（Rust `napi-rs`）保证；关闭桌宠窗口或宿主插件不停止后台提醒调度，明确“退出助理”才结构化关闭并释放锁。
 5. **确定性主动打扰**：是否弹窗、冒泡或发系统通知完全由确定性规则（勿扰 + 冷却 + 配额预算）裁决。
@@ -77,7 +77,7 @@ Runtime 在内存中维护按 `clientId + sourceId` 隔离的会话观察表，�
   ```json
   {
     "host": "claude-code",
-    "sourceId": "optional-or-derived-uuid",
+    "sourceId": "claude-local",
     "sessionId": "session-123",
     "projectName": "maneki-pet",
     "phase": "waiting_input",
@@ -87,6 +87,7 @@ Runtime 在内存中维护按 `clientId + sourceId` 隔离的会话观察表，�
   ```
 - 字段约束：
   - `host`：`claude-code | codex | dsh | zcode | orca | custom`（必填）
+  - `sourceId`：可选，1–64 字符，允许字母、数字、下划线和连字符。默认按宿主生成 `hook-<host>`。
   - `sessionId`：1–160 字符 `[A-Za-z0-9_.:-]`（必填）
   - `projectName`：1–80 字符，不含路径分隔符或换行（必填）
   - `phase`：`thinking | working | waiting_input | completed | failed | cancelled`（必填）
@@ -114,7 +115,7 @@ Runtime 在内存中维护按 `clientId + sourceId` 隔离的会话观察表，�
 
 - `GET/POST /v1/expressions/state`：读/写当前来源的 15 秒状态租约（`idle | thinking | working | waiting_input | celebrating | error`），仲裁返回当前聚合 `PetState`。
 - `POST /v1/expressions/say`：`{ text, ttlMs? }`（`text` 1–160 字符纯文本，`ttlMs` 2000–15000 ms，受每秒/每分钟频率限额与勿扰控制），通过 WS 推送到已连接桌面壳展示气泡。
-- `POST /v1/expressions/play`：`{ action }`（仅允许当前动作包支持的合法动作 ID），触发一次性短动作后自动回到当前仲裁状态。
+- `POST /v1/expressions/play`：`{ action }`。Runtime 校验 ID 格式并投递事件。桌宠仅播放当前动作包中的动作，结束后回到仲裁状态。HTTP 受理不代表动作已播放。
 
 ### 5.2 唯一 MCP stdio 桥（`maneki mcp`）
 
@@ -133,7 +134,7 @@ stdio 桥读取 `MANEKI_RUNTIME_URL`（缺省 `http://127.0.0.1:18100`）与 `MA
 
 `maneki hook <claude-code|codex> --token-file <path>` 为单次 Hook 指定独立配对文件。显式路径优先，省略时沿用 `MANEKI_TOKEN_FILE`。配置在 hook 命令里，`notify` 的 JSON 参数仍可追加在其后。
 
-- `maneki hook claude-code`：从 stdin 读取 Claude Code Hook JSON，自动提取 `session_id`、`cwd` 目录名与 `hook_event_name`，映射到 `working` / `waiting_input` / `completed` 并上报 `/v1/observations/event`；Runtime 未运行或超时（< 1.5s）时静默降级退出 0，绝不阻塞 Claude Code 主流程。
+- `maneki hook claude-code`：从 stdin 读取 Claude Code Hook JSON，自动提取 `session_id`、`cwd` 目录名与 `hook_event_name`，映射会话阶段并上报 `/v1/observations/event`；Hook 入口计时最多 1.5 秒，离线或超时静默降级并退出 0。Node 进程启动开销单独测量。
 - `maneki hook codex`：读取 Codex 生命周期 Hook 的 stdin（含等待确认），或 `notify` 的回合完成 JSON 参数；同样快速超时、静默退出 0，不阻塞 Codex。
 - `maneki report --host <host> --session <id> --project <name> --phase <phase> [--summary <text>]`：通用单次上报命令，供 ZCode 或任意脚本使用。
 
