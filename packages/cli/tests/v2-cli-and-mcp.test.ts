@@ -1,0 +1,171 @@
+import { execFile } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { afterEach, describe, expect, it } from "vitest";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { startRuntime } from "@maneki-pet/runtime";
+import { mapClaudeCodeHook, mapCodexHook } from "../src/hooks.js";
+
+const execFileAsync = promisify(execFile);
+const CLI_BIN = resolve(import.meta.dirname, "../dist/main.js");
+
+const cleanups: Array<() => Promise<void> | void> = [];
+
+afterEach(async () => {
+  while (cleanups.length) {
+    await cleanups.pop()?.();
+  }
+});
+
+describe("Hook 事件映射", () => {
+  it("正确映射 Claude Code 与 Codex 生命周期事件", () => {
+    const waiting = mapClaudeCodeHook({
+      hook_event_name: "PermissionRequest",
+      session_id: "sess-abc",
+      cwd: "C:\\myProject\\maneki-pet",
+      tool_name: "Bash",
+    }, 1000);
+    expect(waiting).toEqual({
+      host: "claude-code",
+      sessionId: "sess-abc",
+      projectName: "maneki-pet",
+      phase: "waiting_input",
+      summary: "等待确认 Bash",
+      observedAt: 1000,
+    });
+
+    const codexDone = mapCodexHook({
+      type: "agent-turn-complete",
+      "thread-id": "thr-42",
+      cwd: "C:\\work\\backend",
+      "last-assistant-message": "已完成单测修复",
+    }, 2000);
+    expect(codexDone).toEqual({
+      host: "codex",
+      sessionId: "thr-42",
+      projectName: "backend",
+      phase: "completed",
+      summary: "Codex 回合已完成",
+      observedAt: 2000,
+    });
+  });
+});
+
+describe("统一 CLI 配对、Hook 上报与单 MCP 桥集成", () => {
+  it("Runtime 离线时 maneki hook 静默退出 0，绝不阻塞宿主", async () => {
+    const { stdout, stderr } = await execFileAsync(process.execPath, [CLI_BIN, "hook", "codex", JSON.stringify({ type: "agent-turn-complete" })], {
+      env: { ...process.env, MANEKI_TOKEN_FILE: "" },
+    });
+    expect(stdout).toBe("");
+    expect(stderr).toBe("");
+  });
+
+  it("一条命令配对后，统一 MCP 桥按 scope 暴露工具并打通全链路", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "maneki-cli-v2-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+
+    const runtime = await startRuntime({
+      configDir: dir,
+      port: 0,
+      notifier: { notify: async () => ({ status: "accepted" }) },
+    });
+    cleanups.push(() => runtime.stop());
+
+    // 1. 一条命令配对 watchdog 给 Hook 使用
+    const pairWatch = await execFileAsync(process.execPath, [
+      CLI_BIN, "pair", "hooks-watcher", "--preset", "watchdog", "--config-dir", dir, "--port", String(runtime.port),
+    ]);
+    const watchCred = JSON.parse(pairWatch.stdout) as { tokenFile: string; scopes: string[] };
+    expect(watchCred.scopes).toEqual(["observe"]);
+
+    // 2. 通过 maneki report 上报 ZCode 等待状态
+    await execFileAsync(
+      process.execPath,
+      [CLI_BIN, "report", "--host", "zcode", "--session", "z-99", "--project", "web-app", "--phase", "waiting_input", "--summary", "请确认构建"],
+      { env: { ...process.env, MANEKI_TOKEN_FILE: watchCred.tokenFile } },
+    );
+
+    const reportHook = (host: string, payload: Record<string, unknown>) =>
+      new Promise<void>((resolveHook, rejectHook) => {
+        const child = execFile(process.execPath, [CLI_BIN, "hook", host, "--token-file", watchCred.tokenFile], {
+          env: { ...process.env, MANEKI_TOKEN_FILE: "unused-inherited-credential.json" },
+          timeout: 3000,
+        }, (error) => error ? rejectHook(error) : resolveHook());
+        child.stdin!.end(JSON.stringify(payload));
+      });
+    await Promise.all([
+      reportHook("claude-code", {
+        hook_event_name: "PermissionRequest", session_id: "c-1", cwd: "C:/src/claude",
+      }),
+      reportHook("codex", {
+        hook_event_name: "PermissionRequest", session_id: "cx-1", cwd: "C:/src/codex",
+      }),
+    ]);
+
+    await execFileAsync(process.execPath, [
+      CLI_BIN, "hook", "codex", "--token-file", watchCred.tokenFile,
+      JSON.stringify({ type: "agent-turn-complete", "thread-id": "notify-1", cwd: "C:/src/notify" }),
+    ], { env: { ...process.env, MANEKI_TOKEN_FILE: "" } });
+    expect(runtime.observations.snapshot().flatMap((source) => source.sessions)).toContainEqual(
+      expect.objectContaining({ sessionId: "notify-1", phase: "completed" }),
+    );
+
+    // 3. 一条命令配对 bot 给 Orca bot / MCP 宿主使用
+    const pairBot = await execFileAsync(process.execPath, [
+      CLI_BIN, "pair", "orca-bot", "--preset", "bot", "--config-dir", dir, "--port", String(runtime.port),
+    ]);
+    const botCred = JSON.parse(pairBot.stdout) as { tokenFile: string; scopes: string[] };
+    expect(botCred.scopes).toEqual(["express", "briefing", "remind"]);
+
+    // 4. 启动唯一 MCP stdio 桥并调用工具
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [CLI_BIN, "mcp"],
+      env: { ...process.env, MANEKI_TOKEN_FILE: botCred.tokenFile } as Record<string, string>,
+    });
+    const mcpClient = new Client({ name: "test-bot", version: "1.0.0" });
+    await mcpClient.connect(transport);
+    cleanups.push(() => mcpClient.close());
+
+    const listed = await mcpClient.listTools();
+    const names = listed.tools.map((t) => t.name);
+    expect(names).toContain("maneki_set_state");
+    expect(listed.tools.find((tool) => tool.name === "maneki_say")?.inputSchema.properties).not.toHaveProperty("mood");
+    expect(names).toContain("maneki_say");
+    expect(names).toContain("maneki_play");
+    expect(names).toContain("maneki_get_briefing");
+    expect(names).toContain("maneki_remind");
+    expect(names).toContain("maneki_remind_recurring");
+    // bot 预设不含 observe，不暴露 maneki_report_session
+    expect(names).not.toContain("maneki_report_session");
+
+    const briefingCall = await mcpClient.callTool({ name: "maneki_get_briefing", arguments: {} });
+    const briefingText = (briefingCall.content as Array<{ text: string }>)[0]!.text;
+    const briefing = JSON.parse(briefingText) as { waiting: Array<{ host: string; projectName: string }> };
+    expect(briefing.waiting).toEqual(expect.arrayContaining([
+      expect.objectContaining({ host: "zcode", projectName: "web-app" }),
+      expect.objectContaining({ host: "claude-code", projectName: "claude" }),
+      expect.objectContaining({ host: "codex", projectName: "codex" }),
+    ]));
+
+    const remindCall = await mcpClient.callTool({
+      name: "maneki_remind_recurring",
+      arguments: { cadence: "weekly", localTime: "09:00", daysOfWeek: [1, 3, 5], message: "站起来活动" },
+    });
+    expect(remindCall.isError).toBeFalsy();
+    const sayCall = await mcpClient.callTool({
+      name: "maneki_say",
+      arguments: { text: "ZCode 那边在等你确认哦！" },
+    });
+    expect(sayCall.isError).toBeFalsy();
+
+    // 5. 一键撤销
+    const revoke = await execFileAsync(process.execPath, [
+      CLI_BIN, "revoke", "orca-bot", "--config-dir", dir, "--port", String(runtime.port),
+    ]);
+    expect(JSON.parse(revoke.stdout).name).toBe("orca-bot");
+  });
+});

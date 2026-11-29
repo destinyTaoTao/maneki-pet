@@ -18,6 +18,7 @@
     "@maneki-pet/core": "workspace:*"
   },
   "devDependencies": {
+    "@maneki-pet/runtime": "workspace:*",
     "@types/node": "^26.6.6"
   }
 }

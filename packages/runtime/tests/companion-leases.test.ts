@@ -21,7 +21,7 @@ it("does not expose another client's lease and excludes hidden/busy displays", (
   const l = leases.acquire("a", request);
   expect(() => leases.release("b", { protocolVersion: 1, runtimeEpoch: request.runtimeEpoch, leaseId: l.leaseId })).toThrow("companion_display_not_found");
   expect(leases.selectEligible()?.leaseId).toBe(l.leaseId);
-  leases.renew("a", { protocolVersion: 1, runtimeEpoch: request.runtimeEpoch, leaseId: l.leaseId, stateSeq: 1, state: { ...request.state, busyReasons: ["voice"] } });
+  leases.renew("a", { protocolVersion: 1, runtimeEpoch: request.runtimeEpoch, leaseId: l.leaseId, stateSeq: 1, state: { ...request.state, busyReasons: ["drag"] } });
   expect(leases.selectEligible()).toBeNull();
 });
 it("release and disconnect are terminal, including a repeated release", () => {

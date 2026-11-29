@@ -9,6 +9,7 @@ export class ExpressionStateFeed {
   private readonly sources = new Map<string, { clientId: string; state: ExpressionState; expiresAt: number }>();
   private timer: ReturnType<typeof setInterval> | undefined;
   private state: PetState = "idle";
+  private observedState: PetState | null = null;
 
   constructor(private readonly deps: { active(clientId: string): boolean; publish(state: PetState): void }) {}
 
@@ -28,9 +29,26 @@ export class ExpressionStateFeed {
     return true;
   }
 
+  /** 观察状态由观察器自己的有效期驱动，与外部表达的 15 秒租约独立。 */
+  setObservedState(state: PetState | null): void {
+    this.observedState = state;
+    this.refresh();
+  }
+
   current(): PetState {
     this.refresh();
     return this.state;
+  }
+
+  revokeClient(clientId: string): void {
+    let removed = false;
+    for (const [key, source] of this.sources) {
+      if (source.clientId === clientId) {
+        this.sources.delete(key);
+        removed = true;
+      }
+    }
+    if (removed) this.refresh();
   }
 
   close(): void {
@@ -43,6 +61,7 @@ export class ExpressionStateFeed {
     const now = Date.now();
     const activeClients = new Map<string, boolean>();
     const states = new Set<ExpressionState>();
+    if (this.observedState) states.add(this.observedState);
     for (const [key, source] of this.sources) {
       if (source.expiresAt <= now) {
         this.sources.delete(key);

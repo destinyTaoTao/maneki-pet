@@ -39,12 +39,14 @@ it("两个 profile 并发连接共享一个 Runtime，首次不自动授权，�
   expect(new Set(tokens).size).toBe(2);
   expect(paired.map((p) => p.stdout + p.stderr).join()).not.toContain(runtime.rootToken);
   const clients = runtime.store.listClients().filter((client) => client.clientId !== "root");
-  expect(clients.map((client) => client.scopes)).toEqual([["express"], ["express"]]);
+  expect(clients.map((client) => client.scopes)).toEqual([["observe", "express"], ["observe", "express"]]);
   for (const route of ["/v1/shutdown", "/v1/pair", "/v1/dnd"]) {
     const response = await fetch(`http://127.0.0.1:${runtime.port}${route}`, { method: "POST", headers: { authorization: `Bearer ${tokens[0]}`, "content-type": "application/json" }, body: "{}" });
     expect(response.status).toBe(403);
   }
-  expect(JSON.parse((await manage(dir, runtime.port, "connect")).stdout)).toEqual({ state: "ready", token: tokens[0] });
+  const reconnected = JSON.parse((await manage(dir, runtime.port, "connect")).stdout) as { state: string; token: string };
+  expect(reconnected.state).toBe("ready");
+  expect(reconnected.token).toBe(tokens[0]);
   const web = clients.find((client) => client.name === "dsh-web")!;
   runtime.store.revokeClient(web.clientId, new Date().toISOString());
   await expect(manage(dir, runtime.port, "pair")).rejects.toMatchObject({ stdout: '{"error":"credential_rejected"}' });
@@ -77,7 +79,7 @@ it("无窗口按需启动、并发复用、管理调用退出后后台仍在，�
 it("服务冒充、非法 profile 或未知管理操作均不发送任何凭证", async () => {
   const dir = directory(); writeFileSync(join(dir, "root-token"), "private-root");
   const seen: Array<string | undefined> = [];
-  const server = createServer((req, res) => { seen.push(req.headers.authorization); res.setHeader("content-type", "application/json"); res.end(JSON.stringify({ protocolVersion: 1, instanceId: "fake", identityProof: "0".repeat(64) })); });
+  const server = createServer((req, res) => { seen.push(req.headers.authorization); res.setHeader("content-type", "application/json"); res.end(JSON.stringify({ protocolVersion: 2, instanceId: "fake", identityProof: "0".repeat(64) })); });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as { port: number }).port;
   try {
@@ -88,19 +90,4 @@ it("服务冒充、非法 profile 或未知管理操作均不发送任何凭证"
     expect(seen).toHaveLength(1);
     expect(existsSync(join(dir, "runtime.db"))).toBe(false);
   } finally { await new Promise<void>((resolve) => server.close(() => resolve())); }
-});
-
-it("语音宿主单独配对，不扩权既有状态凭证", async () => {
-  const dir = directory();
-  const runtime = await startRuntime({ configDir: dir }); runtimes.push(runtime);
-  const expression = JSON.parse((await manage(dir, runtime.port, "pair")).stdout) as { token: string };
-  await expect(manage(dir, runtime.port, "speech-connect")).rejects.toMatchObject({ stdout: '{"error":"pairing_required"}' });
-  const speech = JSON.parse((await manage(dir, runtime.port, "speech-pair")).stdout) as { token: string };
-  expect(speech.token).not.toBe(expression.token);
-  expect(JSON.parse((await manage(dir, runtime.port, "speech-connect")).stdout).token).toBe(speech.token);
-  const call = (path: string, token: string) => fetch(`http://127.0.0.1:${runtime.port}/v1${path}`, { headers: { authorization: `Bearer ${token}` } });
-  expect((await call("/speech-host/identity", expression.token)).status).toBe(403);
-  expect((await call("/speech-host/identity", speech.token)).status).toBe(200);
-  expect((await call("/assistant/snapshot", speech.token)).status).toBe(403);
-  expect((await call("/limits", speech.token)).status).toBe(403);
 });

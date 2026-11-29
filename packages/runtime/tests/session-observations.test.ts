@@ -74,10 +74,10 @@ it("来源满额时拒绝新增在线来源，过期后只回收失联来源", (
 
 it("简报保留同来源 ID 的不同上报方，区分空闲、未观测、撤销和租约届满，读取不发布事件", () => {
   const { feed, advance, active, publish } = setup();
-  const empty = { waiting: [], onlineSources: 0, offlineSources: 0, partialSessions: false };
+  const empty = { waiting: [], activeCount: 0, onlineSources: 0, offlineSources: 0, partialSessions: false };
   expect(feed.briefing()).toEqual(empty);
   feed.report("owner", report(1, rows("working")));
-  expect(feed.briefing()).toEqual({ ...empty, onlineSources: 1 });
+  expect(feed.briefing()).toEqual({ ...empty, activeCount: 1, onlineSources: 1 });
   feed.report("owner", { ...report(2, rows("waiting_input", 2)), truncated: true });
   feed.report("other", report());
   const both = feed.briefing();
@@ -91,6 +91,44 @@ it("简报保留同来源 ID 的不同上报方，区分空闲、未观测、撤
   advance(15000);
   expect(feed.briefing()).toEqual({ ...empty, offlineSources: 2 });
   expect(publish).not.toHaveBeenCalled();
+});
+
+it("v2 增量事件模式无需 15 秒心跳，支持多宿主与长租约", () => {
+  const { feed, advance } = setup();
+  feed.reportEvent("owner", {
+    host: "claude-code",
+    sessionId: "c1",
+    projectName: "maneki-pet",
+    phase: "waiting_input",
+    summary: "确认执行\n测试",
+  });
+  feed.reportEvent("owner", {
+    host: "codex",
+    sessionId: "x1",
+    projectName: "backend",
+    phase: "working",
+  });
+  // 经过 5 分钟仍在线（远超旧版 15 秒心跳限制）
+  advance(5 * 60_000);
+  const briefing = feed.briefing();
+  expect(briefing.waiting).toHaveLength(1);
+  expect(briefing.waiting[0]).toMatchObject({ host: "claude-code", projectName: "maneki-pet", summary: "确认执行 测试" });
+  expect(briefing.activeCount).toBe(1);
+  expect(feed.aggregatePetState()).toBe("waiting_input");
+
+  // Claude 完成后回落为 Codex 的 working
+  feed.reportEvent("owner", {
+    host: "claude-code",
+    sessionId: "c1",
+    projectName: "maneki-pet",
+    phase: "completed",
+  });
+  expect(feed.aggregatePetState()).toBe("working");
+
+  // 超过 30 分钟无更新后自动过期清理
+  advance(31 * 60_000);
+  expect(feed.snapshot()).toHaveLength(0);
+  expect(feed.aggregatePetState()).toBeNull();
 });
 
 it("跨来源仅取最近八条等待观测，截断只取决于在线数据", () => {

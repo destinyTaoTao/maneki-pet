@@ -173,7 +173,7 @@ export class WsHub {
       return { ok: false, reason: "auth message must be {type:\"auth\", ticket}" };
     }
     const identity = this.tickets.redeem(ticket, origin);
-    if (!identity || ![EXPRESS_SCOPE,"assistant"].some(scope=>identity.scopes.includes(scope)&&this.clientScopes(identity.clientId)?.includes(scope))) {
+    if (!identity || ![EXPRESS_SCOPE,"assistant","desktop"].some(scope=>identity.scopes.includes(scope)&&this.clientScopes(identity.clientId)?.includes(scope))) {
       return { ok: false, reason: "ticket invalid, expired or already redeemed" };
     }
     return { ok: true, clientId: identity.clientId };
@@ -200,7 +200,7 @@ export class WsHub {
   }
 
   ownsConnection(clientId:string,connectionId:string):boolean {
-    return [...this.ready].some(c=>c.clientId===clientId&&c.connectionId===connectionId&&!this.closing.has(c.socket)&&!c.socket.destroyed&&Boolean(this.clientScopes(clientId)?.includes("assistant")));
+    return [...this.ready].some(c=>c.clientId===clientId&&c.connectionId===connectionId&&!this.closing.has(c.socket)&&!c.socket.destroyed&&Boolean(this.clientScopes(clientId)?.some(s=>s==="assistant"||s==="desktop")));
   }
   private broadcast(message: Record<string, unknown>, audience?: EventAudience): void {
     const text = JSON.stringify(message);
@@ -209,8 +209,8 @@ export class WsHub {
       const scopes=this.clientScopes(connection.clientId);
       const event=message.event as RuntimeEvent|undefined;
       if(event?.kind==="assistant.companion"&&(!audience||Buffer.byteLength(text)>16384))continue;
-      if(event?.kind.startsWith("assistant.")&&!scopes?.includes("assistant"))continue;
-      if(!event?.kind.startsWith("assistant.")&&!scopes?.includes(EXPRESS_SCOPE))continue;
+      if(event?.kind.startsWith("assistant.")&&!scopes?.some(s=>s==="assistant"||s==="desktop"))continue;
+      if(!event?.kind.startsWith("assistant.")&&!scopes?.some(s=>s===EXPRESS_SCOPE||s==="desktop"))continue;
       this.send(connection.socket, text);
     }
   }

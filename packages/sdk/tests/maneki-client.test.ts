@@ -1,0 +1,122 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { clientCredential, revokeNamedClient, startRuntime } from "@maneki-pet/runtime";
+import { createManekiClient, ManekiClientError } from "../src/index.js";
+
+const cleanups: Array<() => Promise<void> | void> = [];
+
+afterEach(async () => {
+  while (cleanups.length) {
+    await cleanups.pop()?.();
+  }
+});
+
+describe("Maneki v2 unified SDK", () => {
+  it("单个凭证按 scope 完成跨宿主观察、表达、简报、提醒与撤销隔离", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "maneki-sdk-v2-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+
+    const runtime = await startRuntime({
+      configDir: dir,
+      port: 0,
+      notifier: { notify: async () => ({ status: "accepted" }) },
+    });
+    cleanups.push(() => runtime.stop());
+
+    await clientCredential(dir, runtime.port, "clients/full-agent", "full-agent", "observe,express,briefing,remind", true);
+    const tokenFile = join(dir, "clients", "full-agent.json");
+    const client = createManekiClient({ tokenFile });
+
+    const id = await client.identity();
+    expect(id.name).toBe("full-agent");
+    expect(id.scopes).toEqual(["observe", "express", "briefing", "remind"]);
+
+    // 上报多个不同宿主的会话状态
+    await client.reportSession({
+      host: "claude-code",
+      sessionId: "claude-1",
+      projectName: "maneki-pet",
+      phase: "waiting_input",
+      summary: "等待确认执行 pnpm test",
+    });
+    await client.reportSession({
+      host: "codex",
+      sessionId: "codex-1",
+      projectName: "api-server",
+      phase: "working",
+      summary: "正在重构路由",
+    });
+
+    // 简报应同时看到 Claude 等待和 Codex 活跃计数
+    const briefing = await client.getBriefing();
+    expect(briefing.waiting).toHaveLength(1);
+    expect(briefing.waiting[0]?.host).toBe("claude-code");
+    expect(briefing.waiting[0]?.projectName).toBe("maneki-pet");
+    expect(briefing.waiting[0]?.summary).toBe("等待确认执行 pnpm test");
+    expect(briefing.activeCount).toBe(1);
+
+    // 外部表达：状态、气泡与动作
+    expect(await client.getState()).toBe("waiting_input");
+    const sayEvents: Array<Record<string, unknown>> = [];
+    const playEvents: Array<Record<string, unknown>> = [];
+    const unsub = runtime.feed.subscribe((evt) => {
+      if (evt.kind === "expression.say") sayEvents.push(evt.payload);
+      if (evt.kind === "expression.play") playEvents.push(evt.payload);
+    });
+    cleanups.push(unsub);
+
+    const say = await client.say("测试全部通过啦！", { ttlMs: 4000 });
+    expect(say.accepted).toBe(true);
+    expect(sayEvents[0]?.text).toBe("测试全部通过啦！");
+
+    const play = await client.play("wave");
+    expect(play).toEqual({ accepted: true, action: "wave" });
+    expect(playEvents[0]?.action).toBe("wave");
+
+    // 提醒创建、查询、改期、取消全闭环
+    const created = await client.createReminder({ requestId: "req-1", afterSeconds: 1800, message: "喝水休息" });
+    expect(created.reminderId).toBeTruthy();
+    const list = await client.listReminders();
+    expect(list.reminders).toHaveLength(1);
+    const rescheduled = await client.rescheduleReminder({
+      requestId: "req-2",
+      reminderId: created.reminderId,
+      version: list.reminders[0]!.version,
+      afterSeconds: 3600,
+    });
+    expect(rescheduled.version).toBe(list.reminders[0]!.version + 1);
+    const cancelled = await client.cancelReminder({
+      requestId: "req-3",
+      reminderId: created.reminderId,
+      version: rescheduled.version,
+    });
+    expect(cancelled.cancelled).toBe(true);
+
+    // 撤销后立刻失效且清理其观察来源
+    await revokeNamedClient(dir, runtime.port, "full-agent");
+    await expect(client.getBriefing()).rejects.toBeInstanceOf(ManekiClientError);
+    expect(runtime.observations.snapshot()).toHaveLength(0);
+  });
+
+  it("未授权的 scope 明确返回 403", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "maneki-sdk-scope-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+
+    const runtime = await startRuntime({
+      configDir: dir,
+      port: 0,
+      notifier: { notify: async () => ({ status: "accepted" }) },
+    });
+    cleanups.push(() => runtime.stop());
+
+    await clientCredential(dir, runtime.port, "clients/watchdog-only", "watchdog-only", "observe", true);
+    const client = createManekiClient({ tokenFile: join(dir, "clients", "watchdog-only.json") });
+
+    await client.reportSession({ host: "zcode", sessionId: "z-1", projectName: "demo", phase: "working" });
+    await expect(client.say("越权说话")).rejects.toThrow(/express scope required/);
+    await expect(client.getBriefing()).rejects.toThrow(/briefing scope required/);
+    await expect(client.listReminders()).rejects.toThrow(/remind scope required/);
+  });
+});

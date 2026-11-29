@@ -204,7 +204,7 @@ importers:
         specifier: ^26.6.6
         version: 26.6.6
       esbuild:
-        specifier: 0.28.2
+        specifier: ^0.28.2
         version: 0.28.2
       vitest:
         specifier: 3.2.7
@@ -216,36 +216,14 @@ importers:
         specifier: workspace:*
         version: link:../../core
 
-  packages/adapters/platform-bilibili:
-    dependencies:
-      '@maneki-pet/core':
-        specifier: workspace:*
-        version: link:../../core
-      '@maneki-pet/platform-core':
-        specifier: workspace:*
-        version: link:../platform-core
-    devDependencies:
-      '@types/node':
-        specifier: ^26.6.6
-        version: 26.6.6
-
-  packages/adapters/platform-core:
-    dependencies:
-      '@maneki-pet/core':
-        specifier: workspace:*
-        version: link:../../core
-
   packages/cli:
     dependencies:
       '@maneki-pet/core':
         specifier: workspace:*
         version: link:../core
-      '@maneki-pet/platform-bilibili':
+      '@maneki-pet/runtime':
         specifier: workspace:*
-        version: link:../adapters/platform-bilibili
-      '@maneki-pet/platform-core':
-        specifier: workspace:*
-        version: link:../adapters/platform-core
+        version: link:../runtime
       '@maneki-pet/sdk':
         specifier: workspace:*
         version: link:../sdk
@@ -261,15 +239,9 @@ importers:
 
   packages/runtime:
     dependencies:
-      '@maneki-pet/adapter-dsh':
-        specifier: workspace:*
-        version: link:../adapters/dsh
       '@maneki-pet/core':
         specifier: workspace:*
         version: link:../core
-      '@modelcontextprotocol/sdk':
-        specifier: ^1.32.2
-        version: 1.32.2(zod@4.6.7)
     devDependencies:
       '@types/node':
         specifier: ^26.6.6
@@ -284,6 +256,9 @@ importers:
         specifier: workspace:*
         version: link:../core
     devDependencies:
+      '@maneki-pet/runtime':
+        specifier: workspace:*
+        version: link:../runtime
       '@types/node':
         specifier: ^26.6.6
         version: 26.6.6
@@ -1387,7 +1362,7 @@ snapshots:
     dependencies:
       '@hono/node-server': 2.1.5(hono@4.13.14)
       ajv: 8.20.0
-      ajv-formats: 3.0.1(ajv@8.20.0)
+      ajv-formats: 3.0.1
       content-type: 1.0.5
       cors: 2.8.6
       cross-spawn: 7.0.6
@@ -1594,8 +1569,8 @@ snapshots:
       mime-types: 3.0.2
       negotiator: 1.1.0
 
-  ajv-formats@3.0.1(ajv@8.20.0):
-    optionalDependencies:
+  ajv-formats@3.0.1:
+    dependencies:
       ajv: 8.20.0
 
   ajv@8.20.0:

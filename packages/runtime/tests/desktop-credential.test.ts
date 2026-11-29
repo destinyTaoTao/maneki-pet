@@ -65,15 +65,15 @@ it("受信 sidecar 配对只返回最小客户端凭证，跨进程重用且不�
   expect((await fetch(`${base}/v1/clients`, { headers })).status).toBe(403);
   const second = await runCredential();
   expect(JSON.parse(second.stdout)).toEqual(credential);
-  const clients = await (await fetch(`${base}/v1/clients`, { headers: { authorization: `Bearer ${runtime.rootToken}` } })).json() as { clients: Array<{ scopes: string[] }> };
-  expect(clients.clients).toHaveLength(2);
-  expect(clients.clients.find((c) => !c.scopes.includes("admin"))?.scopes).toEqual(["express", "notify", "settings"]);
+  const clients = await (await fetch(`${base}/v1/clients`, { headers: { authorization: `Bearer ${runtime.rootToken}` } })).json() as { clients: Array<{ clientId: string; scopes: string[] }> };
+  expect(clients.clients).toHaveLength(1);
+  expect(clients.clients[0]?.scopes).toEqual(["express", "notify", "settings"]);
   expect(readFileSync(join(dir, "desktop-client.json"), "utf8")).not.toContain(runtime.rootToken);
-  const paired = clients.clients.find((c) => !c.scopes.includes("admin")) as { clientId: string; scopes: string[] };
+  const paired = clients.clients[0]!;
   await fetch(`${base}/v1/clients/${paired.clientId}/revoke`, { method: "POST", headers: { authorization: `Bearer ${runtime.rootToken}` } });
   await expect(runCredential()).rejects.toMatchObject({ code: 1, stdout: JSON.stringify({ error: "credential_rejected" }) });
   const after = await (await fetch(`${base}/v1/clients`, { headers: { authorization: `Bearer ${runtime.rootToken}` } })).json() as { clients: unknown[] };
-  expect(after.clients).toHaveLength(2);
+  expect(after.clients).toHaveLength(1);
   await runtime.stop();
   const restarted = await startRuntime({ configDir: dir, port: runtime.port });
   runtimes.push(restarted);
@@ -88,7 +88,7 @@ it("协议不匹配时管理模式不配对、不启动另一份助理", async (
   const server = createServer((req, res) => {
     paths.push(req.url ?? "");
     res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify({ protocolVersion: 2, instanceId: "wrong-version" }));
+    res.end(JSON.stringify({ protocolVersion: 99, instanceId: "wrong-version" }));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   try {
@@ -106,7 +106,7 @@ it("伪装为相同版本的监听者拿不到 root 或客户端 token", async (
   const server = createServer((req, res) => {
     requests.push({ path: req.url ?? "", authorization: req.headers.authorization });
     res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify({ protocolVersion: 1, instanceId: "impostor", token: "stolen-root" }));
+    res.end(JSON.stringify({ protocolVersion: 2, instanceId: "impostor", token: "stolen-root" }));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   try {
@@ -118,7 +118,7 @@ it("伪装为相同版本的监听者拿不到 root 或客户端 token", async (
 it("伪服务中继其他端口的真实身份挑战也拿不到凭证", async () => {
   const dir = mkdtempSync(join(tmpdir(), "maneki-desktop-relay-"));
   dirs.push(dir);
-  const runtime = await startRuntime({ configDir: dir });
+  const runtime = await startFetchCompatibleRuntime({ configDir: dir });
   runtimes.push(runtime);
   let credentialSeen = false;
   const server = createServer(async (req, res) => {

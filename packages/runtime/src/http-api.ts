@@ -1,75 +1,47 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
 
-import { localParts, type DailyQuotaPolicy, type QuotaKind, type WorkBriefing } from "@maneki-pet/core";
+import { localParts, type DailyQuotaPolicy, type WorkBriefing } from "@maneki-pet/core";
 
 import {
   ADMIN_SCOPE,
+  ALL_SCOPES,
+  ASSISTANT_SCOPE,
   BRIEFING_SCOPE,
+  CLIENT_NAME_PATTERN,
+  DESKTOP_SCOPE,
   EXPRESS_SCOPE,
-  NAMED_CLIENT_NAME,
-  NAMED_CLIENT_SCOPES,
-  REMINDER_CANCEL_SCOPE,
-  REMINDER_READ_SCOPE,
-  REMINDER_RECURRING_RESCHEDULE_SCOPE,
-  REMINDER_RECURRING_SCOPE,
-  REMINDER_RESCHEDULE_SCOPE,
-  REMINDER_SCOPE,
-  REMINDER_SCOPES,
+  EXTERNAL_SCOPES,
+  type ExternalScope,
+  OBSERVE_SCOPE,
+  REMIND_SCOPE,
   SETTINGS_SCOPE,
-  briefingIdentityProof,
+  TicketIssuer,
   checkHost,
   checkOrigin,
-  expressionIdentityProof,
+  clientIdentityProof,
   generateToken,
   hashToken,
   parseBearer,
-  recurringReminderIdentityProof,
-  recurringReminderRescheduleIdentityProof,
-  reminderCancelIdentityProof,
-  reminderIdentityProof,
-  reminderReadIdentityProof,
-  reminderRescheduleIdentityProof,
   runtimeIdentityProof,
-  speechHostIdentityProof,
-  TicketIssuer,
 } from "./auth.js";
 import type { EventFeed } from "./events.js";
 import { expressionStates, type ExpressionStateFeed } from "./expression-state.js";
-import type { LimitsView, NotificationBudget, RuntimeLimitsConfig } from "./quota.js";
+import { limitsView, type NotificationBudget, type RuntimeLimitsConfig } from "./quota.js";
 import type { RuntimeStore } from "./store.js";
 import { validateObject } from "./validate.js";
 import type { AssistantService } from "./assistant-service.js";
 import { handleAssistantHttp } from "./assistant-http.js";
 import { ObservationReportError, type SessionObservations } from "./session-observations.js";
 import { AssistantError } from "./assistant-settings.js";
-import type { SpeechHostBroker, SpeechHostRegistration } from "./speech-host.js";
 
 const MAX_BODY_BYTES = 64 * 1024;
-const clientProofs = {
-  expression: { scope: EXPRESS_SCOPE, sign: expressionIdentityProof },
-  briefing: { scope: BRIEFING_SCOPE, sign: briefingIdentityProof },
-  reminder: { scope: REMINDER_SCOPE, sign: reminderIdentityProof },
-  "reminder-read": { scope: REMINDER_READ_SCOPE, sign: reminderReadIdentityProof },
-  "reminder-cancel": { scope: REMINDER_CANCEL_SCOPE, sign: reminderCancelIdentityProof },
-  "reminder-reschedule": { scope: REMINDER_RESCHEDULE_SCOPE, sign: reminderRescheduleIdentityProof },
-  "reminder-recurring": { scope: REMINDER_RECURRING_SCOPE, sign: recurringReminderIdentityProof },
-  "reminder-recurring-reschedule": { scope: REMINDER_RECURRING_RESCHEDULE_SCOPE, sign: recurringReminderRescheduleIdentityProof },
-} as const;
-const reminderRoutes = {
-  [REMINDER_SCOPE]: { identity: "/v1/reminders/identity", method: "POST", operation: "/v1/reminders" },
-  [REMINDER_READ_SCOPE]: { identity: "/v1/reminders/read/identity", method: "GET", operation: "/v1/reminders/pending" },
-  [REMINDER_CANCEL_SCOPE]: { identity: "/v1/reminders/cancel/identity", method: "POST", operation: "/v1/reminders/cancel" },
-  [REMINDER_RESCHEDULE_SCOPE]: { identity: "/v1/reminders/reschedule/identity", method: "POST", operation: "/v1/reminders/reschedule" },
-} as const;
-const reminderManagementScopes = [REMINDER_READ_SCOPE, REMINDER_CANCEL_SCOPE, REMINDER_RESCHEDULE_SCOPE] as const;
-const recurringRemindersPath = "/v1/recurring-reminders";
-const recurringRemindersIdentityPath = recurringRemindersPath + "/identity";
-const recurringWeekdaysPath = recurringRemindersPath + "/weekdays";
-const recurringRescheduleIdentityPath = recurringRemindersPath + "/reschedule/identity";
+const EXPRESSION_SAY_WINDOW_MS = 60_000;
+const EXPRESSION_SAY_MAX_PER_MIN = 20;
+
 const recurringRoutes = [
   {
-    path: recurringRemindersPath,
+    path: "/v1/recurring-reminders",
     adminPath: "/v1/admin/recurring-reminders",
     list: "listDailyReminders",
     create: "createDailyReminder",
@@ -78,7 +50,7 @@ const recurringRoutes = [
     reschedule: "rescheduleDailyReminder",
   },
   {
-    path: recurringWeekdaysPath,
+    path: "/v1/recurring-reminders/weekdays",
     adminPath: "/v1/admin/recurring-reminders/weekdays",
     list: "listWeekdayReminders",
     create: "createWeekdayReminder",
@@ -87,7 +59,7 @@ const recurringRoutes = [
     reschedule: "rescheduleWeekdayReminder",
   },
   {
-    path: recurringRemindersPath + "/weekly",
+    path: "/v1/recurring-reminders/weekly",
     adminPath: "/v1/admin/recurring-reminders/weekly",
     list: "listWeeklyReminders",
     create: "createWeeklyReminder",
@@ -96,20 +68,11 @@ const recurringRoutes = [
     reschedule: "rescheduleWeeklyReminder",
   },
 ] as const;
+
 type RecurringRoute = typeof recurringRoutes[number];
-const revokeRoutes = new Map<string, Exclude<keyof typeof clientProofs, "expression">>([
-  ["/v1/admin/briefing/revoke", "briefing"],
-  ["/v1/admin/reminders/revoke", "reminder"],
-  ["/v1/admin/reminders/read/revoke", "reminder-read"],
-  ["/v1/admin/reminders/cancel/revoke", "reminder-cancel"],
-  ["/v1/admin/reminders/reschedule/revoke", "reminder-reschedule"],
-  ["/v1/admin/recurring-reminders/revoke", "reminder-recurring"],
-  ["/v1/admin/recurring-reminders/reschedule/revoke", "reminder-recurring-reschedule"],
-]);
 
 export interface LocalHttpApiDeps {
   assistant?: AssistantService;
-  speechHost?: SpeechHostBroker;
   observations?: SessionObservations;
   host: string;
   port: number;
@@ -125,15 +88,8 @@ export interface LocalHttpApiDeps {
   feed: EventFeed;
   expressions: ExpressionStateFeed;
   dnd: { get(): boolean; set(value: boolean): void };
-  /** 受信管理入口请求退出（保存状态、关服务、释放锁）后回调。 */
   onShutdown?: () => void;
   onClientRevoked: (clientId: string) => void;
-  /** M2b 派发：配置了 dsh 网关时提供任务服务；未配置时任务路由显式 501。 */
-  tasks?: {
-    submit(entry: { clientRequestId: string; prompt: string; workdir: string }): Promise<{ outcome: string; task?: unknown; reason?: string }>;
-    describe(brokerRequestId: string, clientId: string): Promise<unknown>;
-    cancel(brokerRequestId: string, clientId: string): Promise<unknown>;
-  };
 }
 
 interface AuthedClient {
@@ -146,11 +102,9 @@ export class LocalHttpApi {
   private server: Server | undefined;
   private stopping = false;
   private stopPromise: Promise<void> | undefined;
-  private readonly deps: LocalHttpApiDeps;
+  private readonly sayRates = new Map<string, number[]>();
 
-  constructor(deps: LocalHttpApiDeps) {
-    this.deps = deps;
-  }
+  constructor(private readonly deps: LocalHttpApiDeps) {}
 
   async start(): Promise<{ port: number }> {
     const server = createServer((req, res) => {
@@ -164,41 +118,46 @@ export class LocalHttpApi {
     return { port: (server.address() as { port: number }).port };
   }
 
-  /** 供 WsHub 挂接 upgrade 事件。 */
   get rawServer(): Server {
-    if (!this.server) {
-      throw new Error("http api not started");
-    }
+    if (!this.server) throw new Error("http api not started");
     return this.server;
   }
 
   async stop(): Promise<void> {
     if (this.stopPromise) return this.stopPromise;
     const server = this.server;
-    if (!server) {
-      return;
-    }
+    if (!server) return;
     this.stopping = true;
     this.stopPromise = new Promise<void>((resolve) => {
-      // 给已开始的响应有限排空时间，未传完的 body 不能无限阻止退出。
-      const timer = setTimeout(() => server.closeAllConnections(), 1000);
-      timer.unref();
-      server.close(() => {
-        clearTimeout(timer);
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(force);
         this.server = undefined;
         resolve();
-      });
+      };
+      const force = setTimeout(() => {
+        server.closeAllConnections();
+        finish();
+      }, 1_000);
+      force.unref();
+      server.close(() => finish());
+      server.closeIdleConnections();
     });
-    await this.stopPromise;
+    return this.stopPromise;
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (this.stopping) {
+      res.setHeader("connection", "close");
       this.sendJson(res, 503, { error: "runtime_stopping" });
       return;
     }
-    const boundPort = (this.server?.address() as { port: number }).port;
+    const address = this.server?.address();
+    const boundPort = typeof address === "object" && address ? address.port : this.deps.port;
     const expectedHost = `${this.deps.host}:${boundPort}`;
+
     const hostCheck = checkHost(req.headers.host, expectedHost);
     if (!hostCheck.ok) {
       this.sendJson(res, hostCheck.status, { error: hostCheck.reason });
@@ -209,156 +168,60 @@ export class LocalHttpApi {
       this.sendJson(res, originCheck.status, { error: originCheck.reason });
       return;
     }
-    // 白名单内的浏览器来源回显 CORS 头；CORS 不是鉴权替代（§7.1），鉴权仍逐请求进行。
-    const origin = req.headers.origin;
-    if (origin) {
-      res.setHeader("access-control-allow-origin", origin);
-      res.setHeader("vary", "origin");
-      res.setHeader("access-control-allow-credentials", "true");
+    if (req.headers.origin) {
+      res.setHeader("access-control-allow-origin", req.headers.origin);
+      res.setHeader("vary", "Origin");
+      res.setHeader("access-control-allow-headers", "Authorization, Content-Type");
+      res.setHeader("access-control-allow-methods", "GET, POST, PUT, OPTIONS");
     }
-    const url = (req.url ?? "").split("?")[0] ?? "";
-    const method = req.method ?? "";
-
-    if (method === "OPTIONS") {
-      res.writeHead(204, {
-        "access-control-allow-methods": "GET,POST,PUT,OPTIONS",
-        "access-control-allow-headers": "authorization,content-type",
-        "access-control-max-age": "600",
-      });
+    if (req.method === "OPTIONS") {
+      res.writeHead(204);
       res.end();
       return;
     }
 
+    const url = (req.url ?? "/").split("?")[0] ?? "/";
+    const method = req.method ?? "GET";
+
     if (method === "GET" && url === "/v1/health") {
-      // 发现元数据只含端口、协议版本、实例 ID，不含令牌（§6.1）。
-      const challenge = req.headers["x-maneki-challenge"];
-      const proof = typeof challenge === "string" && /^[A-Za-z0-9_-]{43}$/.test(challenge)
-        ? { identityProof: runtimeIdentityProof(this.deps.rootToken, challenge, 1, this.deps.instanceId, boundPort) } : {};
-      const speechClient = req.headers["x-maneki-speech-client"], speechChallenge = req.headers["x-maneki-speech-challenge"];
-      const record = typeof speechClient === "string" && /^client-[0-9a-f]{12}$/.test(speechClient) ? this.deps.store.findClient(speechClient) : null;
-      const speechProof = record && !record.revokedAt && record.scopes.includes("speech_host") && typeof speechChallenge === "string" && /^[A-Za-z0-9_-]{43}$/.test(speechChallenge)
-        ? { speechProof: speechHostIdentityProof(record.tokenHash, record.clientId, speechChallenge, this.deps.instanceId, boundPort) } : {};
-      const expressionProof = this.clientProof(req, "expression", boundPort);
-      const briefingProof = this.clientProof(req, "briefing", boundPort);
-      const reminderProof = this.clientProof(req, "reminder", boundPort);
-      const reminderReadProof = this.clientProof(req, "reminder-read", boundPort);
-      const reminderCancelProof = this.clientProof(req, "reminder-cancel", boundPort);
-      const reminderRescheduleProof = this.clientProof(req, "reminder-reschedule", boundPort);
-      const recurringReminderProof = this.clientProof(req, "reminder-recurring", boundPort);
-      const recurringReminderRescheduleProof = this.clientProof(req, "reminder-recurring-reschedule", boundPort);
-      if (reminderReadProof || reminderCancelProof || reminderRescheduleProof || recurringReminderProof || recurringReminderRescheduleProof) {
-        res.setHeader("cache-control", "no-store");
-      }
-      this.sendJson(res, 200, { protocolVersion: 1, instanceId: this.deps.instanceId, version: this.deps.version,
-        ...proof, ...speechProof, expressionProof, briefingProof, reminderProof, reminderReadProof, reminderCancelProof,
-        reminderRescheduleProof, recurringReminderProof, recurringReminderRescheduleProof });
+      this.handleHealth(req, res, boundPort);
       return;
     }
 
-    const auth = this.authenticate(req);
-    if (!auth.ok) {
-      this.sendJson(res, auth.status, { error: auth.reason });
-      return;
-    }
-    const client = auth.client;
-    const rescheduleRoute = recurringRoutes.find(route =>
-      url === route.path + "/reschedule" || url === route.path + "/reschedule/targets");
-    if (hasScope(client, REMINDER_RECURRING_RESCHEDULE_SCOPE) || url === recurringRescheduleIdentityPath || rescheduleRoute) {
-      await this.handleRecurringReschedule(req, res, client, method, url, rescheduleRoute);
-      return;
-    }
-    const recurringRoute = recurringRoutes.find(route => url === route.path || url === route.path + "/cancel");
-    if (hasScope(client, REMINDER_RECURRING_SCOPE) || url === recurringRemindersIdentityPath || recurringRoute) {
-      await this.handleRecurringReminders(req, res, client, method, url, recurringRoute);
-      return;
-    }
-    const reminderScope = REMINDER_SCOPES.find(scope => hasScope(client, scope));
-    if (reminderScope) {
-      await this.handleAgentReminders(req, res, client, reminderScope, method, url);
-      return;
-    }
-    const requiredReminderScope = REMINDER_SCOPES.find(scope => {
-      const route = reminderRoutes[scope];
-      return route.identity === url || route.operation === url;
-    });
-    if (requiredReminderScope) {
-      this.forbidden(res, `${requiredReminderScope} scope required`);
-      return;
-    }
-    if (hasScope(client, BRIEFING_SCOPE)) {
-      // 专属只读身份也不能访问其他普通已配对客户端可见的路由（例如勿扰状态）。
-      if (method !== "GET" || (url !== "/v1/briefing" && url !== "/v1/briefing/identity")) {
-        this.forbidden(res, "briefing client is read-only");
-        return;
-      }
+    const client = this.authenticate(req, res);
+    if (!client) return;
+
+    if (method === "GET" && url === "/v1/identity") {
       res.setHeader("cache-control", "no-store");
-      if (url === "/v1/briefing/identity") {
-        this.sendJson(res, 200, { clientId: client.clientId, name: client.name });
+      this.sendJson(res, 200, { clientId: client.clientId, name: client.name, scopes: client.scopes });
+      return;
+    }
+
+    // ---- Observations (multi-agent watchdog) ----
+    if (method === "POST" && url === "/v1/observations/event") {
+      if (!hasAnyScope(client, OBSERVE_SCOPE, DESKTOP_SCOPE, ADMIN_SCOPE)) {
+        this.forbidden(res, "observe scope required");
         return;
       }
       if (!this.deps.observations) {
         this.sendJson(res, 503, { error: "observations_unavailable" });
         return;
       }
-      const personal = this.deps.store.assistantStore();
-      const timeZone = personal.briefingTimeZone();
-      const date = localParts(Date.now(), timeZone).date;
-      const briefing: WorkBriefing = { date, timeZone, ...personal.dueTodos(date), ...this.deps.observations.briefing() };
-      this.sendJson(res, 200, briefing);
-      return;
-    }
-    if (url === "/v1/briefing" || url === "/v1/briefing/identity") {
-      this.forbidden(res, "briefing_read scope required");
-      return;
-    }
-    if (url.startsWith("/v1/speech-host/")) {
-      if (!hasScope(client, "speech_host")) { this.forbidden(res, "speech host scope required"); return; }
-      const broker = this.deps.speechHost;
-      if (!broker) { this.sendJson(res, 503, { error: "speech_host_unavailable" }); return; }
-      if (method === "GET" && url === "/v1/speech-host/identity") { this.sendJson(res, 200, { clientId: client.clientId }); return; }
-      if (method !== "POST") { this.sendJson(res, 404, { error: "not_found" }); return; }
-      const body = await this.readJson(req, res);
-      if (!body) return;
+      const body = await this.readJson(req, res, 16 * 1024);
+      if (body === undefined) return;
       try {
-        if (url === "/v1/speech-host/register") {
-          if (Object.keys(body).some((key) => !["protocolVersion", "sourceId", "sourceSecret", "providerId", "locality", "languages", "ready"].includes(key))) throw new AssistantError(400, "speech_host_invalid");
-          broker.register(client.clientId, body as unknown as SpeechHostRegistration);
-          this.sendJson(res, 200, { accepted: true }); return;
-        }
-        const spec = { sourceId: { type: "string", required: true, maxLength: 80 }, sourceSecret: { type: "string", required: true, maxLength: 43 } } as const;
-        if (url === "/v1/speech-host/claim") {
-          const value = validateObject(body, spec);
-          if (!value.ok) throw new AssistantError(400, "speech_host_invalid");
-          this.sendJson(res, 200, { job: broker.claim(client.clientId, value.value.sourceId as string, value.value.sourceSecret as string) }); return;
-        }
-        const value = validateObject(body, { ...spec, jobId: { type: "string", required: true, maxLength: 80 }, text: { type: "string", required: false, maxLength: 4000 }, failed: { type: "boolean", required: false } });
-        if (!value.ok) throw new AssistantError(400, "speech_host_invalid");
-        const { sourceId, sourceSecret, jobId, text, failed } = value.value;
-        if (url === "/v1/speech-host/pending") { this.sendJson(res, 200, { pending: broker.pending(client.clientId, sourceId as string, sourceSecret as string, jobId as string) }); return; }
-        if (url === "/v1/speech-host/ack") { const accepted = broker.acknowledge(client.clientId, sourceId as string, sourceSecret as string, jobId as string); this.sendJson(res, accepted ? 200 : 409, { accepted }); return; }
-        if (url === "/v1/speech-host/complete") {
-          const accepted = failed === true && text === undefined ? broker.fail(client.clientId, sourceId as string, sourceSecret as string, jobId as string) : failed === undefined && typeof text === "string" ? broker.complete(client.clientId, sourceId as string, sourceSecret as string, jobId as string, text) : false;
-          this.sendJson(res, accepted ? 200 : 409, { accepted }); return;
-        }
-        this.sendJson(res, 404, { error: "not_found" }); return;
+        const session = this.deps.observations.reportEvent(client.clientId, body);
+        this.sendJson(res, 202, { accepted: true, session });
       } catch (error) {
-        if (!(error instanceof AssistantError)) throw error;
-        this.sendJson(res, error.status, { error: error.code }); return;
+        if (!(error instanceof ObservationReportError)) throw error;
+        this.sendJson(res, error.status, { error: error.message });
       }
-    }
-    if (url.startsWith("/v1/assistant/")) {
-      if (!this.deps.assistant) {
-        this.sendJson(res, 503, { error: "assistant_unavailable" });
-        return;
-      }
-      await handleAssistantHttp(req, res, client, this.deps.assistant, (maxBytes) =>
-        this.readJson(req, res, maxBytes ?? (url === "/v1/assistant/voice/transcribe" ? 1400000 : MAX_BODY_BYTES)));
       return;
     }
 
     if (method === "POST" && url === "/v1/observations/sessions") {
-      if (!hasScope(client, EXPRESS_SCOPE)) {
-        this.forbidden(res, "observations require express scope");
+      if (!hasAnyScope(client, OBSERVE_SCOPE, DESKTOP_SCOPE, ADMIN_SCOPE)) {
+        this.forbidden(res, "observe scope required");
         return;
       }
       if (!this.deps.observations) {
@@ -377,9 +240,29 @@ export class LocalHttpApi {
       return;
     }
 
+    // ---- Work Briefing ----
+    if (method === "GET" && url === "/v1/briefing") {
+      if (!hasAnyScope(client, BRIEFING_SCOPE, DESKTOP_SCOPE, ASSISTANT_SCOPE, ADMIN_SCOPE)) {
+        this.forbidden(res, "briefing scope required");
+        return;
+      }
+      if (!this.deps.observations) {
+        this.sendJson(res, 503, { error: "observations_unavailable" });
+        return;
+      }
+      res.setHeader("cache-control", "no-store");
+      const personal = this.deps.store.assistantStore();
+      const timeZone = personal.briefingTimeZone();
+      const date = localParts(Date.now(), timeZone).date;
+      const briefing: WorkBriefing = { date, timeZone, ...personal.dueTodos(date), ...this.deps.observations.briefing() };
+      this.sendJson(res, 200, briefing);
+      return;
+    }
+
+    // ---- External Expression (state / say / play) ----
     if ((method === "GET" || method === "POST") && url === "/v1/expressions/state") {
-      if (!hasScope(client, EXPRESS_SCOPE)) {
-        this.forbidden(res, "expression state requires express scope");
+      if (!hasAnyScope(client, EXPRESS_SCOPE, DESKTOP_SCOPE, ADMIN_SCOPE)) {
+        this.forbidden(res, "express scope required");
         return;
       }
       if (method === "POST") {
@@ -402,269 +285,252 @@ export class LocalHttpApi {
       return;
     }
 
+    if (method === "POST" && url === "/v1/expressions/say") {
+      if (!hasAnyScope(client, EXPRESS_SCOPE, DESKTOP_SCOPE, ADMIN_SCOPE)) {
+        this.forbidden(res, "express scope required");
+        return;
+      }
+      const body = await this.readJson(req, res, 4096);
+      if (body === undefined) return;
+      const checked = validateObject(body, {
+        text: { type: "string", required: true, maxLength: 160 },
+        ttlMs: { type: "number", required: false, min: 2000, max: 15000 },
+      });
+      if (!checked.ok) {
+        this.sendJson(res, 400, { error: checked.reason });
+        return;
+      }
+      const cleanText = String(checked.value.text).replace(/[\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim();
+      if (!cleanText) {
+        this.sendJson(res, 400, { error: "text must not be empty" });
+        return;
+      }
+      if (!this.admitSayRate(client.clientId)) {
+        this.sendJson(res, 429, { error: "expression_say_rate_limited" });
+        return;
+      }
+      if (this.deps.dnd.get()) {
+        this.sendJson(res, 202, { accepted: false, suppressed: "dnd" });
+        return;
+      }
+      const ttlMs = checked.value.ttlMs !== undefined ? Math.round(Number(checked.value.ttlMs)) : 6000;
+      this.deps.feed.publish("expression.say", {
+        clientId: client.clientId,
+        sourceName: client.name,
+        text: cleanText,
+        ttlMs,
+      });
+      this.sendJson(res, 202, { accepted: true, ttlMs });
+      return;
+    }
+
+    if (method === "POST" && url === "/v1/expressions/play") {
+      if (!hasAnyScope(client, EXPRESS_SCOPE, DESKTOP_SCOPE, ADMIN_SCOPE)) {
+        this.forbidden(res, "express scope required");
+        return;
+      }
+      const body = await this.readJson(req, res, 2048);
+      if (body === undefined) return;
+      const checked = validateObject(body, {
+        action: { type: "string", required: true, maxLength: 48 },
+      });
+      if (!checked.ok || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(String(checked.value.action))) {
+        this.sendJson(res, 400, { error: "invalid action id" });
+        return;
+      }
+      this.deps.feed.publish("expression.play", {
+        clientId: client.clientId,
+        action: String(checked.value.action),
+      });
+      this.sendJson(res, 202, { accepted: true, action: String(checked.value.action) });
+      return;
+    }
+
+    // ---- Unified Agent Reminders (`remind` scope, strictly scoped to own clientId) ----
+    if (url.startsWith("/v1/reminders")) {
+      await this.handleAgentReminders(req, res, client, method, url);
+      return;
+    }
+
+    const recurring = recurringRoutes.find(
+      (route) =>
+        url === route.path ||
+        url === `${route.path}/cancel` ||
+        url === `${route.path}/reschedule` ||
+        url === `${route.path}/reschedule/targets`,
+    );
+    if (recurring) {
+      await this.handleRecurringReminders(req, res, client, method, url, recurring);
+      return;
+    }
+
+    const adminRecurring = recurringRoutes.find((route) => url === route.adminPath || url === `${route.adminPath}/cancel`);
+    if (adminRecurring) {
+      await this.handleAdminRecurring(req, res, client, method, url, adminRecurring);
+      return;
+    }
+
+    // ---- Assistant / Desktop Snapshot, Todos, Reminders, Settings, Companion ----
+    if (url.startsWith("/v1/assistant/")) {
+      if (!this.deps.assistant) {
+        this.sendJson(res, 503, { error: "assistant_unavailable" });
+        return;
+      }
+      await handleAssistantHttp(req, res, client, this.deps.assistant, (maxBytes) =>
+        this.readJson(req, res, maxBytes ?? MAX_BODY_BYTES),
+      );
+      return;
+    }
+
+    // ---- Pairing, Client Management & Shutdown ----
     if (method === "POST" && url === "/v1/pair") {
       if (!hasScope(client, ADMIN_SCOPE)) {
         this.forbidden(res, "pairing requires admin scope");
         return;
       }
       const body = await this.readJson(req, res);
-      if (body === undefined) {
-        return;
-      }
+      if (body === undefined) return;
       const checked = validateObject(body, {
-        name: { type: "string", required: true, maxLength: 100 },
+        name: { type: "string", required: true, maxLength: 64 },
         scopes: { type: "string", required: true, maxLength: 200 },
       });
       if (!checked.ok) {
         this.sendJson(res, 400, { error: checked.reason });
         return;
       }
-      const requested = (checked.value.scopes as string).split(",").map((scope) => scope.trim());
-      const namedScope = NAMED_CLIENT_SCOPES.find(scope => requested.includes(scope));
-      if (namedScope) {
-        const name = checked.value.name as string;
-        if (requested.length !== 1 || !NAMED_CLIENT_NAME.test(name)) {
-          this.sendJson(res, 400, { error: `${namedScope} requires a dedicated named client` });
-          return;
-        }
-        // 唯一 Runtime 写者；从查名到签发无异步操作。已撤销名称也保留。
-        if (this.deps.store.findNamedClient(name, namedScope)) {
-          this.sendJson(res, 409, { error: namedScope === BRIEFING_SCOPE ? "briefing_name_already_registered" : "reminder_name_already_registered" });
-          return;
-        }
-        if (reminderManagementScopes.some(scope => scope === namedScope) &&
-            !this.deps.store.findNamedClient(name, REMINDER_SCOPE)) {
-          this.sendJson(res, 409, { error: "reminder_creator_not_registered" });
-          return;
-        }
-        if (namedScope === REMINDER_RECURRING_RESCHEDULE_SCOPE && !this.deps.store.findNamedClient(name, REMINDER_RECURRING_SCOPE)) {
-          this.sendJson(res, 409, { error: "recurring_reminder_creator_not_registered" });
-          return;
-        }
+      const name = String(checked.value.name);
+      if (!CLIENT_NAME_PATTERN.test(name)) {
+        this.sendJson(res, 400, { error: "invalid client name" });
+        return;
       }
-      const invalid = requested.find((scope) => !["express", "notify", "tasks", SETTINGS_SCOPE, "assistant", "speech_host", ...NAMED_CLIENT_SCOPES].includes(scope));
-      if (invalid !== undefined) {
-        this.sendJson(res, 400, { error: `unknown scope "${invalid}"` });
+      const scopes = [...new Set(String(checked.value.scopes).split(",").map((s) => s.trim()).filter(Boolean))];
+      if (scopes.length === 0 || scopes.some((s) => !ALL_SCOPES.includes(s as typeof ALL_SCOPES[number]) || s === ADMIN_SCOPE)) {
+        this.sendJson(res, 400, { error: "invalid or disallowed scopes" });
         return;
       }
       const token = generateToken();
       const clientId = `client-${randomBytes(6).toString("hex")}`;
-      this.deps.store.createClient({
-        clientId,
-        name: checked.value.name as string,
-        tokenHash: hashToken(token),
-        scopes: requested,
-        createdAt: new Date().toISOString(),
-      });
-      this.deps.store.audit("client.paired", clientId, { name: checked.value.name, scopes: requested }, new Date().toISOString());
-      if (namedScope === REMINDER_RECURRING_SCOPE || namedScope === REMINDER_RECURRING_RESCHEDULE_SCOPE ||
-          reminderManagementScopes.some(scope => scope === namedScope)) {
-        res.setHeader("cache-control", "no-store");
-      }
-      this.sendJson(res, 200, { clientId, token });
-      return;
-    }
-
-    if (method === "POST") {
-      const route = recurringRoutes.find(route => url === route.adminPath + "/list" || url === route.adminPath + "/cancel");
-      if (route) {
-        await this.handleRecurringAdmin(req, res, client, route, url === route.adminPath + "/cancel");
-        return;
-      }
-    }
-
-    const purpose = revokeRoutes.get(url);
-    if (method === "POST" && purpose) {
-      if (!hasScope(client, ADMIN_SCOPE)) { this.forbidden(res, "revocation requires admin scope"); return; }
-      const body = await this.readJson(req, res);
-      if (!body) return;
-      if (Object.keys(body).length !== 1 || typeof body.name !== "string" || !NAMED_CLIENT_NAME.test(body.name)) {
-        this.sendJson(res, 400, { error: `${purpose}_name_invalid` });
-        return;
-      }
-      const { scope } = clientProofs[purpose];
-      const target = this.deps.store.findNamedClient(body.name, scope);
-      if (!target) { this.sendJson(res, 404, { error: `${purpose}_client_not_found` }); return; }
-      if (!target.revokedAt) this.revokeClient(target.clientId, client.clientId);
-      if (scope === REMINDER_RECURRING_SCOPE || scope === REMINDER_RECURRING_RESCHEDULE_SCOPE ||
-          reminderManagementScopes.some(managementScope => managementScope === scope)) {
-        res.setHeader("cache-control", "no-store");
-      }
-      this.sendJson(res, 200, { revoked: target.clientId });
-      return;
-    }
-
-    if (method === "POST" && url.startsWith("/v1/clients/") && url.endsWith("/revoke")) {
-      if (!hasScope(client, ADMIN_SCOPE)) {
-        this.forbidden(res, "revocation requires admin scope");
-        return;
-      }
-      const targetId = url.slice("/v1/clients/".length, -"/revoke".length);
-      if (targetId === "root") {
-        this.sendJson(res, 409, { error: "installation identity cannot be revoked as a client" });
-        return;
-      }
-      const target = this.deps.store.findClient(targetId);
-      if (!target) {
-        this.sendJson(res, 404, { error: "client not found" });
-        return;
-      }
-      this.revokeClient(targetId, client.clientId);
-      this.sendJson(res, 200, { revoked: targetId });
+      const now = new Date().toISOString();
+      this.deps.store.createClient({ clientId, name, tokenHash: hashToken(token), scopes, createdAt: now });
+      this.deps.store.audit("client.paired", clientId, { name, scopes }, now);
+      this.sendJson(res, 200, { clientId, name, scopes, token });
       return;
     }
 
     if (method === "GET" && url === "/v1/clients") {
-      if (!hasScope(client, ADMIN_SCOPE)) {
-        this.forbidden(res, "listing clients requires admin scope");
+      if (!hasAnyScope(client, ADMIN_SCOPE, DESKTOP_SCOPE, ASSISTANT_SCOPE)) {
+        this.forbidden(res, "listing clients requires desktop or admin scope");
         return;
       }
-      const clients = this.deps.store.listClients().map(({ clientId, name, scopes, createdAt, revokedAt }) => ({
-        clientId, name, scopes, createdAt, revokedAt,
-      }));
+      const clients = this.deps.store
+        .listClients()
+        .filter((record) => record.clientId !== "root")
+        .map((record) => ({
+          clientId: record.clientId,
+          name: record.name,
+          scopes: record.scopes,
+          createdAt: record.createdAt,
+          revokedAt: record.revokedAt,
+        }));
       this.sendJson(res, 200, { clients });
       return;
     }
 
-    if (method === "POST" && url === "/v1/ws-ticket") {
-      if (!hasScope(client, EXPRESS_SCOPE) && !hasScope(client, "assistant")) {
-        this.forbidden(res, "ws tickets require express or assistant scope");
+    const pathRevoke = method === "POST" ? /^\/v1\/clients\/(client-[0-9a-f]{12})\/revoke$/.exec(url) : null;
+    if ((method === "POST" && url === "/v1/clients/revoke") || pathRevoke) {
+      if (!hasAnyScope(client, ADMIN_SCOPE, DESKTOP_SCOPE)) {
+        this.forbidden(res, "revoking clients requires admin or desktop scope");
         return;
       }
-      const issued = this.deps.tickets.issue({ clientId: client.clientId, origin: req.headers.origin, scopes: client.scopes });
-      this.sendJson(res, 200, { ticket: issued.ticket, expiresAtMs: issued.expiresAtMs, path: "/v1/events" });
-      return;
-    }
-
-    if (method === "GET" && url === "/v1/dnd") {
-      this.sendJson(res, 200, { enabled: this.deps.dnd.get() });
-      return;
-    }
-
-    if (method === "POST" && url === "/v1/dnd") {
-      if (!hasScope(client, SETTINGS_SCOPE)) {
-        this.forbidden(res, "dnd toggle requires settings scope");
-        return;
-      }
-      const body = await this.readJson(req, res);
-      if (body === undefined) {
-        return;
-      }
-      const checked = validateObject(body, { enabled: { type: "boolean", required: true } });
-      if (!checked.ok) {
-        this.sendJson(res, 400, { error: checked.reason });
-        return;
-      }
-      this.deps.dnd.set(checked.value.enabled as boolean);
-      this.deps.feed.publish("dnd.changed", { enabled: checked.value.enabled });
-      this.sendJson(res, 200, { enabled: this.deps.dnd.get() });
-      return;
-    }
-
-    if (method === "POST" && url === "/v1/usage/record") {
-      if (!hasScope(client, EXPRESS_SCOPE)) {
-        this.forbidden(res, "usage recording requires express scope");
-        return;
-      }
-      const body = await this.readJson(req, res);
-      if (body === undefined) {
-        return;
-      }
+      const body = pathRevoke ? { clientId: pathRevoke[1]! } : await this.readJson(req, res);
+      if (body === undefined) return;
       const checked = validateObject(body, {
-        kind: { type: "string", required: true, maxLength: 20, enumValues: ["interactive", "proactive"] satisfies QuotaKind[] },
-        tokens: { type: "number", required: true, min: 1, max: 10_000_000 },
+        clientId: { type: "string", required: false, maxLength: 64 },
+        name: { type: "string", required: false, maxLength: 64 },
       });
-      if (!checked.ok) {
-        this.sendJson(res, 400, { error: checked.reason });
+      if (!checked.ok || (!checked.value.clientId && !checked.value.name)) {
+        this.sendJson(res, 400, { error: "clientId or name required" });
         return;
       }
-      this.deps.quotaPolicy.record(checked.value.tokens as number);
-      this.sendJson(res, 200, { recorded: true });
+      const target = checked.value.clientId
+        ? this.deps.store.findClient(String(checked.value.clientId))
+        : this.deps.store.findActiveClientByName(String(checked.value.name)) ??
+          this.deps.store.findLatestClientByName(String(checked.value.name));
+      if (!target) {
+        this.sendJson(res, 404, { error: "unknown client" });
+        return;
+      }
+      if (target.clientId === "root" || target.scopes.includes(ADMIN_SCOPE)) {
+        this.sendJson(res, 409, { error: "cannot revoke root identity" });
+        return;
+      }
+      if (!hasScope(client, ADMIN_SCOPE) &&
+        (target.scopes.length === 0 || !target.scopes.every((scope) => EXTERNAL_SCOPES.includes(scope as ExternalScope)))) {
+        this.forbidden(res, "desktop can only revoke external clients");
+        return;
+      }
+      if (!target.revokedAt) {
+        const now = new Date().toISOString();
+        this.deps.store.revokeClient(target.clientId, now);
+        this.deps.store.audit("client.revoked", target.clientId, { name: target.name, by: client.clientId }, now);
+      }
+      this.deps.tickets.revokeClient(target.clientId);
+      this.deps.expressions.revokeClient(target.clientId);
+      this.deps.observations?.revokeClient(target.clientId);
+      this.deps.onClientRevoked(target.clientId);
+      this.sendJson(res, 200, { revoked: target.clientId, name: target.name });
+      return;
+    }
+
+    if (method === "POST" && url === "/v1/ws-ticket") {
+      if (!hasAnyScope(client, EXPRESS_SCOPE, DESKTOP_SCOPE, ASSISTANT_SCOPE)) {
+        this.forbidden(res, "ws ticket requires desktop, assistant, or express scope");
+        return;
+      }
+      const issued = this.deps.tickets.issue({
+        clientId: client.clientId,
+        origin: req.headers.origin,
+        scopes: client.scopes,
+      });
+      this.sendJson(res, 200, issued);
       return;
     }
 
     if (method === "GET" && url === "/v1/limits") {
-      if (!hasScope(client, EXPRESS_SCOPE)) {
-        this.forbidden(res, "limits view requires express scope");
-        return;
-      }
-      this.sendJson(res, 200, limitsSnapshot(this.deps));
+      this.sendJson(res, 200, limitsView(this.deps.config, this.deps.quotaPolicy, this.deps.store, this.deps.notifications));
       return;
     }
 
-    if (method === "POST" && url === "/v1/tasks") {
-      if (!this.deps.tasks) {
-        this.sendJson(res, 501, { error: "task dispatch not configured (config.dsh missing)" });
-        return;
-      }
-      if (!hasScope(client, "tasks")) {
-        this.forbidden(res, "task dispatch requires tasks scope");
+    if (method === "GET" && url === "/v1/dnd") {
+      const value = this.deps.dnd.get();
+      this.sendJson(res, 200, { enabled: value, dnd: value });
+      return;
+    }
+
+    if (method === "POST" && url === "/v1/dnd") {
+      if (!hasAnyScope(client, SETTINGS_SCOPE, DESKTOP_SCOPE, ADMIN_SCOPE)) {
+        this.forbidden(res, "changing dnd requires settings scope");
         return;
       }
       const body = await this.readJson(req, res);
       if (body === undefined) return;
       const checked = validateObject(body, {
-        clientRequestId: { type: "string", required: true, maxLength: 120 },
-        prompt: { type: "string", required: true, maxLength: 32_000 },
-        workdir: { type: "string", required: true, maxLength: 400 },
+        enabled: { type: "boolean", required: false },
+        dnd: { type: "boolean", required: false },
       });
-      if (!checked.ok) {
-        this.sendJson(res, 400, { error: checked.reason });
+      const rawValue = checked.ok ? (checked.value.enabled ?? checked.value.dnd) : undefined;
+      if (!checked.ok || typeof rawValue !== "boolean") {
+        this.sendJson(res, 400, { error: "boolean enabled or dnd required" });
         return;
       }
-      const entry = checked.value as { clientRequestId: string; prompt: string; workdir: string };
-      const outcome = await this.deps.tasks.submit(entry);
-      if (outcome.outcome === "rejected") {
-        this.sendJson(res, 409, { outcome, error: outcome.reason });
-        return;
-      }
-      this.deps.store.audit("task.submitted", (outcome.task as { brokerRequestId?: string })?.brokerRequestId ?? "", { clientRequestId: entry.clientRequestId }, new Date().toISOString());
-      this.sendJson(res, 202, outcome);
+      const value = rawValue;
+      this.deps.dnd.set(value);
+      this.deps.store.audit("dnd.changed", client.clientId, { enabled: value, dnd: value }, new Date().toISOString());
+      this.deps.feed.publish("dnd.changed", { enabled: value, dnd: value });
+      this.deps.assistant?.companion?.policyChanged();
+      if (!value) this.deps.assistant?.wakeReminders();
+      this.sendJson(res, 200, { enabled: value, dnd: value });
       return;
-    }
-
-    if (method === "GET" && url.startsWith("/v1/tasks/")) {
-      if (!this.deps.tasks) {
-        this.sendJson(res, 501, { error: "task dispatch not configured (config.dsh missing)" });
-        return;
-      }
-      if (!hasScope(client, "tasks")) {
-        this.forbidden(res, "task query requires tasks scope");
-        return;
-      }
-      const id = url.slice("/v1/tasks/".length);
-      try {
-        this.sendJson(res, 200, await this.deps.tasks.describe(id, client.clientId));
-      } catch (error) {
-        this.sendJson(res, 404, { error: error instanceof Error ? error.message : String(error) });
-      }
-      return;
-    }
-
-    if (method === "POST" && url.startsWith("/v1/tasks/") && url.endsWith("/cancel")) {
-      if (!this.deps.tasks) {
-        this.sendJson(res, 501, { error: "task dispatch not configured (config.dsh missing)" });
-        return;
-      }
-      if (!hasScope(client, "tasks")) {
-        this.forbidden(res, "task cancel requires tasks scope");
-        return;
-      }
-      const id = url.slice("/v1/tasks/".length, -"/cancel".length);
-      try {
-        this.sendJson(res, 200, await this.deps.tasks.cancel(id, client.clientId));
-      } catch (error) {
-        const status = (error as { code?: unknown })?.code === "unavailable" ? 503 : 404;
-        this.sendJson(res, status, { error: error instanceof Error ? error.message : String(error) });
-      }
-      return;
-    }
-
-    if (method === "POST" && url === "/v1/admin/speech-recover") {
-      if (!hasScope(client, ADMIN_SCOPE)) { this.forbidden(res, "speech recovery requires admin scope"); return; }
-      const recovered = this.deps.speechHost?.recover() ?? false;
-      if (recovered) this.deps.store.audit("speech_host.recovered", client.clientId, {}, new Date().toISOString());
-      this.sendJson(res, recovered ? 200 : 409, { recovered }); return;
     }
 
     if (method === "POST" && url === "/v1/shutdown") {
@@ -674,76 +540,78 @@ export class LocalHttpApi {
       }
       this.deps.store.audit("runtime.shutdown_requested", client.clientId, {}, new Date().toISOString());
       this.sendJson(res, 200, { stopping: true });
-      if (this.deps.onShutdown) {
-        setTimeout(() => this.deps.onShutdown?.(), 50);
+      this.deps.onShutdown?.();
+      return;
+    }
+
+    this.sendJson(res, 404, { error: "not_found" });
+  }
+
+  private handleHealth(req: IncomingMessage, res: ServerResponse, boundPort: number): void {
+    const challenge = req.headers["x-maneki-challenge"];
+    const clientIdHeader = req.headers["x-maneki-client-id"];
+    if (challenge !== undefined && (typeof challenge !== "string" || !/^[A-Za-z0-9_-]{32,128}$/.test(challenge))) {
+      this.sendJson(res, 400, { error: "invalid challenge" });
+      return;
+    }
+    if (clientIdHeader !== undefined && (typeof clientIdHeader !== "string" || !/^client-[0-9a-f]{12}$/.test(clientIdHeader))) {
+      this.sendJson(res, 400, { error: "invalid client id" });
+      return;
+    }
+    let clientProof: string | undefined;
+    if (typeof clientIdHeader === "string" && typeof challenge === "string") {
+      const record = this.deps.store.findClient(clientIdHeader);
+      if (record && !record.revokedAt) {
+        clientProof = clientIdentityProof(record.tokenHash, record.clientId, challenge, this.deps.instanceId, boundPort);
       }
-      return;
     }
-
-    this.sendJson(res, 404, { error: "not found" });
+    res.setHeader("cache-control", "no-store");
+    this.sendJson(res, 200, {
+      status: "ok",
+      version: this.deps.version,
+      protocolVersion: 2,
+      instanceId: this.deps.instanceId,
+      ...(typeof challenge === "string" && !clientIdHeader
+        ? { identityProof: runtimeIdentityProof(this.deps.rootToken, challenge, 2, this.deps.instanceId, boundPort) }
+        : {}),
+      ...(clientProof ? { clientProof } : {}),
+    });
   }
 
-  private async handleRecurringAdmin(
-    req: IncomingMessage, res: ServerResponse, client: AuthedClient, route: RecurringRoute, cancelling: boolean,
+  private async handleAgentReminders(
+    req: IncomingMessage,
+    res: ServerResponse,
+    client: AuthedClient,
+    method: string,
+    url: string,
   ): Promise<void> {
+    if (!hasAnyScope(client, REMIND_SCOPE, ADMIN_SCOPE)) {
+      this.forbidden(res, "remind scope required");
+      return;
+    }
+    if (!this.deps.assistant) {
+      this.sendJson(res, 503, { error: "assistant_unavailable" });
+      return;
+    }
     res.setHeader("cache-control", "no-store");
-    if (!hasScope(client, ADMIN_SCOPE)) {
-      this.forbidden(res, "recurring reminder administration requires admin scope");
-      return;
-    }
-    const assistant = this.deps.assistant;
-    if (!assistant) { this.sendJson(res, 503, { error: "assistant_unavailable" }); return; }
-    const body = await this.readJson(req, res);
-    if (!body) return;
-    const { name, ...input } = body;
-    if (typeof name !== "string" || !NAMED_CLIENT_NAME.test(name) || (!cancelling && Object.keys(input).length !== 0)) {
-      this.sendJson(res, 400, { error: "recurring_reminder_admin_input_invalid" });
-      return;
-    }
-    const owner = this.deps.store.findNamedClient(name, REMINDER_RECURRING_SCOPE);
-    if (!owner) { this.sendJson(res, 404, { error: "recurring_reminder_client_not_found" }); return; }
     try {
-      const result = cancelling
-        ? assistant[route.cancel](owner.clientId, input)
-        : assistant[route.list](owner.clientId);
-      this.sendJson(res, 200, result);
-    } catch (error) {
-      if (!(error instanceof AssistantError)) throw error;
-      this.sendJson(res, error.status, { error: error.code });
-    }
-  }
-
-  private async handleRecurringReschedule(
-    req: IncomingMessage, res: ServerResponse, client: AuthedClient, method: string, url: string,
-    route: RecurringRoute | undefined,
-  ): Promise<void> {
-    res.setHeader("cache-control", "no-store");
-    if (client.scopes.length !== 1 || !hasScope(client, REMINDER_RECURRING_RESCHEDULE_SCOPE)) {
-      this.forbidden(res, "reminder_recurring_reschedule requires a dedicated client");
-      return;
-    }
-    if (method === "GET" && url === recurringRescheduleIdentityPath) {
-      this.sendJson(res, 200, { clientId: client.clientId, name: client.name });
-      return;
-    }
-    const listing = method === "GET" && route !== undefined && url === route.path + "/reschedule/targets";
-    if (!route || (!listing && !(method === "POST" && url === route.path + "/reschedule"))) {
-      this.forbidden(res, "reminder_recurring_reschedule client is restricted to recurring reschedule routes");
-      return;
-    }
-    const assistant = this.deps.assistant;
-    if (!assistant) { this.sendJson(res, 503, { error: "assistant_unavailable" }); return; }
-    const owner = this.deps.store.findNamedClient(client.name, REMINDER_RECURRING_SCOPE);
-    if (!owner) { this.forbidden(res, "recurring reminder creator is not registered"); return; }
-    try {
-      if (listing) {
-        this.sendJson(res, 200, assistant[route.targets](owner.clientId));
+      if (method === "GET" && url === "/v1/reminders/pending") {
+        this.sendJson(res, 200, this.deps.assistant.listAgentReminders(client.clientId));
         return;
       }
-      const body = await this.readJson(req, res);
-      if (!body) return;
-      const receipt = assistant[route.reschedule](client.clientId, owner.clientId, body);
-      this.sendJson(res, 200, receipt);
+      if (method === "POST" && (url === "/v1/reminders" || url === "/v1/reminders/cancel" || url === "/v1/reminders/reschedule")) {
+        const body = await this.readJson(req, res, 8 * 1024);
+        if (body === undefined) return;
+        const result =
+          url === "/v1/reminders"
+            ? this.deps.assistant.createAgentReminder(client.clientId, body)
+            : url === "/v1/reminders/cancel"
+              ? this.deps.assistant.cancelAgentReminder(client.clientId, client.clientId, body)
+              : this.deps.assistant.rescheduleAgentReminder(client.clientId, client.clientId, body);
+        this.sendJson(res, 200, result);
+        return;
+      }
+      this.sendJson(res, 404, { error: "not_found" });
     } catch (error) {
       if (!(error instanceof AssistantError)) throw error;
       this.sendJson(res, error.status, { error: error.code });
@@ -751,201 +619,167 @@ export class LocalHttpApi {
   }
 
   private async handleRecurringReminders(
-    req: IncomingMessage, res: ServerResponse, client: AuthedClient, method: string, url: string,
-    route: RecurringRoute | undefined,
+    req: IncomingMessage,
+    res: ServerResponse,
+    client: AuthedClient,
+    method: string,
+    url: string,
+    route: RecurringRoute,
   ): Promise<void> {
+    if (!hasAnyScope(client, REMIND_SCOPE, ADMIN_SCOPE)) {
+      this.forbidden(res, "remind scope required");
+      return;
+    }
+    if (!this.deps.assistant) {
+      this.sendJson(res, 503, { error: "assistant_unavailable" });
+      return;
+    }
     res.setHeader("cache-control", "no-store");
-    if (client.scopes.length !== 1 || !hasScope(client, REMINDER_RECURRING_SCOPE)) {
-      this.forbidden(res, "reminder_recurring requires a dedicated client");
-      return;
-    }
-    if (method === "GET" && url === recurringRemindersIdentityPath) {
-      this.sendJson(res, 200, { clientId: client.clientId, name: client.name });
-      return;
-    }
-    const listing = method === "GET" && url === route?.path;
-    if (!route || (!listing && method !== "POST")) {
-      this.forbidden(res, "reminder_recurring client is restricted to recurring reminder routes");
-      return;
-    }
-    const assistant = this.deps.assistant;
-    if (!assistant) { this.sendJson(res, 503, { error: "assistant_unavailable" }); return; }
     try {
-      if (listing) {
-        this.sendJson(res, 200, assistant[route.list](client.clientId));
+      if (method === "GET" && url === route.path) {
+        this.sendJson(res, 200, this.deps.assistant[route.list](client.clientId));
         return;
       }
-      const body = await this.readJson(req, res);
-      if (!body) return;
-      const operation = url === route.path ? route.create : route.cancel;
-      const result = assistant[operation](client.clientId, body);
-      this.sendJson(res, 200, result);
+      if (method === "GET" && url === `${route.path}/reschedule/targets`) {
+        this.sendJson(res, 200, this.deps.assistant[route.targets](client.clientId));
+        return;
+      }
+      if (method === "POST" && (url === route.path || url === `${route.path}/cancel` || url === `${route.path}/reschedule`)) {
+        const body = await this.readJson(req, res, 8 * 1024);
+        if (body === undefined) return;
+        const result =
+          url === route.path
+            ? this.deps.assistant[route.create](client.clientId, body)
+            : url === `${route.path}/cancel`
+              ? this.deps.assistant[route.cancel](client.clientId, body)
+              : this.deps.assistant[route.reschedule](client.clientId, client.clientId, body);
+        this.sendJson(res, 200, result);
+        return;
+      }
+      this.sendJson(res, 404, { error: "not_found" });
     } catch (error) {
       if (!(error instanceof AssistantError)) throw error;
       this.sendJson(res, error.status, { error: error.code });
     }
   }
 
-  private async handleAgentReminders(
-    req: IncomingMessage, res: ServerResponse, client: AuthedClient,
-    scope: typeof REMINDER_SCOPES[number], method: string, url: string,
+  private async handleAdminRecurring(
+    req: IncomingMessage,
+    res: ServerResponse,
+    client: AuthedClient,
+    method: string,
+    url: string,
+    route: RecurringRoute,
   ): Promise<void> {
-    res.setHeader("cache-control", "no-store");
-    if (client.scopes.length !== 1) { this.forbidden(res, `${scope} requires a dedicated client`); return; }
-    const route = reminderRoutes[scope];
-    if (method === "GET" && url === route.identity) {
-      this.sendJson(res, 200, { clientId: client.clientId, name: client.name });
+    if (!hasScope(client, ADMIN_SCOPE)) {
+      this.forbidden(res, "admin scope required");
       return;
     }
-    if (method !== route.method || url !== route.operation) {
-      this.forbidden(res, scope === REMINDER_SCOPE ? "reminder client can only create reminders" : `${scope} client is restricted to its reminder routes`);
+    if (!this.deps.assistant) {
+      this.sendJson(res, 503, { error: "assistant_unavailable" });
       return;
     }
-    const assistant = this.deps.assistant;
-    if (!assistant) { this.sendJson(res, 503, { error: "assistant_unavailable" }); return; }
+    if (method !== "POST") {
+      this.sendJson(res, 404, { error: "not_found" });
+      return;
+    }
+    const body = await this.readJson(req, res, 8 * 1024);
+    if (body === undefined) return;
+    const name = body.name;
+    if (typeof name !== "string" || !CLIENT_NAME_PATTERN.test(name)) {
+      this.sendJson(res, 400, { error: "invalid client name" });
+      return;
+    }
+    const target = this.deps.store.findActiveClientByName(name) ?? this.deps.store.findLatestClientByName(name);
+    if (!target) {
+      this.sendJson(res, 404, { error: "unknown client" });
+      return;
+    }
     try {
-      if (scope === REMINDER_SCOPE) {
-        const body = await this.readJson(req, res);
-        if (body) this.sendJson(res, 200, assistant.createAgentReminder(client.clientId, body));
-        return;
+      if (url === route.adminPath) {
+        this.sendJson(res, 200, this.deps.assistant[route.list](target.clientId));
+      } else {
+        const { name: _ignored, ...cancelBody } = body;
+        this.sendJson(res, 200, this.deps.assistant[route.cancel](target.clientId, cancelBody));
       }
-      // 名称登记保留到撤销之后；管理身份只对应此创建身份的历史回执。
-      const owner = this.deps.store.findNamedClient(client.name, REMINDER_SCOPE);
-      if (!owner) { this.forbidden(res, "reminder creator is not registered"); return; }
-      if (scope === REMINDER_READ_SCOPE) {
-        this.sendJson(res, 200, assistant.listAgentReminders(owner.clientId));
-        return;
-      }
-      const body = await this.readJson(req, res);
-      if (!body) return;
-      const receipt = scope === REMINDER_CANCEL_SCOPE
-        ? assistant.cancelAgentReminder(client.clientId, owner.clientId, body)
-        : assistant.rescheduleAgentReminder(client.clientId, owner.clientId, body);
-      this.sendJson(res, 200, receipt);
     } catch (error) {
       if (!(error instanceof AssistantError)) throw error;
       this.sendJson(res, error.status, { error: error.code });
     }
   }
 
-  private revokeClient(targetId: string, actorId: string): void {
-    const at = new Date().toISOString();
-    this.deps.store.revokeClient(targetId, at);
-    this.deps.tickets.revokeClient(targetId);
-    this.deps.onClientRevoked(targetId);
-    this.deps.store.audit("client.revoked", targetId, { by: actorId }, at);
+  private admitSayRate(clientId: string): boolean {
+    const now = Date.now();
+    const recent = (this.sayRates.get(clientId) ?? []).filter((ts) => now - ts < EXPRESSION_SAY_WINDOW_MS);
+    if (recent.length >= EXPRESSION_SAY_MAX_PER_MIN) {
+      this.sayRates.set(clientId, recent);
+      return false;
+    }
+    recent.push(now);
+    this.sayRates.set(clientId, recent);
+    return true;
   }
 
-  private clientProof(req: IncomingMessage, purpose: keyof typeof clientProofs, boundPort: number): string | undefined {
-    const clientId = req.headers[`x-maneki-${purpose}-client`];
-    const challenge = req.headers[`x-maneki-${purpose}-challenge`];
-    if (typeof clientId !== "string" || !/^client-[0-9a-f]{12}$/.test(clientId) ||
-        typeof challenge !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(challenge)) return undefined;
-    const client = this.deps.store.findClient(clientId);
-    const { scope, sign } = clientProofs[purpose];
-    if (!client || client.revokedAt || !client.scopes.includes(scope) || (purpose.startsWith("reminder") && client.scopes.length !== 1)) return undefined;
-    return sign(client.tokenHash, clientId, challenge, this.deps.instanceId, boundPort);
-  }
-
-  private authenticate(req: IncomingMessage): { ok: true; client: AuthedClient } | { ok: false; status: 400 | 401 | 403; reason: string } {
-    const bearer = parseBearer(req.headers.authorization);
-    if (!bearer.ok) {
-      this.auditDenied(bearer.reason);
-      return bearer;
+  private authenticate(req: IncomingMessage, res: ServerResponse): AuthedClient | undefined {
+    const parsed = parseBearer(req.headers.authorization);
+    if (!parsed.ok) {
+      this.sendJson(res, parsed.status, { error: parsed.reason });
+      return undefined;
     }
-    const record = this.deps.store.findClientByTokenHash(hashToken(bearer.token));
-    if (!record) {
-      this.auditDenied("unknown token");
-      return { ok: false, status: 401, reason: "invalid token" };
+    const record = this.deps.store.findClientByTokenHash(hashToken(parsed.token));
+    if (!record || record.revokedAt) {
+      this.sendJson(res, 401, { error: "invalid or revoked token" });
+      return undefined;
     }
-    if (record.revokedAt !== null) {
-      this.auditDenied(`revoked client ${record.clientId}`);
-      return { ok: false, status: 401, reason: "token has been revoked" };
-    }
-    return { ok: true, client: { clientId: record.clientId, name: record.name, scopes: record.scopes } };
-  }
-
-  private auditDenied(reason: string): void {
-    this.deps.store.audit("auth.denied", "http", { reason }, new Date().toISOString());
+    return { clientId: record.clientId, name: record.name, scopes: record.scopes };
   }
 
   private async readJson(req: IncomingMessage, res: ServerResponse, maxBytes = MAX_BODY_BYTES): Promise<Record<string, unknown> | undefined> {
     const chunks: Buffer[] = [];
-    let size = 0;
+    let total = 0;
     for await (const chunk of req) {
-      size += (chunk as Buffer).length;
-      if (size > maxBytes) {
-        this.sendJson(res, 413, { error: "request body too large" });
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        this.sendJson(res, 413, { error: "body too large" });
         return undefined;
       }
-      chunks.push(chunk as Buffer);
+      chunks.push(buf);
     }
     if (this.stopping) {
+      res.setHeader("connection", "close");
       this.sendJson(res, 503, { error: "runtime_stopping" });
       return undefined;
     }
-    // 读取请求体会让出事件循环；期间撤销的凭证不能继续完成写操作。
-    const auth = this.authenticate(req);
-    if (!auth.ok) {
-      this.sendJson(res, auth.status, { error: auth.reason });
-      return undefined;
-    }
-    const raw = Buffer.concat(chunks).toString("utf8");
-    if (raw.length === 0) {
-      this.sendJson(res, 400, { error: "request body required" });
-      return undefined;
-    }
     try {
-      const parsed: unknown = JSON.parse(raw);
+      const text = Buffer.concat(chunks).toString("utf8");
+      const parsed = text.trim() ? JSON.parse(text) : {};
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-        this.sendJson(res, 400, { error: "request body must be a JSON object" });
+        this.sendJson(res, 400, { error: "body must be a JSON object" });
         return undefined;
       }
       return parsed as Record<string, unknown>;
     } catch {
-      this.sendJson(res, 400, { error: "request body is not valid JSON" });
+      this.sendJson(res, 400, { error: "invalid JSON body" });
       return undefined;
     }
   }
 
   private forbidden(res: ServerResponse, reason: string): void {
-    this.auditDenied(reason);
     this.sendJson(res, 403, { error: reason });
   }
 
   private sendJson(res: ServerResponse, status: number, body: unknown): void {
-    if (res.destroyed || res.writableEnded) return;
-    if (res.headersSent) { res.end(); return; }
+    if (res.writableEnded) return;
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
   }
 }
 
-function hasScope(client: AuthedClient, needed: string): boolean {
-  return client.scopes.includes(needed);
+function hasScope(client: AuthedClient, scope: string): boolean {
+  return client.scopes.includes(scope);
 }
 
-export function limitsSnapshot(deps: LocalHttpApiDeps): LimitsView {
-  const view: LimitsView = {
-    dayKey: deps.quotaPolicy.dayKey(),
-    proactive: {
-      limit: deps.config.limits.proactiveDailyTokenLimit,
-      used: deps.store.quotaTotal(deps.quotaPolicy.dayKey()),
-      remaining: Math.max(0, deps.config.limits.proactiveDailyTokenLimit - deps.store.quotaTotal(deps.quotaPolicy.dayKey())),
-    },
-    interactive: null,
-    meteringHealthy: deps.quotaPolicy.meteringUnhealthyReason === null,
-    notifications: {
-      maxPerHour: deps.config.limits.maxNotificationsPerHour,
-      usedThisHour: deps.notifications.usedThisHour(Date.now()),
-    },
-  };
-  if (deps.config.limits.interactiveDailyTokenLimit !== null) {
-    view.interactive = {
-      limit: deps.config.limits.interactiveDailyTokenLimit,
-      used: deps.store.quotaTotal(deps.quotaPolicy.dayKey()),
-      remaining: Math.max(0, deps.config.limits.interactiveDailyTokenLimit - deps.store.quotaTotal(deps.quotaPolicy.dayKey())),
-    };
-  }
-  return view;
+function hasAnyScope(client: AuthedClient, ...scopes: string[]): boolean {
+  return scopes.some((scope) => client.scopes.includes(scope));
 }

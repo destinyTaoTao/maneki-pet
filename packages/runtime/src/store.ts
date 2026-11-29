@@ -1,9 +1,7 @@
 import { copyFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import type { QuotaLedger } from "@maneki-pet/core";
 import { AssistantStore, ASSISTANT_SCHEMA } from "./assistant-store.js";
-import { BRIEFING_SCOPE, type NamedClientScope } from "./auth.js";
-
-import type { BrokerTask, QuotaLedger, TaskBrokerStore } from "@maneki-pet/core";
 
 export interface ClientRecord {
   clientId: string;
@@ -13,8 +11,6 @@ export interface ClientRecord {
   createdAt: string;
   revokedAt: string | null;
 }
-
-export type BrokerTaskRow = BrokerTask;
 
 export class MigrationError extends Error {
   constructor(message: string) {
@@ -26,8 +22,7 @@ export class MigrationError extends Error {
 const KNOWN_SCHEMA_VERSION = 6;
 
 /**
- * Runtime 单一 SQLite 拥有者（architecture §6.2）：迁移先备份，
- * 失败停止写入并报错；新版本数据库不交给旧程序盲写。
+ * Runtime 单一 SQLite 拥有者：保持 v6 数据库兼容，迁移先备份，失败停止写入。
  */
 export class RuntimeStore {
   private readonly db: DatabaseSync;
@@ -38,7 +33,6 @@ export class RuntimeStore {
     try {
       this.migrate();
     } catch (error) {
-      // 迁移失败不留下打开的句柄（§6.2：失败停止写入并报错）。
       this.db.close();
       throw error;
     }
@@ -100,7 +94,6 @@ export class RuntimeStore {
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
           );
-          CREATE INDEX broker_tasks_workdir ON broker_tasks (workdir, status);
         `);
         this.db.prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (2, ?)").run(new Date().toISOString());
       }
@@ -121,7 +114,10 @@ export class RuntimeStore {
           this.db.exec(ASSISTANT_SCHEMA);
           this.db.prepare("INSERT INTO schema_migrations(version,applied_at) VALUES(4,?)").run(new Date().toISOString());
           this.db.exec("COMMIT");
-        } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+        } catch (error) {
+          this.db.exec("ROLLBACK");
+          throw error;
+        }
       }
       if (current < 5) {
         this.db.exec("BEGIN IMMEDIATE");
@@ -129,7 +125,10 @@ export class RuntimeStore {
           this.db.exec("CREATE TABLE assistant_voice_requests(client_id TEXT NOT NULL,request_id TEXT NOT NULL,hash TEXT NOT NULL,epoch INTEGER NOT NULL,status TEXT NOT NULL,code TEXT,PRIMARY KEY(client_id,request_id))");
           this.db.prepare("INSERT INTO schema_migrations(version,applied_at) VALUES(5,?)").run(new Date().toISOString());
           this.db.exec("COMMIT");
-        } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+        } catch (error) {
+          this.db.exec("ROLLBACK");
+          throw error;
+        }
       }
       if (current < 6) {
         this.db.exec("BEGIN IMMEDIATE");
@@ -137,7 +136,10 @@ export class RuntimeStore {
           this.db.exec("ALTER TABLE assistant_reminders ADD COLUMN seen_at INTEGER");
           this.db.prepare("INSERT INTO schema_migrations(version,applied_at) VALUES(6,?)").run(new Date().toISOString());
           this.db.exec("COMMIT");
-        } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+        } catch (error) {
+          this.db.exec("ROLLBACK");
+          throw error;
+        }
       }
     } catch (error) {
       if (error instanceof MigrationError) {
@@ -147,8 +149,9 @@ export class RuntimeStore {
     }
   }
 
-  // ---- runtime_kv ----
-  assistantStore(): AssistantStore { return new AssistantStore(this.db); }
+  assistantStore(): AssistantStore {
+    return new AssistantStore(this.db);
+  }
 
   kvGet(key: string): string | null {
     const row = this.db.prepare("SELECT value FROM runtime_kv WHERE key = ?").get(key) as { value: string } | undefined;
@@ -183,14 +186,18 @@ export class RuntimeStore {
     return row ? toClient(row) : null;
   }
 
-  findNamedBriefingClient(name: string): Pick<ClientRecord, "clientId" | "revokedAt"> | undefined {
-    return this.findNamedClient(name, BRIEFING_SCOPE);
+  findActiveClientByName(name: string): ClientRecord | null {
+    const row = this.db
+      .prepare("SELECT client_id, name, token_hash, scopes, created_at, revoked_at FROM clients WHERE name = ? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1")
+      .get(name) as Record<string, string | null> | undefined;
+    return row ? toClient(row) : null;
   }
 
-  findNamedClient(name: string, scope: NamedClientScope): Pick<ClientRecord, "clientId" | "revokedAt"> | undefined {
-    return this.db.prepare(
-      "SELECT client_id AS clientId,revoked_at AS revokedAt FROM clients WHERE name=? AND scopes=? LIMIT 1",
-    ).get(name, JSON.stringify([scope])) as Pick<ClientRecord, "clientId" | "revokedAt"> | undefined;
+  findLatestClientByName(name: string): ClientRecord | null {
+    const row = this.db
+      .prepare("SELECT client_id, name, token_hash, scopes, created_at, revoked_at FROM clients WHERE name = ? ORDER BY created_at DESC LIMIT 1")
+      .get(name) as Record<string, string | null> | undefined;
+    return row ? toClient(row) : null;
   }
 
   revokeClient(clientId: string, revokedAt: string): void {
@@ -217,7 +224,7 @@ export class RuntimeStore {
     return row.c;
   }
 
-  // ---- quota ledger（Core QuotaLedger 端口实现）----
+  // ---- quota ledger ----
 
   quotaTotal(dayKey: string): number {
     const row = this.db.prepare("SELECT tokens FROM quota_usage WHERE day_key = ?").get(dayKey) as
@@ -234,48 +241,11 @@ export class RuntimeStore {
       .run(dayKey, tokens);
   }
 
-  asBrokerTaskStore(): TaskBrokerStore {
-    return {
-      getTask: (id) => this.getBrokerTask(id),
-      putTask: (task) => this.putBrokerTask(task),
-      allTasks: () => this.allBrokerTasks(),
-    };
-  }
-
   asQuotaLedger(): QuotaLedger {
     return {
       totalForDay: (dayKey: string) => this.quotaTotal(dayKey),
       record: (dayKey: string, tokens: number) => this.quotaRecord(dayKey, tokens),
     };
-  }
-
-  // ---- broker_tasks（Core TaskBrokerStore 端口实现）----
-
-  getBrokerTask(brokerRequestId: string): BrokerTaskRow | undefined {
-    const row = this.db
-      .prepare(
-        "SELECT broker_request_id, client_request_id, client_id, prompt, workdir, status, session_id, created_at, updated_at FROM broker_tasks WHERE broker_request_id = ?",
-      )
-      .get(brokerRequestId) as Record<string, string> | undefined;
-    return row ? toBrokerTask(row) : undefined;
-  }
-
-  putBrokerTask(task: BrokerTaskRow): void {
-    this.db
-      .prepare(
-        "INSERT INTO broker_tasks (broker_request_id, client_request_id, client_id, prompt, workdir, status, session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(broker_request_id) DO UPDATE SET status = excluded.status, session_id = excluded.session_id, updated_at = excluded.updated_at",
-      )
-      .run(task.brokerRequestId, task.clientRequestId, task.clientId ?? null, task.prompt, task.workdir, task.status, task.sessionId, task.createdAt, task.updatedAt);
-  }
-
-  allBrokerTasks(): BrokerTaskRow[] {
-    return (
-      this.db
-        .prepare(
-          "SELECT broker_request_id, client_request_id, client_id, prompt, workdir, status, session_id, created_at, updated_at FROM broker_tasks",
-        )
-        .all() as Array<Record<string, string>>
-    ).map(toBrokerTask);
   }
 
   close(): void {
@@ -291,20 +261,6 @@ function toClient(row: Record<string, string | null>): ClientRecord {
     scopes: JSON.parse(row.scopes as string) as string[],
     createdAt: row.created_at as string,
     revokedAt: row.revoked_at ?? null,
-  };
-}
-
-function toBrokerTask(row: Record<string, string>): BrokerTask {
-  return {
-    brokerRequestId: row.broker_request_id!,
-    clientRequestId: row.client_request_id!,
-    ...(row.client_id ? { clientId: row.client_id } : {}),
-    prompt: row.prompt!,
-    workdir: row.workdir!,
-    status: row.status as BrokerTask["status"],
-    sessionId: row.session_id!,
-    createdAt: row.created_at!,
-    updatedAt: row.updated_at!,
   };
 }
 

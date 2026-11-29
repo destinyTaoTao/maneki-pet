@@ -1,6 +1,6 @@
 {
   "name": "@maneki-pet/runtime",
-  "version": "0.2.0-alpha.2",
+  "version": "0.2.0-alpha.3",
   "private": true,
   "type": "module",
   "exports": {
@@ -15,15 +15,13 @@
   ],
   "scripts": {
     "build:native": "node scripts/build-instance-lock.mjs",
-    "build": "pnpm build:native && tsc -p tsconfig.build.json",
-    "pretest": "pnpm build:native",
+    "build": "node scripts/build-instance-lock.mjs && tsc -p tsconfig.build.json",
+    "pretest": "node scripts/build-instance-lock.mjs",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@maneki-pet/adapter-dsh": "workspace:*",
-    "@maneki-pet/core": "workspace:*",
-    "@modelcontextprotocol/sdk": "^1.32.2"
+    "@maneki-pet/core": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",

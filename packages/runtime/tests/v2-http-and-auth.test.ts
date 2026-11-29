@@ -1,0 +1,135 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { startRuntime, type StartedRuntime } from "../src/index.js";
+
+const runtimes: StartedRuntime[] = [];
+const dirs: string[] = [];
+
+afterEach(async () => {
+  for (const rt of runtimes.splice(0)) await rt.stop();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+async function makeRuntime() {
+  const dir = mkdtempSync(join(tmpdir(), "maneki-v2-api-"));
+  dirs.push(dir);
+  const rt = await startRuntime({
+    configDir: dir,
+    originAllowlist: ["http://tauri.localhost"],
+    notifier: { notify: async () => ({ status: "accepted" }) },
+  });
+  runtimes.push(rt);
+  return { rt, base: `http://127.0.0.1:${rt.port}` };
+}
+
+describe("Maneki v2 HTTP 鉴权、表达与守夜接口", () => {
+  it("拒绝非法 Origin 与未鉴权访问，保护安装根身份不可被撤销", async () => {
+    const { rt, base } = await makeRuntime();
+    const badOrigin = await fetch(`${base}/v1/health`, { headers: { origin: "https://evil.example" } });
+    expect(badOrigin.status).toBe(403);
+
+    const noAuth = await fetch(`${base}/v1/briefing`);
+    expect(noAuth.status).toBe(401);
+
+    const revokeRoot = await fetch(`${base}/v1/clients/revoke`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${rt.rootToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ clientId: "root" }),
+    });
+    expect(revokeRoot.status).toBe(409);
+  });
+
+  it("4-scope 严格隔离：observe / express / briefing / remind 互不越权", async () => {
+    const { rt, base } = await makeRuntime();
+    const pair = async (name: string, scopes: string) => {
+      const res = await fetch(`${base}/v1/pair`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${rt.rootToken}`, "content-type": "application/json" },
+        body: JSON.stringify({ name, scopes }),
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as { clientId: string; token: string };
+    };
+
+    const watcher = await pair("claude-watcher", "observe");
+    const bot = await pair("orca-bot", "express,briefing");
+
+    // observe 上报成功但不能调 briefing / say / remind
+    const report = await fetch(`${base}/v1/observations/event`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${watcher.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ host: "claude-code", sessionId: "s1", projectName: "maneki-pet", phase: "waiting_input" }),
+    });
+    expect(report.status).toBe(202);
+    expect((await fetch(`${base}/v1/briefing`, { headers: { authorization: `Bearer ${watcher.token}` } })).status).toBe(403);
+    expect(
+      (await fetch(`${base}/v1/expressions/say`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${watcher.token}`, "content-type": "application/json" },
+        body: JSON.stringify({ text: "hello" }),
+      })).status,
+    ).toBe(403);
+
+    // bot 读取简报看到 waiting_input，且能 say / play，但不能 observe 或 remind
+    const briefingRes = await fetch(`${base}/v1/briefing`, { headers: { authorization: `Bearer ${bot.token}` } });
+    expect(briefingRes.status).toBe(200);
+    const briefing = (await briefingRes.json()) as { waiting: Array<{ host: string; projectName: string }> };
+    expect(briefing.waiting[0]).toMatchObject({ host: "claude-code", projectName: "maneki-pet" });
+
+    // 仅表达/简报的凭证不能通过兼容快照入口伪造守夜进度。
+    const rejectedSnapshot = await fetch(`${base}/v1/observations/sessions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${bot.token}`, "content-type": "application/json" },
+      body: "{}",
+    });
+    expect(rejectedSnapshot.status).toBe(403);
+
+    // 勿扰期间 say 被抑制
+    await fetch(`${base}/v1/dnd`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${rt.rootToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ enabled: true }),
+    });
+    const suppressed = await fetch(`${base}/v1/expressions/say`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${bot.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ text: "打扰一下" }),
+    });
+    expect(await suppressed.json()).toEqual({ accepted: false, suppressed: "dnd" });
+
+    // 撤销 watcher 后，其观察来源立刻清空
+    const revoked = await fetch(`${base}/v1/clients/revoke`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${rt.rootToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ name: "claude-watcher" }),
+    });
+    expect(revoked.status).toBe(200);
+    expect(rt.observations.snapshot()).toHaveLength(0);
+  });
+});
+
+it("仅桌面或管理员可撤销客户端，桌面只可撤销外部授权", async () => {
+  const { rt, base } = await makeRuntime();
+  const call = (token: string, path: string, body: object) => fetch(base + path, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const pair = async (name: string, scopes: string) => {
+    const response = await call(rt.rootToken, "/v1/pair", { name, scopes });
+    expect(response.status).toBe(200);
+    return await response.json() as { token: string; clientId: string };
+  };
+  const desktop = await pair("desktop-panel", "desktop,assistant,settings");
+  const shell = await pair("desktop-shell", "express,notify,settings");
+  const bot = await pair("bot", "express,briefing");
+  const revoke = (token: string, clientId: string) => call(token, "/v1/clients/revoke", { clientId });
+  expect((await revoke(shell.token, bot.clientId)).status).toBe(403);
+  expect((await revoke(desktop.token, shell.clientId)).status).toBe(403);
+  expect((await revoke(desktop.token, desktop.clientId)).status).toBe(403);
+  expect((await call(bot.token, "/v1/expressions/say", { text: "hello", mood: "idle" })).status).toBe(400);
+  expect((await revoke(desktop.token, bot.clientId)).status).toBe(200);
+  expect((await revoke(rt.rootToken, shell.clientId)).status).toBe(200);
+});

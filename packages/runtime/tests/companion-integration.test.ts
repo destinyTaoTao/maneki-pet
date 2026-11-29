@@ -53,14 +53,6 @@ it("desktop client uses a real isolated Runtime for lease, DND, manual display, 
     expect(result.utterance.mode).toBe("manual");expect(rendered).toHaveLength(2);
     await expect.poll(()=>acknowledgements.length).toBe(2);
     expect(acknowledgements[1]).toMatchObject({status:200,body:{result:"displayed"}});
-    const u=result.utterance, companionReplyTo={runtimeEpoch:u.runtimeEpoch,displayInstanceId:u.displayInstanceId,utteranceId:u.utteranceId};
-    const request={requestId:"desktop-reply",text:"你好，小招",companionReplyTo};
-    expect((await call("/v1/assistant/chat",token,request)).status).toBe(202);
-    await expect.poll(async()=>(await call("/v1/assistant/chat/desktop-reply",token)).body.status).toBe("completed");
-    const snapshot=(await call("/v1/assistant/snapshot",token)).body;
-    expect(snapshot.messages[0].companionReference.text).toBe(u.text);
-    expect((await call("/v1/assistant/chat",token,request)).status).toBe(202);
-    expect((await call("/v1/assistant/snapshot",token)).body.messages).toHaveLength(snapshot.messages.length);
     expect(b.messages.filter(m=>m.type==="event"&&m.event?.kind==="assistant.companion")).toHaveLength(0);
     expect(notify).not.toHaveBeenCalled();
   } finally { client?.dispose();for(const socket of sockets)socket.close();await runtime.stop();rmSync(dir,{recursive:true,force:true}); }
@@ -116,7 +108,7 @@ it("legacy settings PUT and v6 restart preserve companion preference and deliver
     const db=runtime.store.assistantStore();
     db.saveReminder({id:"delivered",todoId:null,message:"fixture",remindAt:100,timeZone:"UTC",status:"accepted",attempts:1,code:null,version:2});
     const original=db.reminders();
-    const input=(view:Record<string,any>)=>({version:view.version,timeZone:view.timeZone,persona:view.persona,cloudEnabled:view.cloudEnabled,chat:{enabled:view.chat.enabled,locality:view.chat.locality,baseUrl:view.chat.baseUrl,model:view.chat.model,maxInputTokens:view.chat.maxInputTokens,maxOutputTokens:view.chat.maxOutputTokens}});
+    const input=(view:Record<string,any>)=>({version:view.version,timeZone:view.timeZone,persona:view.persona});
     const settings=(await call("/v1/assistant/settings")).body;
     expect((await call("/v1/assistant/settings",{...input(settings),companion:{murmurEnabled:false}})).status).toBe(200);
     const updated=(await call("/v1/assistant/settings")).body;

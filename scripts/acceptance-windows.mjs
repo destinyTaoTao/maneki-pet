@@ -308,53 +308,38 @@ async function main() {
     assert(response.ok, `formal API ${path}: ${response.status}`);
     return response.json();
   };
-  const first = await api("/assistant/snapshot");
-  assert.equal(first.settings.chat.enabled, false);
-  assert.equal(first.settings.voice.microphoneEnabled, false);
-  assert.equal(first.settings.cloudEnabled, false);
-  await api("/assistant/chat", {
-    requestId: "acceptance-todo",
-    text: "待办：安装验收保留事项",
-  });
-  await waitFor(
-    async () => (await api("/assistant/snapshot")).todos.length === 1,
-    "text todo persistence",
-  );
-  const chat = async (id, text) => {
-    await api("/assistant/chat", { requestId: id, text });
-    await waitFor(
-      async () => (await api(`/assistant/chat/${id}`)).status === "completed",
-      `dialogue ${id}`,
-    );
-    return (await api(`/assistant/chat/${id}`)).message.text;
+  const quickCommand = async (requestId, text) => {
+    const result = await api("/assistant/chat", { requestId, text });
+    assert.equal(result.status, "completed");
+    return result.reply.text;
   };
-  await chat(
-    "acceptance-rename",
-    "把待办安装验收保留事项改名为安装验收已修改事项",
+  assert.match(
+    await quickCommand("acceptance-todo", "待办：安装验收保留事项"),
+    /已记录待办/,
   );
   assert.match(
-    await chat("acceptance-list", "查看未完成的待办"),
-    /安装验收已修改事项/,
+    await quickCommand("acceptance-list", "查看未完成的待办"),
+    /安装验收保留事项/,
   );
-  await chat("acceptance-time-prompt", "提醒我安装验收取消事项");
-  await chat("acceptance-time-answer", "一天后");
-  await chat("acceptance-cancel", "取消安装验收取消事项的提醒");
-  assert.equal((await api("/assistant/snapshot")).reminders.length, 0);
+  assert.match(
+    await quickCommand("acceptance-reminder", "一天后提醒我安装验收提醒"),
+    /已安排提醒/,
+  );
+  const pending = await api("/assistant/snapshot");
+  assert.equal(pending.todos.length, 1);
+  assert.equal(pending.reminders.length, 1);
   await api("/assistant/mutations", {
-    requestId: "acceptance-reminder",
-    action: "reminder.create",
-    message: "安装验收提醒（不实际到期）",
-    remindAt: Date.now() + 86400000,
+    requestId: "acceptance-reschedule",
+    action: "reminder.update",
+    id: pending.reminders[0].id,
+    version: pending.reminders[0].version,
+    remindAt: Date.now() + 172800000,
   });
-  await chat(
-    "acceptance-reschedule",
-    "把安装验收提醒（不实际到期）的提醒改到明天下午三点",
-  );
   const snapshot = await api("/assistant/snapshot");
-  assert.equal(snapshot.todos[0].title, "安装验收已修改事项");
+  assert.equal(snapshot.todos[0].title, "安装验收保留事项");
   assert.equal(snapshot.reminders[0].version, 2);
-  evidence.personalDialogueManagement = true;
-  console.log("PASS formal text assistant / todo / reminder");
+  evidence.personalQuickCommandManagement = true;
+  console.log("PASS installed quick commands / todo / reminder");
   const before = digest(sidecar);
   await installer(current, install, env, 32);
   assert.equal(digest(sidecar), before);
@@ -403,9 +388,9 @@ async function main() {
   evidence.runningInstallAndUninstallRejected = true;
   evidence.upgradeDataAndV5MigrationPreserved = true;
   evidence.personalAssistantFromBundledNode = true;
-  evidence.voiceAndCloudDisabledByDefault = true;
   mkdirSync(dshArtifacts, { recursive: true });
-  const plugin = join(dshArtifacts, "maneki-pet-dsh-plugin-0.3.0.tgz");
+  const pluginVersion = read(join(repo, "apps/dsh-plugin/package.json")).version;
+  const plugin = join(dshArtifacts, `maneki-pet-dsh-plugin-${pluginVersion}.tgz`);
   await run(packCommand, packArgs, process.env, { cwd: repo, timeout: 60000 });
   const dshEnv = Object.fromEntries(["SystemRoot", "COMSPEC", "PATH", "PATHEXT"]
     .map((key) => [key, env[key]]).filter((entry) => entry[1]));

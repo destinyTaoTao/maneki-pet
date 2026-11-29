@@ -139,23 +139,10 @@ async function main() {
     join(destination, "INSTALL.zh-CN.md"),
   );
   mkdirSync(join(destination, "docs"), { recursive: true });
-  copyFileSync(join(root, "docs/voice.md"), join(destination, "docs/voice.md"));
   copyFileSync(
     join(root, "docs/install-windows.md"),
     join(destination, "docs/install-windows.md"),
   );
-  mkdirSync(join(destination, "docs/audits"));
-  for (const name of [
-    "2026-11-07-cloud-voice.md",
-    "2026-11-07-push-to-talk-voice.md",
-    "2026-11-08-windows-preview-delivery.md",
-    "2026-11-09-personal-dialogue.md",
-  ]) {
-    copyFileSync(
-      join(root, "docs/audits", name),
-      join(destination, "docs/audits", name),
-    );
-  }
   copyFileSync(join(root, "LICENSE"), join(destination, "LICENSE.txt"));
   copyFileSync(
     join(root, "apps/desktop/src-tauri/installer/TAURI-LICENSE-MIT"),

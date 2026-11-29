@@ -40,8 +40,8 @@ async function fixture() {
     if (req.url === "/v1/health") {
       verified.add(req.socket);
       if (behavior.closeHealth) res.setHeader("connection", "close");
-      res.end(JSON.stringify({ protocolVersion: 1, instanceId: behavior.instanceId, version: behavior.version,
-        identityProof: runtimeIdentityProof(root, String(req.headers["x-maneki-challenge"]), 1, behavior.instanceId, port) }));
+      res.end(JSON.stringify({ protocolVersion: 2, instanceId: behavior.instanceId, version: behavior.version,
+        identityProof: runtimeIdentityProof(root, String(req.headers["x-maneki-challenge"]), 2, behavior.instanceId, port) }));
       return;
     }
     authenticated.push({ path: req.url, token: req.headers.authorization, verifiedSocket: verified.has(req.socket) });
@@ -77,7 +77,7 @@ it("端口在初次身份校验后易主时不向新监听者发送 root", async
   const received: Array<string | undefined> = [];
   await listen((req, res) => {
     received.push(req.headers.authorization);
-    res.end(JSON.stringify({ protocolVersion: 1, instanceId: "replacement", version: RELEASE_VERSION, identityProof: "0".repeat(64) }));
+    res.end(JSON.stringify({ protocolVersion: 2, instanceId: "replacement", version: RELEASE_VERSION, identityProof: "0".repeat(64) }));
   }, port);
   await expect(session.request("/v1/pair", { name: "test", scopes: "express" })).rejects.toMatchObject({ code: "identity_mismatch" });
   expect(received).toEqual([undefined]);

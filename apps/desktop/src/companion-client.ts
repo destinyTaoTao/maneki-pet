@@ -107,7 +107,7 @@ export class CompanionClient {
   private async sayOnce():Promise<CompanionSayResponse>{
     if(this.renewal)await this.renewal;
     if(this.lease&&this.confirmedState!==JSON.stringify(this.state))await this.renew();
-    const l=this.lease;if(!l||!this.checkClock()||!this.state.visible||this.state.busyReasons.some(v=>v==="voice"||v==="drag"))throw new AssistantClientError("companion_display_busy");
+    const l=this.lease;if(!l||!this.checkClock()||!this.state.visible||this.state.busyReasons.some(v=>v==="drag"))throw new AssistantClientError("companion_display_busy");
     this.deps.onDropAutomatic?.();
     this.suppressAutomaticThrough=Math.max(this.suppressAutomaticThrough,this.deps.wallNow());
     if(!this.manualPending)this.manualPending={requestId:crypto.randomUUID(),requestSeq:this.manualSeq+1};
@@ -120,7 +120,7 @@ export class CompanionClient {
     const u=result.utterance;
     const visible = !this.deps.beforeShow || await this.deps.beforeShow();
     const now=this.deps.wallNow();
-    const eligible=visible&&!this.seen.has(u.utteranceId)&&generation===this.generation&&this.lease?.leaseId===l.leaseId&&this.checkClock()&&u.runtimeEpoch===this.epoch&&u.leaseId===l.leaseId&&u.displayInstanceId===this.instance&&u.displayStateSeq===this.lease.stateSeq&&u.policyRevision===this.policy?.policyRevision&&this.policy.healthy&&u.settingsVersion===this.policy.settingsVersion&&u.historyEpoch===this.policy.historyEpoch&&now<u.expiresAt&&this.deps.monoNow()<this.anchorMono+(u.expiresAt-this.anchorServer)&&this.state.visible&&!this.state.busyReasons.some(v=>v==="voice"||v==="drag");
+    const eligible=visible&&!this.seen.has(u.utteranceId)&&generation===this.generation&&this.lease?.leaseId===l.leaseId&&this.checkClock()&&u.runtimeEpoch===this.epoch&&u.leaseId===l.leaseId&&u.displayInstanceId===this.instance&&u.displayStateSeq===this.lease.stateSeq&&u.policyRevision===this.policy?.policyRevision&&this.policy.healthy&&u.settingsVersion===this.policy.settingsVersion&&u.historyEpoch===this.policy.historyEpoch&&now<u.expiresAt&&this.deps.monoNow()<this.anchorMono+(u.expiresAt-this.anchorServer)&&this.state.visible&&!this.state.busyReasons.some(v=>v==="drag");
     const shown=eligible&&this.deps.show(u);
     this.remember(u.utteranceId);
     if(generation===this.generation&&this.lease?.leaseId===l.leaseId)void this.ack(u.utteranceId,shown?"displayed":"discarded");

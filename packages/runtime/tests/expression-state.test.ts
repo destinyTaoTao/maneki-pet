@@ -21,3 +21,20 @@ it("每次快照按客户端核验权限；下次读取立即反映撤销", () =
     feed.close();
   }
 });
+
+it("守夜状态由观察生命周期驱动，外部短租约过期后仍可见", () => {
+  vi.useFakeTimers();
+  const feed = new ExpressionStateFeed({ active: () => true, publish: () => {} });
+  try {
+    feed.setObservedState("working");
+    feed.update("bot", "window", "waiting_input");
+    expect(feed.current()).toBe("waiting_input");
+    vi.advanceTimersByTime(16_000);
+    expect(feed.current()).toBe("working");
+    feed.setObservedState(null);
+    expect(feed.current()).toBe("idle");
+  } finally {
+    feed.close();
+    vi.useRealTimers();
+  }
+});

@@ -26,7 +26,7 @@ export interface CompanionBudget {
   usedTemplates: CompanionUsedTemplate[];
   lastAutomaticTheme: string | null;
 }
-export type CompanionBusyReason = "input" | "voice" | "drag" | "panel" | "important";
+export type CompanionBusyReason = "input" | "drag" | "panel" | "important";
 export interface CompanionDisplayState {
   visible: boolean;
   busyReasons: CompanionBusyReason[];

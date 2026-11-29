@@ -8,7 +8,7 @@ const id=(v:unknown)=>typeof v==="string"&&/^[A-Za-z0-9_-]{1,80}$/.test(v);
 function exact(value:unknown,keys:string[]):value is Record<string,unknown>{return typeof value==="object"&&value!==null&&!Array.isArray(value)&&Object.keys(value).length===keys.length&&keys.every(k=>Object.hasOwn(value,k));}
 function state(value:unknown):boolean{
  if(!exact(value,["visible","busyReasons","activitySeq"])||typeof value.visible!=="boolean"||!number(value.activitySeq)||!Array.isArray(value.busyReasons)||value.busyReasons.length>5)return false;
- return new Set(value.busyReasons).size===value.busyReasons.length&&value.busyReasons.every(v=>typeof v==="string"&&["input","voice","drag","panel","important"].includes(v));
+ return new Set(value.busyReasons).size===value.busyReasons.length&&value.busyReasons.every(v=>typeof v==="string"&&["input","drag","panel","important"].includes(v));
 }
 function checked(path:string,body:Record<string,unknown>):void {
  const invalid=()=>{throw new AssistantError(400,"companion_request_invalid");};

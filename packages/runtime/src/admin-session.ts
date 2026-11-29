@@ -7,7 +7,7 @@ import { generateToken, runtimeIdentityProof } from "./auth.js";
 import { RELEASE_VERSION } from "./release-version.js";
 
 export class DesktopCredentialError extends Error {
-  constructor(readonly code: "invalid_config" | "timeout" | "runtime_unavailable" | "protocol_mismatch" | "identity_mismatch" | "credential_rejected" | "pairing_failed" | "pairing_busy" | "pairing_required" | "speech_recovery_blocked") { super(code); }
+  constructor(readonly code: "invalid_config" | "timeout" | "runtime_unavailable" | "protocol_mismatch" | "identity_mismatch" | "credential_rejected" | "pairing_failed" | "pairing_busy" | "pairing_required" | "revoke_failed") { super(code); }
 }
 
 /** 仅供受信管理进程：完成身份核验后才允许发送凭证。 */
@@ -63,9 +63,9 @@ export async function openAdminSession(configDir: string, port: number) {
     try {
       const challenge = generateToken();
       const health = await json("/v1/health", undefined, undefined, { "x-maneki-challenge": challenge });
-      if (health.status !== 200 || health.body.protocolVersion !== 1 || typeof health.body.instanceId !== "string") throw new DesktopCredentialError("protocol_mismatch");
+      if (health.status !== 200 || health.body.protocolVersion !== 2 || typeof health.body.instanceId !== "string") throw new DesktopCredentialError("protocol_mismatch");
       const proof = health.body.identityProof;
-      const expected = runtimeIdentityProof(root, challenge, 1, health.body.instanceId, port);
+      const expected = runtimeIdentityProof(root, challenge, 2, health.body.instanceId, port);
       if (typeof proof !== "string" || !/^[0-9a-f]{64}$/.test(proof) || !timingSafeEqual(Buffer.from(proof, "hex"), Buffer.from(expected, "hex")) ||
           (expectedInstanceId !== undefined && health.body.instanceId !== expectedInstanceId)) throw new DesktopCredentialError("identity_mismatch");
       if (health.body.version !== RELEASE_VERSION) throw new DesktopCredentialError("protocol_mismatch");

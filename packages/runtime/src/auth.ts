@@ -1,23 +1,34 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 
 export const ADMIN_SCOPE = "admin";
-export const EXPRESS_SCOPE = "express";
-export const NOTIFY_SCOPE = "notify";
-export const SETTINGS_SCOPE = "settings";
+export const DESKTOP_SCOPE = "desktop";
 export const ASSISTANT_SCOPE = "assistant";
-export const BRIEFING_SCOPE = "briefing_read";
-export const REMINDER_SCOPE = "reminder_create";
-export const REMINDER_READ_SCOPE = "reminder_read";
-export const REMINDER_CANCEL_SCOPE = "reminder_cancel";
-export const REMINDER_RESCHEDULE_SCOPE = "reminder_reschedule";
-export const REMINDER_RECURRING_SCOPE = "reminder_recurring";
-export const REMINDER_RECURRING_RESCHEDULE_SCOPE = "reminder_recurring_reschedule";
-export const REMINDER_SCOPES = [REMINDER_SCOPE, REMINDER_READ_SCOPE, REMINDER_CANCEL_SCOPE, REMINDER_RESCHEDULE_SCOPE] as const;
-export const NAMED_CLIENT_SCOPES = [BRIEFING_SCOPE, ...REMINDER_SCOPES, REMINDER_RECURRING_SCOPE, REMINDER_RECURRING_RESCHEDULE_SCOPE] as const;
-export type NamedClientScope = typeof NAMED_CLIENT_SCOPES[number];
-export const NAMED_CLIENT_NAME = /^[a-z0-9][a-z0-9_-]{0,47}$/;
-export const BRIEFING_CLIENT_NAME = NAMED_CLIENT_NAME;
-export const ALL_SCOPES = [ADMIN_SCOPE, EXPRESS_SCOPE, NOTIFY_SCOPE, "tasks", SETTINGS_SCOPE, ASSISTANT_SCOPE, ...NAMED_CLIENT_SCOPES] as const;
+export const SETTINGS_SCOPE = "settings";
+export const NOTIFY_SCOPE = "notify";
+export const OBSERVE_SCOPE = "observe";
+export const EXPRESS_SCOPE = "express";
+export const BRIEFING_SCOPE = "briefing";
+export const REMIND_SCOPE = "remind";
+
+export const EXTERNAL_SCOPES = [OBSERVE_SCOPE, EXPRESS_SCOPE, BRIEFING_SCOPE, REMIND_SCOPE] as const;
+export type ExternalScope = typeof EXTERNAL_SCOPES[number];
+
+export const CLIENT_PRESETS = {
+  watchdog: [OBSERVE_SCOPE],
+  bot: [EXPRESS_SCOPE, BRIEFING_SCOPE, REMIND_SCOPE],
+  full: [OBSERVE_SCOPE, EXPRESS_SCOPE, BRIEFING_SCOPE, REMIND_SCOPE],
+} as const satisfies Record<string, readonly ExternalScope[]>;
+export type ClientPreset = keyof typeof CLIENT_PRESETS;
+
+export const CLIENT_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+export const ALL_SCOPES = [
+  ADMIN_SCOPE,
+  DESKTOP_SCOPE,
+  ASSISTANT_SCOPE,
+  SETTINGS_SCOPE,
+  NOTIFY_SCOPE,
+  ...EXTERNAL_SCOPES,
+] as const;
 
 /** 安装期随机令牌：32 字节 base64url；存储只保留 SHA-256。 */
 export function generateToken(): string {
@@ -28,55 +39,37 @@ export function hashToken(token: string): string {
   return createHash("sha256").update(token, "utf8").digest("hex");
 }
 
-export function runtimeIdentityProof(rootToken: string, challenge: string, protocolVersion: number, instanceId: string, boundPort: number): string {
-  return createHmac("sha256", rootToken).update(JSON.stringify(["maneki-runtime-identity-v1", challenge, protocolVersion, instanceId, boundPort])).digest("hex");
+export function runtimeIdentityProof(
+  rootToken: string,
+  challenge: string,
+  protocolVersion: number,
+  instanceId: string,
+  boundPort: number,
+): string {
+  return createHmac("sha256", rootToken)
+    .update(JSON.stringify(["maneki-runtime-identity-v1", challenge, protocolVersion, instanceId, boundPort]))
+    .digest("hex");
 }
 
-/** 独立语音宿主凭证的挑战证明，不发送 token 或其哈希。 */
-export function speechHostIdentityProof(tokenHash: string, clientId: string, challenge: string, instanceId: string, boundPort: number): string {
-  return clientIdentityProof("maneki-speech-host-proof-v1", tokenHash, clientId, challenge, instanceId, boundPort);
-}
-
-export function expressionIdentityProof(tokenHash: string, clientId: string, challenge: string, instanceId: string, boundPort: number): string {
-  return clientIdentityProof("maneki-expression-proof-v1", tokenHash, clientId, challenge, instanceId, boundPort);
-}
-
-export function briefingIdentityProof(tokenHash: string, clientId: string, challenge: string, instanceId: string, boundPort: number): string {
-  return clientIdentityProof("maneki-briefing-proof-v1", tokenHash, clientId, challenge, instanceId, boundPort);
-}
-
-export function reminderIdentityProof(tokenHash: string, clientId: string, challenge: string, instanceId: string, boundPort: number): string {
-  return clientIdentityProof("maneki-reminder-proof-v1", tokenHash, clientId, challenge, instanceId, boundPort);
-}
-
-export function reminderReadIdentityProof(tokenHash: string, clientId: string, challenge: string, instanceId: string, boundPort: number): string {
-  return clientIdentityProof("maneki-reminder-read-proof-v1", tokenHash, clientId, challenge, instanceId, boundPort);
-}
-
-export function reminderCancelIdentityProof(tokenHash: string, clientId: string, challenge: string, instanceId: string, boundPort: number): string {
-  return clientIdentityProof("maneki-reminder-cancel-proof-v1", tokenHash, clientId, challenge, instanceId, boundPort);
-}
-
-export function reminderRescheduleIdentityProof(tokenHash: string, clientId: string, challenge: string, instanceId: string, boundPort: number): string {
-  return clientIdentityProof("maneki-reminder-reschedule-proof-v1", tokenHash, clientId, challenge, instanceId, boundPort);
-}
-
-export function recurringReminderIdentityProof(tokenHash: string, clientId: string, challenge: string, instanceId: string, boundPort: number): string {
-  return clientIdentityProof("maneki-reminder-recurring-proof-v1", tokenHash, clientId, challenge, instanceId, boundPort);
-}
-
-export function recurringReminderRescheduleIdentityProof(tokenHash: string, clientId: string, challenge: string, instanceId: string, boundPort: number): string {
-  return clientIdentityProof("maneki-reminder-recurring-reschedule-proof-v1", tokenHash, clientId, challenge, instanceId, boundPort);
-}
-
-function clientIdentityProof(purpose: string, tokenHash: string, clientId: string, challenge: string, instanceId: string, boundPort: number): string {
-  return createHmac("sha256", Buffer.from(tokenHash, "hex")).update(JSON.stringify([purpose, clientId, challenge, instanceId, boundPort])).digest("hex");
+/** 统一客户端同 socket 身份证明：不发送 token 或其哈希，防止冒名端口窃取凭证。 */
+export function clientIdentityProof(
+  tokenHash: string,
+  clientId: string,
+  challenge: string,
+  instanceId: string,
+  boundPort: number,
+): string {
+  return createHmac("sha256", Buffer.from(tokenHash, "hex"))
+    .update(JSON.stringify(["maneki-client-proof-v2", clientId, challenge, instanceId, boundPort]))
+    .digest("hex");
 }
 
 export type AuthCheck = { ok: true } | { ok: false; status: 400 | 401 | 403; reason: string };
 
-/** 解析 Authorization: Bearer <token>；缺失/格式错是 401（不是 403）。 */
-export function parseBearer(headerValue: string | undefined): { ok: true; token: string } | { ok: false; status: 401; reason: string } {
+/** 解析 Authorization: Bearer <token>；缺失/格式错是 401。 */
+export function parseBearer(
+  headerValue: string | undefined,
+): { ok: true; token: string } | { ok: false; status: 401; reason: string } {
   if (!headerValue) {
     return { ok: false, status: 401, reason: "missing Authorization header" };
   }

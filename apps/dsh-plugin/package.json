@@ -1,6 +1,6 @@
 {
   "name": "@maneki-pet/dsh-plugin",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -17,17 +17,7 @@
     "dist/index.js",
     "dist/index.d.ts",
     "cordis.patch.yml",
-    "briefing.patch.example.yml",
-    "reminder.patch.example.yml",
-    "reminder-read.patch.example.yml",
-    "reminder-cancel.patch.example.yml",
-    "reminder-reschedule.patch.example.yml",
-    "reminder-recurring.patch.example.yml",
-    "reminder-weekdays.patch.example.yml",
-    "reminder-weekly.patch.example.yml",
-    "reminder-recurring-reschedule.patch.example.yml",
-    "reminder-weekdays-reschedule.patch.example.yml",
-    "reminder-weekly-reschedule.patch.example.yml",
+    "mcp.patch.example.yml",
     "README.md"
   ],
   "scripts": {
@@ -39,7 +29,7 @@
     "@maneki-pet/adapter-dsh": "workspace:*",
     "@maneki-pet/core": "workspace:*",
     "@types/node": "^26.6.6",
-    "esbuild": "0.28.2",
+    "esbuild": "^0.28.2",
     "vitest": "3.2.7"
   },
   "dsh": {

@@ -1,9 +1,13 @@
-import { runControlProcess } from "./control-process.js";
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { runControlProcess } from "./control-process.js";
 
-export type ControlAction = "connect" | "pair" | "speech-connect" | "speech-pair" | "status" | "show" | "assistant" | "quit";
-export interface ControlResult { state: "ready" | "stopped"; token?: string; clientId?: string }
+export type ControlAction = "connect" | "pair" | "status" | "show" | "assistant" | "quit";
+export interface ControlResult {
+  state: "ready" | "stopped";
+  token?: string;
+  clientId?: string;
+}
 
 export const controlText: Record<string, string> = {
   not_installed: "请先安装并运行更新后的小招，登记本机启动入口",
@@ -27,27 +31,48 @@ export function installedExecutable(): string {
     const path = join(process.env.APPDATA, "com.manekipet.desktop", "installation.json");
     if (statSync(path).size > 8192) throw new Error();
     const value: unknown = JSON.parse(readFileSync(path, "utf8"));
-    if (typeof value !== "object" || value === null || !("schemaVersion" in value) || value.schemaVersion !== 1 || !("protocolVersion" in value) || value.protocolVersion !== 1 || !("executable" in value) || typeof value.executable !== "string" || !isAbsolute(value.executable) || !value.executable.toLowerCase().endsWith(".exe") || !statSync(value.executable).isFile()) throw new Error();
+    if (
+      typeof value !== "object" ||
+      value === null ||
+      !("schemaVersion" in value) ||
+      value.schemaVersion !== 1 ||
+      !("protocolVersion" in value) ||
+      value.protocolVersion !== 1 ||
+      !("executable" in value) ||
+      typeof value.executable !== "string" ||
+      !isAbsolute(value.executable) ||
+      !value.executable.toLowerCase().endsWith(".exe") ||
+      !statSync(value.executable).isFile()
+    ) {
+      throw new Error();
+    }
     return value.executable;
-  } catch { throw new Error(controlText.not_installed); }
+  } catch {
+    throw new Error(controlText.not_installed);
+  }
 }
 
 /** 固定本机登记入口，无 shell、无项目可执行路径，无 root 凭证。 */
 export async function controlAssistant(action: ControlAction, profileId: string, signal: AbortSignal): Promise<ControlResult> {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(profileId)) throw new Error(controlText.invalid_config);
   const executable = installedExecutable();
-  const stdout = await runControlProcess(executable, ["--assistant", action, "--client", profileId], signal)
-    .catch(() => { throw new Error(controlText.runtime_unavailable); });
+  const stdout = await runControlProcess(executable, ["--assistant", action, "--client", profileId], signal).catch(() => {
+    throw new Error(controlText.runtime_unavailable);
+  });
   let value: unknown;
-  try { value = JSON.parse(stdout); } catch { throw new Error(controlText.protocol_mismatch); }
+  try {
+    value = JSON.parse(stdout);
+  } catch {
+    throw new Error(controlText.protocol_mismatch);
+  }
   if (typeof value !== "object" || value === null) throw new Error(controlText.protocol_mismatch);
   if ("error" in value) throw new Error(controlText[String(value.error)] ?? controlText.invalid_config);
-  if (!("state" in value) || (value.state !== "ready" && value.state !== "stopped")) throw new Error(controlText.protocol_mismatch);
-  if (["connect", "pair", "speech-connect", "speech-pair"].includes(action)) {
-    if (!("token" in value) || typeof value.token !== "string" || !/^[A-Za-z0-9_-]{32,}$/.test(value.token)) throw new Error(controlText.protocol_mismatch);
-    if (action === "speech-connect" || action === "speech-pair") {
-      if (!("clientId" in value) || typeof value.clientId !== "string" || !/^client-[0-9a-f]{12}$/.test(value.clientId)) throw new Error(controlText.protocol_mismatch);
-      return { state: value.state, token: value.token, clientId: value.clientId };
+  if (!("state" in value) || (value.state !== "ready" && value.state !== "stopped")) {
+    throw new Error(controlText.protocol_mismatch);
+  }
+  if (action === "connect" || action === "pair") {
+    if (!("token" in value) || typeof value.token !== "string" || !/^[A-Za-z0-9_-]{32,}$/.test(value.token)) {
+      throw new Error(controlText.protocol_mismatch);
     }
     return { state: value.state, token: value.token };
   }

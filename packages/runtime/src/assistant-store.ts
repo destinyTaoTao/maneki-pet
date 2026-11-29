@@ -14,8 +14,7 @@ import type { CompanionReference } from "@maneki-pet/core";
 import { CompanionReferences } from "./companion-references.js";
 import { AssistantError, defaultAssistantSettings } from "./assistant-settings.js";
 
-export const MEMORY_WRITE_UNKNOWN_NOTICE = "此次保存结果未知，请到 EverNook 核实；不会自动重试。";
-const MAX_AGENT_REMINDERS_PER_HOUR = 30;
+export const MAX_AGENT_REMINDERS_PER_HOUR = 30;
 
 interface AgentReminderRow extends AgentReminderSummary {
   status: PersonalReminder["status"];
@@ -353,29 +352,11 @@ export class AssistantStore {
     this.changed();
   }
   recover(): void {
-    this.db.exec(
-      "UPDATE assistant_voice_requests SET status=CASE WHEN EXISTS(SELECT 1 FROM assistant_requests r WHERE r.client_id=assistant_voice_requests.client_id AND r.request_id=assistant_voice_requests.request_id) THEN 'submitted' ELSE 'failed' END,code=CASE WHEN EXISTS(SELECT 1 FROM assistant_requests r WHERE r.client_id=assistant_voice_requests.client_id AND r.request_id=assistant_voice_requests.request_id) THEN NULL ELSE 'runtime_restarted' END WHERE status IN ('pending','recognized')",
-    );
     this.db
-      .prepare(
-        "UPDATE assistant_reminders SET status='pending' WHERE status='sending'",
-      )
+      .prepare("UPDATE assistant_reminders SET status='pending' WHERE status='sending'")
       .run();
-    this.transaction(() => {
-      // 只恢复当前历史中的在途保存；清过历史的请求不能重建正文或提示。
-      const pending = this.db.prepare(
-        "SELECT client_id,request_id FROM assistant_requests WHERE status='pending' AND epoch=? AND code IN ('memory_write_pending','memory_write_unknown')",
-      ).all(this.epoch()) as Array<{client_id:string;request_id:string}>;
-      for (const request of pending) {
-        const seq = this.append("assistant", MEMORY_WRITE_UNKNOWN_NOTICE);
-        this.settleRequest(request.client_id, request.request_id, "failed", seq, "memory_write_unknown");
-      }
-      if (pending.length) this.changed();
-    });
     this.db
-      .prepare(
-        "UPDATE assistant_requests SET status='failed',code=CASE WHEN code IN ('memory_write_pending','memory_write_unknown') THEN 'memory_write_unknown' ELSE 'runtime_restarted' END WHERE status='pending'",
-      )
+      .prepare("UPDATE assistant_requests SET status='failed',code='runtime_restarted' WHERE status='pending'")
       .run();
   }
   messages(before = Number.MAX_SAFE_INTEGER, limit = 50): AssistantMessage[] {
@@ -511,38 +492,5 @@ export class AssistantStore {
   clearTodos(): void {
     this.db.exec("DELETE FROM assistant_todos");
     this.changed();
-  }
-  voiceRequest(
-    client: string,
-    id: string,
-  ):
-    | { hash: string; epoch: number; status: string; code: string | null }
-    | undefined {
-    return this.db
-      .prepare(
-        "SELECT hash,epoch,status,code FROM assistant_voice_requests WHERE client_id=? AND request_id=?",
-      )
-      .get(client, id) as
-      | { hash: string; epoch: number; status: string; code: string | null }
-      | undefined;
-  }
-  createVoiceRequest(client: string, id: string, hash: string): void {
-    this.db
-      .prepare(
-        "INSERT INTO assistant_voice_requests VALUES(?,?,?,?,'pending',NULL)",
-      )
-      .run(client, id, hash, this.epoch());
-  }
-  settleVoiceRequest(
-    client: string,
-    id: string,
-    status: string,
-    code: string | null,
-  ): void {
-    this.db
-      .prepare(
-        "UPDATE assistant_voice_requests SET status=?,code=? WHERE client_id=? AND request_id=? AND status IN ('pending','recognized')",
-      )
-      .run(status, code, client, id);
   }
 }

@@ -147,7 +147,7 @@ export class CompanionService {
     if(this.status().automaticBlock==="storage_unavailable")return this.fail(503,"companion_state_unavailable");
     const {lease,state:display}=this.deps.leases.get(client,request.leaseId);
     if(request.requestSeq!==(state?.seq??0)+1)return this.fail(409,"companion_sequence_conflict");
-    if(!display.visible||display.busyReasons.some(r=>r==="voice"||r==="drag"))return this.fail(409,"companion_display_busy");
+    if(!display.visible||display.busyReasons.some(r=>r==="drag"))return this.fail(409,"companion_display_busy");
     const last=this.lastManual.get(client);if(last!==undefined&&this.now()-last<3000)return this.fail(429,"companion_rate_limited");
     const old=[...this.items.values()].find(i=>i.clientId===client&&i.utterance.leaseId===lease.leaseId&&i.utterance.mode==="automatic"&&!i.invalid&&!i.result);
     if(old)old.invalid=true;

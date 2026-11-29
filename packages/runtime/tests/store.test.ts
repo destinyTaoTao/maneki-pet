@@ -22,16 +22,16 @@ afterEach(() => {
 });
 
 describe("RuntimeStore SQLite 单一拥有者", () => {
-  it("v4 到 v5 升级先备份，保留历史与设置，清空后语音请求也成为墓碑",()=>{
+  it("v4 到 v5 升级先备份，保留历史与设置且可清除历史",()=>{
     const dbPath=join(makeTempDir(),"runtime.db"),seed=new RuntimeStore(dbPath),personal=seed.assistantStore();
     const seq=personal.append("user","保留历史");personal.createRequest("client","original","hash",seq);seed.kvSet("dnd","1");seed.close();
     const old=new DatabaseSync(dbPath);old.exec("ALTER TABLE assistant_reminders DROP COLUMN seen_at; DROP TABLE assistant_voice_requests; DELETE FROM schema_migrations WHERE version>=5");old.close();
     const upgraded=new RuntimeStore(dbPath);try{
-      expect(existsSync(`${dbPath}.bak-4`)).toBe(true);expect(upgraded.kvGet("dnd")).toBe("1");const voice=upgraded.assistantStore();expect(voice.messages()[0]?.text).toBe("保留历史");
-      voice.createVoiceRequest("client","voice","audio-hash");voice.clearHistory();expect(voice.voiceRequest("client","voice")).toMatchObject({status:"cleared",code:"history_cleared"});
+      expect(existsSync(`${dbPath}.bak-4`)).toBe(true);expect(upgraded.kvGet("dnd")).toBe("1");const personal=upgraded.assistantStore();expect(personal.messages()[0]?.text).toBe("保留历史");
+      personal.clearHistory();expect(personal.request("client","original")).toMatchObject({status:"cleared",code:"history_cleared"});
     }finally{upgraded.close();}
   });
-  it("v3 到 v4 先备份并保留设置；恢复不重放模型并保留通知批次",()=>{
+  it("v3 到 v4 先备份并保留设置；恢复中断请求并保留通知批次",()=>{
     const dbPath=join(makeTempDir(),"runtime.db");const seed=new RuntimeStore(dbPath);
     seed.kvSet("dnd","1");seed.close();
     const old=new DatabaseSync(dbPath);
@@ -44,29 +44,6 @@ describe("RuntimeStore SQLite 单一拥有者", () => {
       personal.recover();expect(personal.reminder("reminder")).toMatchObject({status:"pending",attempts:1});expect(personal.deliveryId("reminder")).toBe("stable-batch");
       expect(personal.request("client","request")).toMatchObject({status:"failed",code:"runtime_restarted"});expect(personal.messages()).toHaveLength(1);
     }finally{upgraded.close();}
-  });
-  it("v2 任务备份迁移后保留未终止记录，不猜测旧客户端归属", () => {
-    const dbPath = join(makeTempDir(), "runtime.db");
-    const seed = new DatabaseSync(dbPath);
-    seed.exec(`
-      CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
-      INSERT INTO schema_migrations VALUES (2, '2026-01-01');
-      CREATE TABLE broker_tasks (
-        broker_request_id TEXT PRIMARY KEY, client_request_id TEXT NOT NULL,
-        prompt TEXT NOT NULL, workdir TEXT NOT NULL, status TEXT NOT NULL,
-        session_id TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-      );
-      INSERT INTO broker_tasks VALUES ('legacy', 'local', 'private prompt', 'C:/project', 'running', 'session', '2026-01-01', '2026-01-01');
-    `);
-    seed.close();
-    const store = new RuntimeStore(dbPath);
-    try {
-      expect(store.getBrokerTask("legacy")).toEqual({ brokerRequestId: "legacy", clientRequestId: "local", prompt: "private prompt", workdir: "C:/project", status: "running", sessionId: "session", createdAt: "2026-01-01", updatedAt: "2026-01-01" });
-      expect(existsSync(`${dbPath}.bak-2`)).toBe(true);
-      const old = new DatabaseSync(`${dbPath}.bak-2`, { readOnly: true });
-      try { expect(old.prepare("SELECT status FROM broker_tasks WHERE broker_request_id = 'legacy'").get()?.status).toBe("running"); }
-      finally { old.close(); }
-    } finally { store.close(); }
   });
   it("迁移建表：kv、客户端、审计、限额记账", () => {
     const store = new RuntimeStore(":memory:");

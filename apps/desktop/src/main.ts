@@ -13,7 +13,6 @@ import { createAssistantPanel, petVariantForPack } from "./assistant-panel.js";
 import { assistantText } from "./assistant-text.js";
 import { AssistantClientError } from "./assistant-client.js";
 import { PetPlayer } from "./player.js";
-import { VoicePetCoordinator } from "./voice-pet.js";
 import { CompanionClient } from "./companion-client.js";
 import { bindCompanionInputFocus, CompanionPresence } from "./companion-presence.js";
 import { CompanionBubble } from "./companion-bubble.js";
@@ -71,7 +70,7 @@ const textForm = document.createElement("form");
 textForm.className = "draft-input";
 const messageInput = document.createElement("input");
 messageInput.type = "text";
-messageInput.maxLength = 2000;
+messageInput.maxLength = 512;
 messageInput.autocomplete = "off";
 messageInput.placeholder = uiText.messagePlaceholder;
 messageInput.setAttribute("aria-label", uiText.messageInput);
@@ -80,21 +79,15 @@ const draftNote = document.createElement("span");
 draftNote.className = "draft-note";
 draftNote.textContent = assistantText.shortcut;
 textForm.append(messageInput, draftNote);
-const voiceButton = document.createElement("button");
-voiceButton.className = "control-button voice-button";
-voiceButton.type = "button";
-voiceButton.setAttribute("aria-label", assistantText.voiceOpen);
-voiceButton.title = assistantText.voiceOpen;
-voiceButton.append(controlIcon("M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0V5ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3M8 22h8"));
 const settingsButton = document.createElement("button");
 settingsButton.className = "control-button settings-button";
 settingsButton.type = "button";
 settingsButton.setAttribute("aria-label", uiText.settings);
 settingsButton.setAttribute("aria-expanded", "false");
-settingsButton.setAttribute("aria-controls", "pet-settings");
+settingsButton.setAttribute("aria-controls", "watchdog-panel");
 settingsButton.title = uiText.settings;
 settingsButton.append(controlIcon("m6 9 6 6 6-6"));
-controls.append(textForm, voiceButton, settingsButton);
+controls.append(textForm, settingsButton);
 
 const panel = document.createElement("section");
 panel.className = "settings-panel";
@@ -142,12 +135,9 @@ panel.append(packGallery, stateLabel, actionLabel, playActionButton, runtimeSect
 app.append(status, petButton, controls, panel);
 const assistantHost=document.createElement("section");
 assistantHost.className="assistant-panel";
+assistantHost.id="watchdog-panel";
 assistantHost.hidden=true;
 assistantHost.setAttribute("aria-label",assistantText.title);
-const listeningAvatar = document.createElement("div");
-listeningAvatar.className = "assistant-listening-avatar";
-listeningAvatar.hidden = true;
-assistantHost.append(listeningAvatar);
 app.append(assistantHost);
 const quickMenu=document.createElement("aside");
 quickMenu.className="pet-quick-menu";
@@ -164,12 +154,13 @@ quickDnd.type="checkbox";
 quickDnd.className="quick-switch";
 quickDnd.disabled=true;
 quickDndLabel.append(quickDnd);
-const quickVoice=Object.assign(document.createElement("button"),{type:"button",textContent:uiText.quickVoice});
-const quickAppearance=Object.assign(document.createElement("button"),{type:"button",textContent:uiText.quickAppearance});
+const quickWatch=Object.assign(document.createElement("button"),{type:"button",textContent:assistantText.sessions});
 const quickAll=Object.assign(document.createElement("button"),{type:"button",textContent:uiText.quickAll,className:"quick-all"});
-quickMenu.append(quickCaption,quickDndLabel,quickVoice,quickAppearance,quickAll);
+quickMenu.append(quickCaption,quickDndLabel,quickWatch,quickAll);
 assistantHost.append(quickMenu);
 let runtimeToken: string | undefined;
+let runtimeDnd = true;
+let latestExpression: PetState = "idle";
 let companionClient:CompanionClient|undefined;
 let companionPresence:CompanionPresence|undefined;
 let companionBubble:CompanionBubble|undefined;
@@ -195,7 +186,8 @@ const assistantPanel=createAssistantPanel(assistantHost,()=>{
   settingsButton.setAttribute("aria-expanded","false");
   for(const node of [status,petButton,controls,panel])node.inert=false;
   if(isTauriRuntime())void invoke("assistant_view",{open:false}).catch(()=>showBubble(uiText.interactionUnavailable));
-},showBubble, (phase) => { voicePet.voiceChanged(phase); companionPresence?.setBusy("voice",phase!=="idle"); },panel,{
+},showBubble,panel,{
+  say: sayCompanion,
   onReady:(ready)=>void companionClient?.connected(ready),
   onDisconnected:()=>companionClient?.disconnected(),
   onEvent:(event)=>{
@@ -203,26 +195,21 @@ const assistantPanel=createAssistantPanel(assistantHost,()=>{
     else companionClient?.onEvent(event);
   },
 });
-type AssistantTarget = "settings" | "appearance" | "voice";
-async function openAssistant(draft?:string,target?:AssistantTarget,quick=false):Promise<void>{
+type AssistantTarget = "sessions" | "agenda" | "settings";
+async function openAssistant(draft?: string, target: AssistantTarget = "sessions", quick = false): Promise<void> {
   setQuickOpen(false);
-  if(isTauriRuntime()){
-    await invoke("assistant_view",{open:true});
-    if(!await runtimeClient.ensureRuntime())throw new Error(uiText.runtimeUnavailable);
+  if (isTauriRuntime()) {
+    await runtimeClient.ensureRuntime().catch(() => false);
+    await invoke("assistant_view", { open: true });
   }
-  companionPresence?.setBusy("panel",true);
-  // 设置/形象仅切换视图；首次个人数据授权由明确打开助手的入口触发。
-  await assistantPanel.open(draft,target===undefined&&!quick);
-  app!.dataset.assistantOpen="true";
-  status.inert=true;
-  controls.inert=true;
-  petButton.inert=false;
-  panel.inert=false;
-  if(target==="appearance")assistantPanel.show("appearance");
-  else if(target==="voice")assistantPanel.show("settings","voice");
-  else if(target==="settings")assistantPanel.show("settings");
-  settingsButton.setAttribute("aria-expanded",String(target==="appearance"));
-  if(quick)setQuickOpen(true);
+  companionPresence?.setBusy("panel", true);
+  app!.dataset.assistantOpen = "true";
+  status.inert = true;
+  controls.inert = true;
+  settingsButton.setAttribute("aria-expanded", "true");
+  const opened = assistantPanel.open(draft, target);
+  if (quick) setQuickOpen(true);
+  await opened;
 }
 quickDnd.addEventListener("change",()=>{
   const enabled=quickDnd.checked;
@@ -232,7 +219,7 @@ quickDnd.addEventListener("change",()=>{
   void (async()=>{
     try{
       await runtimeClient.setDnd(token,enabled);
-      voicePet.setDnd(enabled);
+      setRuntimeDnd(enabled);
       runtimeDndLine.textContent=`${uiText.dndStateLabel}：${enabled?uiText.dndOn:uiText.dndOff}`;
       await runtimeClient.syncRuntimeDnd(enabled).catch(()=>undefined);
     }catch{
@@ -241,14 +228,12 @@ quickDnd.addEventListener("change",()=>{
     }finally{quickDnd.disabled=false;}
   })();
 });
-quickVoice.addEventListener("click",()=>{assistantPanel.show("settings","voice");setQuickOpen(false);});
-quickAppearance.addEventListener("click",()=>{assistantPanel.show("appearance");setQuickOpen(false);});
-quickAll.addEventListener("click",()=>{assistantPanel.show("settings");setQuickOpen(false);});
+quickWatch.addEventListener("click",()=>void openAssistant().catch(()=>showBubble(uiText.runtimeUnavailable)));
+quickAll.addEventListener("click",()=>void openAssistant(undefined,"settings").catch(()=>showBubble(uiText.runtimeUnavailable)));
 document.addEventListener("pointerdown",(event)=>{
   if(quickMenu.hidden||!(event.target instanceof Node))return;
   if(!quickMenu.contains(event.target)&&!petButton.contains(event.target))setQuickOpen(false);
 });
-panel.append(Object.assign(document.createElement("button"),{type:"button",textContent:assistantText.openAssistant,onclick:()=>void openAssistant().then(()=>assistantPanel.show("chat")).catch(()=>showBubble(uiText.runtimeUnavailable))}));
 window.addEventListener("pagehide",()=>assistantPanel.dispose(),{once:true});
 if(isTauriRuntime()){
   void listen("maneki://assistant-open",()=>void openAssistant().catch(()=>showBubble(uiText.runtimeUnavailable)));
@@ -272,30 +257,19 @@ const player = new PetPlayer(playerRoot, () => {
     if (status.textContent === uiText.playbackRecovered) status.dataset.visible = "false";
   }, 4000);
 });
-const voicePet = new VoicePetCoordinator({
-  showListening: (listening) => {
-    listeningAvatar.hidden = !listening;
-    if (listening) listeningAvatar.append(playerRoot);
-    else petButton.append(playerRoot);
-  },
-  setState: (state) => player.setState(state),
-  playAction: (action) => player.playAction(action),
-});
 window.addEventListener("pagehide", () => player.dispose(), { once: true });
 companionBubble=new CompanionBubble({
   render:(value)=>{
     status.replaceChildren();status.dataset.visible=value?"true":"false";status.inert=!assistantHost.hidden&&!value?.utterance;
-    companionPresence?.setBusy("important",value?.mode==="important");
+    companionPresence?.setBusy("important",value?.mode==="important" || value?.mode==="external");
     if(!value){delete status.dataset.interactive;return;}
     const text=document.createElement("span");text.textContent=value.text;status.append(text);
     if(value.utterance){
       status.dataset.interactive="true";
-      const reply=document.createElement("button");reply.type="button";reply.textContent=assistantText.companionReply;
-      reply.addEventListener("click",()=>{const utterance=value.utterance!;companionBubble?.dismiss(value.utteranceId);void openAssistant().then(()=>assistantPanel.openWithCompanionReply(utterance)).catch(()=>showBubble(assistantText.companionUnavailable));});
-      const close=document.createElement("button");close.type="button";close.textContent=assistantText.companionClose;close.addEventListener("click",()=>companionBubble?.dismiss(value.utteranceId));status.append(reply,close);
+      const close=document.createElement("button");close.type="button";close.textContent=assistantText.companionClose;close.addEventListener("click",()=>companionBubble?.dismiss(value.utteranceId));status.append(close);
     } else delete status.dataset.interactive;
   },
-  playAction:(id)=>voicePet.playAction(id),restoreLatest:()=>voicePet.restoreLatest(),
+  playAction:(id)=>player.playAction(id),restoreLatest:()=>player.setState(latestExpression),
 });
 companionClient=new CompanionClient({
   call:(path,body)=>assistantPanel.companionCall(path,body),
@@ -318,13 +292,14 @@ const stopCompanionInputFocus=bindCompanionInputFocus(app,document,window,value=
 window.addEventListener("pagehide",stopCompanionInputFocus,{once:true});
 petButton.addEventListener("pointerdown",()=>companionPresence?.setBusy("drag",true));
 for(const event of ["pointerup","pointercancel","lostpointercapture"] as const)window.addEventListener(event,()=>companionPresence?.setBusy("drag",false));
-const companionSay=Object.assign(document.createElement("button"),{type:"button",textContent:assistantText.companionSay});
-companionSay.addEventListener("click",()=>{void (async()=>{try{if(!companionClient?.isReady()){await openAssistant();assistantPanel.reconnectCompanion();showFeedback(assistantText.companionReconnect);return;}await refreshCompanionVisibility();await companionClient.say();}catch(error){showFeedback(error instanceof AssistantClientError&&error.code==="companion_display_not_shown"?assistantText.companionNotShown:assistantText.companionUnavailable);}})();});
-const companionSnooze=Object.assign(document.createElement("button"),{type:"button",textContent:assistantText.companionSnooze});
-companionSnooze.addEventListener("click",()=>void assistantPanel.snoozeCompanion().catch(()=>showFeedback(assistantText.companionUnavailable)));
-const companionDisable=Object.assign(document.createElement("button"),{type:"button",textContent:assistantText.companionDisable});
-companionDisable.addEventListener("click",()=>void assistantPanel.setCompanionEnabled(false).catch(()=>showFeedback(assistantText.companionUnavailable)));
-quickMenu.append(companionSay,companionSnooze,companionDisable);
+async function sayCompanion(): Promise<void> {
+  if (!companionClient?.isReady()) throw new AssistantClientError("companion_display_busy");
+  await refreshCompanionVisibility();
+  await companionClient.say();
+}
+const companionSay = Object.assign(document.createElement("button"), { type: "button", textContent: assistantText.companionSay });
+companionSay.addEventListener("click", () => void sayCompanion().catch(() => showFeedback(assistantText.companionUnavailable)));
+quickMenu.append(companionSay);
 const packs = new Map<string, ValidatedPetPack>();
 const dragHandle = isTauriRuntime() ? attachWindowDrag(petButton) : undefined;
 
@@ -366,7 +341,6 @@ app.addEventListener("keydown", (event) => {
   }
 });
 textForm.addEventListener("submit", (event) => {event.preventDefault();void openAssistant(messageInput.value).then(()=>{messageInput.value="";}).catch(()=>showBubble(uiText.runtimeUnavailable));});
-voiceButton.addEventListener("click", () => {void openAssistant().then(()=>assistantPanel.focusVoice()).catch(()=>showBubble(uiText.runtimeUnavailable));});
 if (isTauriRuntime()) {
   let pageClosed = false;
   let stopInteraction: (() => void) | undefined;
@@ -402,7 +376,7 @@ if (isTauriRuntime()) {
 }
 
 settingsButton.addEventListener("click", () => {
-  void openAssistant(undefined,"appearance").catch(()=>showBubble(uiText.runtimeUnavailable));
+  void openAssistant().catch(()=>showBubble(uiText.runtimeUnavailable));
 });
 petButton.addEventListener("contextmenu", (event) => {
   event.preventDefault();
@@ -634,13 +608,21 @@ function showFeedback(text:string):void {
   if(companionBubble){companionBubble.showFeedback(crypto.randomUUID(),text);return;}
   showBubble(text);
 }
+function setRuntimeDnd(enabled: boolean): void {
+  runtimeDnd = enabled;
+  if (enabled) {
+    companionBubble?.dropAutomatic();
+    companionBubble?.dropExternal();
+  }
+}
+
 function showBubble(text: string): void {
   if(companionBubble){companionBubble.showImportant(crypto.randomUUID(),text);return;}
   status.textContent = text;
   status.dataset.visible = "true";
   window.setTimeout(() => {
     status.dataset.visible = "false";
-  }, 4_000);
+  }, 4000);
 }
 
 async function refreshRuntimePanel(token: string): Promise<void> {
@@ -650,7 +632,7 @@ async function refreshRuntimePanel(token: string): Promise<void> {
       `${uiText.limitsLabel}：${limits.proactive.remaining}/${limits.proactive.limit}` +
       ` · ${uiText.notificationsLabel}：${limits.notifications.usedThisHour}/${limits.notifications.maxPerHour}`;
     const dnd = await runtimeClient.getDnd(token);
-    voicePet.setDnd(dnd);
+    setRuntimeDnd(dnd);
     quickDnd.checked=dnd;
     quickDnd.disabled=false;
     runtimeDndLine.textContent = `${uiText.dndStateLabel}：${dnd ? uiText.dndOn : uiText.dndOff}`;
@@ -705,11 +687,17 @@ async function connectRuntime(): Promise<void> {
   let stateRevision = 0;
   const applyExpressionState = (state: unknown, live = false): void => {
     if (typeof state === "string" && petStates.includes(state as PetState)) {
-      voicePet.expressionChanged(state as PetState, live);
+      const enteredWaiting = state === "waiting_input" && latestExpression !== state;
+      latestExpression = state as PetState;
+      player.setState(latestExpression);
+      if (live && enteredWaiting && !runtimeDnd) {
+        player.playAction("wave");
+        showBubble(uiText.sessionWaiting);
+      }
       stateSelect.value = state;
     }
   };
-  await runtimeClient.connectEvents(
+  const stopEvents = await runtimeClient.connectEvents(
     token,
     (event) => {
       if (event.kind === "expression.state") {
@@ -718,11 +706,14 @@ async function connectRuntime(): Promise<void> {
         return;
       }
       if (event.kind === "expression.say") {
-        if (typeof event.payload.text === "string") showBubble(event.payload.text);
+        const { text, ttlMs } = event.payload;
+        if (!runtimeDnd && typeof text === "string" && typeof ttlMs === "number" && ttlMs >= 2000 && ttlMs <= 15000) {
+          companionBubble?.showExternal(event.eventId, text, ttlMs);
+        }
         return;
       }
       if (event.kind === "expression.play") {
-        if (typeof event.payload.action === "string") voicePet.playAction(event.payload.action);
+        if (!runtimeDnd && typeof event.payload.action === "string") player.playAction(event.payload.action);
         return;
       }
       if (event.kind === "notification.sent") {
@@ -734,7 +725,7 @@ async function connectRuntime(): Promise<void> {
       }
       if (event.kind === "dnd.changed") {
         if (typeof event.payload.enabled === "boolean") {
-          voicePet.setDnd(event.payload.enabled);
+          setRuntimeDnd(event.payload.enabled);
           void runtimeClient.syncRuntimeDnd(event.payload.enabled).catch(() => {
             runtimeStateLine.textContent = uiText.dndSyncFailure;
           });
@@ -758,6 +749,7 @@ async function connectRuntime(): Promise<void> {
       }
     },
   );
+  window.addEventListener("pagehide", stopEvents, { once: true });
 }
 
 void start();

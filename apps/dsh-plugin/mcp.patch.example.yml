@@ -1,0 +1,15 @@
+# dsh 接入唯一 Maneki v2 MCP 桥示例
+# 先运行一次配对命令生成客户端凭证：
+#   node packages/cli/dist/main.js pair dsh-bot --preset bot
+# 再把下方 args 与 MANEKI_TOKEN_FILE 替换为实际绝对路径。
+plugins:
+  mcp:
+    servers:
+      maneki:
+        transport: stdio
+        command: node
+        args:
+          - C:/myProject/maneki-pet/packages/cli/dist/main.js
+          - mcp
+        env:
+          MANEKI_TOKEN_FILE: C:/Users/<you>/AppData/Roaming/com.manekipet.desktop/runtime/clients/dsh-bot.json
