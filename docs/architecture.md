@@ -48,7 +48,7 @@ packages/
 | Scope | 允许的操作 |
 |---|---|
 | `admin` | 客户端配对/撤销、清单查询、结构化关闭 Runtime（仅本机管理会话，需逐次 challenge 绑定同一 TCP socket） |
-| `desktop` | 桌面壳读写自身设置/勿扰/待办/提醒/观察快照/轻陪伴/客户端清单，以及订阅 WS 实时事件 |
+| `desktop` | 桌面壳管理本机设置、待办、提醒、轻陪伴与外部授权，读取会话观察并订阅实时事件 |
 | `observe` | 上报本机 Agent 会话快照（`POST /v1/observations/sessions`）或增量会话事件（`POST /v1/observations/event`） |
 | `express` | 读写表现状态租约（`GET/POST /v1/expressions/state`）、发送桌面气泡（`POST /v1/expressions/say`）、点播动作（`POST /v1/expressions/play`） |
 | `briefing` | 只读查询跨 Agent 实时进度与到期待办（`GET /v1/briefing`） |
@@ -62,7 +62,7 @@ packages/
     - `bot`：`express,briefing,remind`（适合 Orca bot 或 MCP 客户端）
     - `full`：`observe,express,briefing,remind`（同时上报状态并使用表达/提醒/简报）
 - **凭证文件**：保存在配置目录 `clients/<name>.json`（含 `instanceId`、`clientId`、`name`、`scopes`、`token`、`baseUrl`），重复对同名客户端配对可按明确操作更新或拒绝（若已撤销需使用新名称或显式清理，不静默恢复撤销凭证）。
-- **一键撤销**：`maneki revoke <name>`（或桌面端设置页一键撤销），立即作废该客户端 token、WS 票据、表达租约与活跃观察来源；已安排的提醒继续由 Runtime 调度，不因客户端撤销而丢失。
+- **撤销授权**：`maneki revoke <name>` 走本机管理入口，桌面可按客户端 ID 撤销外部授权。撤销需要 `admin` 或 `desktop`。桌面只能撤销权限全部属于 `observe / express / briefing / remind` 的客户端。管理员可管理其他配对身份，安装根身份始终受保护。撤销使凭证、WS 票据、表达租约和观察来源失效。已安排的提醒保留。
 - **同 socket 身份证明**：SDK/CLI/MCP 在发送 Bearer token 前，均先在**同一 TCP 连接**上向 `GET /v1/health` 发送随机 challenge 与 `x-maneki-client-id`，校验 Runtime 返回的 `HMAC-SHA256(tokenHash, ["maneki-client-proof-v2", clientId, challenge, instanceId, boundPort])`，防止端口被冒名顶替窃取凭证。
 
 ## 4. 多 Agent 守夜协议（Session Observations v2）
@@ -113,12 +113,12 @@ Runtime 在内存中维护按 `clientId + sourceId` 隔离的会话观察表，�
 ### 5.1 外部表达 HTTP 接口（需 `express`）
 
 - `GET/POST /v1/expressions/state`：读/写当前来源的 15 秒状态租约（`idle | thinking | working | waiting_input | celebrating | error`），仲裁返回当前聚合 `PetState`。
-- `POST /v1/expressions/say`：`{ text, mood?, ttlMs? }`（`text` 1–160 字符纯文本，`ttlMs` 2000–15000 ms，受每秒/每分钟频率限额与勿扰控制），通过 WS 推送到已连接桌面壳展示气泡。
+- `POST /v1/expressions/say`：`{ text, ttlMs? }`（`text` 1–160 字符纯文本，`ttlMs` 2000–15000 ms，受每秒/每分钟频率限额与勿扰控制），通过 WS 推送到已连接桌面壳展示气泡。
 - `POST /v1/expressions/play`：`{ action }`（仅允许当前动作包支持的合法动作 ID），触发一次性短动作后自动回到当前仲裁状态。
 
 ### 5.2 唯一 MCP stdio 桥（`maneki mcp`）
 
-一个进程替代旧版 12 个独立 MCP 桥。读取 `MANEKI_RUNTIME_URL`（缺省 `http://127.0.0.1:18100`）与 `MANEKI_TOKEN_FILE`，启动时根据凭证文件的 `scopes` 动态注册可用工具：
+stdio 桥读取 `MANEKI_RUNTIME_URL`（缺省 `http://127.0.0.1:18100`）与 `MANEKI_TOKEN_FILE`，启动时根据凭证文件的 `scopes` 动态注册可用工具：
 
 | 所需 Scope | 暴露的 MCP 工具 | 说明 |
 |---|---|---|
@@ -131,8 +131,10 @@ Runtime 在内存中维护按 `clientId + sourceId` 隔离的会话观察表，�
 
 ## 6. 多 Agent Hook CLI
 
+`maneki hook <claude-code|codex> --token-file <path>` 为单次 Hook 指定独立配对文件。显式路径优先，省略时沿用 `MANEKI_TOKEN_FILE`。配置在 hook 命令里，`notify` 的 JSON 参数仍可追加在其后。
+
 - `maneki hook claude-code`：从 stdin 读取 Claude Code Hook JSON，自动提取 `session_id`、`cwd` 目录名与 `hook_event_name`，映射到 `working` / `waiting_input` / `completed` 并上报 `/v1/observations/event`；Runtime 未运行或超时（< 1.5s）时静默降级退出 0，绝不阻塞 Claude Code 主流程。
-- `maneki hook codex`：读取 Codex `notify` 传入的 JSON 参数或 stdin，将回合完成 / 等待输入上报至 Runtime；同样快速超时、静默退出 0，不阻塞 Codex。
+- `maneki hook codex`：读取 Codex 生命周期 Hook 的 stdin（含等待确认），或 `notify` 的回合完成 JSON 参数；同样快速超时、静默退出 0，不阻塞 Codex。
 - `maneki report --host <host> --session <id> --project <name> --phase <phase> [--summary <text>]`：通用单次上报命令，供 ZCode 或任意脚本使用。
 
 ## 7. 桌面壳、提醒可靠性与模板轻陪伴
