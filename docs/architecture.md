@@ -90,6 +90,7 @@ Runtime 在内存中维护按 `clientId + sourceId` 隔离的会话观察表，�
   - `sourceId`：可选，1–64 字符，允许字母、数字、下划线和连字符。默认按宿主生成 `hook-<host>`。
   - `sessionId`：1–160 字符 `[A-Za-z0-9_.:-]`（必填）
   - `projectName`：1–80 字符，不含路径分隔符或换行（必填）
+  - `projectParent`：可选，当前项目目录的直接父目录名，最多 64 字符。禁止路径分隔符、冒号、控制字符以及 `.`、`..`。仅用于本机守夜看板和复制定位，省略时沿用会话 ID。Hook 和 dsh 不上报完整路径或祖先目录名。
   - `phase`：`thinking | working | waiting_input | completed | failed | cancelled`（必填）
   - `summary`：可选纯文本，最多 120 字符，移除控制字符，展示时严格按纯文本转义
   - `observedAt`：可选 UTC 毫秒（缺省由 Runtime 取当前时钟；不得超前超过 60 秒）
@@ -102,6 +103,8 @@ Runtime 在内存中维护按 `clientId + sourceId` 隔离的会话观察表，�
 ### 4.2 全量快照上报（`POST /v1/observations/sessions`，需 `observe`）
 
 保留给 **dsh 插件**等常驻心跳型宿主：沿用 `{ host?, sourceId, reportSequence, profileId, connected, truncated, sessions }` 格式（`host` 缺省 `"dsh"`），15 秒心跳租约、严格单调序号与 64 来源 / 每来源 64 会话上限不变。
+
+快照中的会话可带同样的 `projectParent`。当旧 Runtime 拒绝包含此字段的上报时，内置 Hook 和 dsh 插件会用原有字段重试。看板仅在有同宿主同名会话时显示 `父目录/项目名`，同一父目录下的多个会话仍显示短 ID。
 
 ### 4.3 跨 Agent 开工简报（`GET /v1/briefing`，需 `briefing`）
 
