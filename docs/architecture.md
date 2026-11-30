@@ -104,7 +104,7 @@ Runtime 在内存中维护按 `clientId + sourceId` 隔离的会话观察表，�
 
 保留给 **dsh 插件**等常驻心跳型宿主：沿用 `{ host?, sourceId, reportSequence, profileId, connected, truncated, sessions }` 格式（`host` 缺省 `"dsh"`），15 秒心跳租约、严格单调序号与 64 来源 / 每来源 64 会话上限不变。
 
-快照中的会话可带同样的 `projectParent`。当旧 Runtime 拒绝包含此字段的上报时，内置 Hook 和 dsh 插件会用原有字段重试。看板仅在有同宿主同名会话时显示 `父目录/项目名`，同一父目录下的多个会话仍显示短 ID。
+快照中的会话可带同样的 `projectParent`。当旧 Runtime 拒绝包含此字段的上报时，内置 Hook 和 dsh 插件会用原有字段重试。支持该字段的 Runtime 在快照成功响应中返回 `X-Maneki-Project-Parent: 1`，已降级的 dsh 在 Runtime 升级并重新接收快照后恢复父目录上报。看板仅在有同宿主同名会话时显示 `父目录/项目名`，同一父目录下的多个会话仍显示短 ID。
 
 ### 4.3 跨 Agent 开工简报（`GET /v1/briefing`，需 `briefing`）
 
@@ -148,7 +148,7 @@ stdio 桥读取 `MANEKI_RUNTIME_URL`（缺省 `http://127.0.0.1:18100`）与 `MA
 - Windows 安装版随同桌宠交付统一 CLI。通过安装目录内的 `maneki-runtime.exe` 运行 `resources/maneki-cli-bundle.mjs`，复用随包 Node。安装版 `setup` 写入这两个文件的绝对路径，并可替换之前由源码 CLI 写入的托管 Hook。源码 CLI 继续使用原有的 `node` 入口。原目录升级时，宿主配置仍指向相同路径。
 - Windows 安装根目录的 `maneki.cmd` 提供手动调用入口，按自身目录找到随包 Node 和 CLI，并原样传递参数与退出码。Hook 和 MCP 配置沿用各自的绝对路径。
 - `maneki pair <name> --preset bot --mcp-config` 可直接输出 stdio 的 `command`、`args`、`env` 配置对象。凭证以 `MANEKI_TOKEN_FILE` 路径引用，输出不含 token。常规 `pair` 的输出结构保持兼容。
-- Windows 安装版的「设置与形象」提供 Codex、Claude Code 的接入按钮。用户点击后，桌面通过固定的 Tauri 命令以独立参数调用随包 `setup`，复用备份及 `observe` 配对流程。Codex 仍需在宿主内审阅信任。Bot 入口接受用户填写的客户端名称，调用同一 `pair --preset bot --mcp-config` 并复制配置；桌面只获得令牌文件路径。CLI 入口适用于手动接入、检查和卸载。Runtime 的 HTTP/MCP 授权和权限范围沿用原约定。
+- Windows 安装版的「设置与形象」提供 Codex、Claude Code 的接入按钮。用户点击后，桌面通过固定的 Tauri 命令以独立参数调用随包 `setup`，复用备份及 `observe` 配对流程。Codex 仍需在宿主内审阅信任。Bot 入口接受用户填写的客户端名称，调用 `pair --preset bot --mcp-config --unique-name` 并复制配置；桌面只获得令牌文件路径。重复复制可复用本 CLI 已验证且权限符合的凭证。新建时，`/v1/pair` 的可选 `uniqueName: true` 会在写入前检查活动客户端，名称冲突时返回 409。常规 CLI 配对及撤销沿用原约定。
 
 ## 7. 桌面壳、提醒可靠性与模板轻陪伴
 
