@@ -136,10 +136,11 @@ stdio 桥读取 `MANEKI_RUNTIME_URL`（缺省 `http://127.0.0.1:18100`）与 `MA
 `maneki hook <claude-code|codex> --token-file <path>` 为单次 Hook 指定独立配对文件。显式路径优先，省略时沿用 `MANEKI_TOKEN_FILE`。配置在 hook 命令里，`notify` 的 JSON 参数仍可追加在其后。
 
 - `maneki hook claude-code`：从 stdin 读取 Claude Code Hook JSON，自动提取 `session_id`、`cwd` 目录名与 `hook_event_name`，映射会话阶段并上报 `/v1/observations/event`；Hook 入口计时最多 1.5 秒，离线或超时静默降级并退出 0。Node 进程启动开销单独测量。
-- `maneki hook codex`：读取 Codex 生命周期 Hook 的 stdin（含等待确认），或 `notify` 的回合完成 JSON 参数；同样快速超时、静默退出 0，不阻塞 Codex。
+- `maneki hook codex`：读取 Codex 生命周期 Hook 的 stdin（含等待确认），或 `notify` 的回合完成 JSON 参数。Codex 在审批策略为 `never` 时也可能发出 `PermissionRequest`。当事件的 `permission_mode` 为 `bypassPermissions` 时忽略此事件，宿主不会展示确认请求。缺省该字段的旧事件沿用原映射。同步 Hook 会计入宿主耗时，CLI 离线或超时后静默退出 0。
 - `maneki report --host <host> --session <id> --project <name> --phase <phase> [--summary <text>]`：通用单次上报命令，供 ZCode 或任意脚本使用。
 
 - `maneki setup <claude-code|codex>` 使用独立 `observe` 凭证配置用户级 Hook。仅修改各宿主的 JSON Hook 配置，变更前备份原文件，重复执行不产生重复条目。`--uninstall` 移除 Maneki 管理的 Hook，保留配置中其他条目及配对凭证。Codex Hook 仍遵循宿主的信任确认。
+- Codex 托管配置包含 `UserPromptSubmit`、`PermissionRequest`、`PostToolUse`、`Stop`、`SessionEnd` 与 `Interrupt`。普通工具从首次完成时开始上报工作阶段，`PostToolUse` 也负责清除审批后已结束工具的等待。重新执行 `setup` 会移除旧版托管的 `PreToolUse`，保留用户手工配置。
 - Claude Code `Notification` 接受 `permission_prompt`、`idle_prompt`、`elicitation_dialog`，以及无类型的兼容事件。其他类型忽略；通知正文不上报。
 - Windows 安装版随同桌宠交付统一 CLI。通过安装目录内的 `maneki-runtime.exe` 运行 `resources/maneki-cli-bundle.mjs`，复用随包 Node。安装版 `setup` 写入这两个文件的绝对路径，并可替换之前由源码 CLI 写入的托管 Hook。源码 CLI 继续使用原有的 `node` 入口。原目录升级时，宿主配置仍指向相同路径。
 - `maneki pair <name> --preset bot --mcp-config` 可直接输出 stdio 的 `command`、`args`、`env` 配置对象。凭证以 `MANEKI_TOKEN_FILE` 路径引用，输出不含 token。常规 `pair` 的输出结构保持兼容。
