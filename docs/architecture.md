@@ -148,6 +148,7 @@ stdio 桥读取 `MANEKI_RUNTIME_URL`（缺省 `http://127.0.0.1:18100`）与 `MA
 - Windows 安装版随同桌宠交付统一 CLI。通过安装目录内的 `maneki-runtime.exe` 运行 `resources/maneki-cli-bundle.mjs`，复用随包 Node。安装版 `setup` 写入这两个文件的绝对路径，并可替换之前由源码 CLI 写入的托管 Hook。源码 CLI 继续使用原有的 `node` 入口。原目录升级时，宿主配置仍指向相同路径。
 - Windows 安装根目录的 `maneki.cmd` 提供手动调用入口，按自身目录找到随包 Node 和 CLI，并原样传递参数与退出码。Hook 和 MCP 配置沿用各自的绝对路径。
 - `maneki pair <name> --preset bot --mcp-config` 可直接输出 stdio 的 `command`、`args`、`env` 配置对象。凭证以 `MANEKI_TOKEN_FILE` 路径引用，输出不含 token。常规 `pair` 的输出结构保持兼容。
+- Windows 安装版的「设置与形象」提供 Codex、Claude Code 的接入按钮。用户点击后，桌面通过固定的 Tauri 命令以独立参数调用随包 `setup`，复用备份及 `observe` 配对流程。Codex 仍需在宿主内审阅信任。Bot 入口接受用户填写的客户端名称，调用同一 `pair --preset bot --mcp-config` 并复制配置；桌面只获得令牌文件路径。CLI 入口适用于手动接入、检查和卸载。Runtime 的 HTTP/MCP 授权和权限范围沿用原约定。
 
 ## 7. 桌面壳、提醒可靠性与模板轻陪伴
 
