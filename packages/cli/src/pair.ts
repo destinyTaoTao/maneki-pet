@@ -37,6 +37,7 @@ export async function runPairCommand(argv: string[]): Promise<void> {
       "config-dir": { type: "string" },
       port: { type: "string" },
       "mcp-config": { type: "boolean" },
+      "unique-name": { type: "boolean" },
     },
   });
   const name = positionals[0];
@@ -44,7 +45,7 @@ export async function runPairCommand(argv: string[]): Promise<void> {
   const port = values.port ? Number(values.port) : defaultPort();
   if (!name || !CLIENT_NAME_PATTERN.test(name) || !isAbsolute(configDir) || !Number.isInteger(port) || port < 1 || port > 65535) {
     process.stderr.write(
-      "用法：maneki pair <name> [--preset watchdog|bot|full | --scopes observe,express,briefing,remind] [--config-dir <dir>] [--port <n>] [--mcp-config]\n",
+      "用法：maneki pair <name> [--preset watchdog|bot|full | --scopes observe,express,briefing,remind] [--config-dir <dir>] [--port <n>] [--mcp-config] [--unique-name]\n",
     );
     process.exitCode = 2;
     return;
@@ -70,7 +71,8 @@ export async function runPairCommand(argv: string[]): Promise<void> {
 
   try {
     const fileId = `clients/${name}`;
-    const saved = await clientCredential(configDir, port, fileId, name, scopes.join(","), true);
+    const saved = await clientCredential(configDir, port, fileId, name, scopes.join(","), true,
+      values["unique-name"] ? { uniqueName: true } : undefined);
     const tokenFile = join(configDir, `${fileId}.json`);
     if (values["mcp-config"]) {
       if (saved.scopes.length !== scopes.length || !scopes.every((scope) => saved.scopes.includes(scope))) {

@@ -26,6 +26,7 @@ export async function clientCredential(
   name: string,
   scopes: string,
   allowPair: boolean,
+  options?: { uniqueName?: boolean },
 ): Promise<SavedClientCredential> {
   const session = await openAdminSession(configDir, port);
   const lock = new InstanceLock(join(configDir, `${fileId.replaceAll("/", "-")}.lock`));
@@ -74,7 +75,10 @@ export async function clientCredential(
       };
     }
     if (!allowPair) throw new DesktopCredentialError("pairing_required");
-    const pair = await session.request("/v1/pair", { name, scopes });
+    const pair = await session.request("/v1/pair", { name, scopes, ...(options?.uniqueName ? { uniqueName: true } : {}) });
+    if (pair.status === 409 && pair.body.error === "client_name_conflict") {
+      throw new DesktopCredentialError("client_name_conflict");
+    }
     if (pair.status !== 200 || typeof pair.body?.token !== "string" || typeof pair.body?.clientId !== "string") {
       throw new DesktopCredentialError("pairing_failed");
     }

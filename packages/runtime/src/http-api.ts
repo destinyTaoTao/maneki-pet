@@ -232,6 +232,7 @@ export class LocalHttpApi {
       if (body === undefined) return;
       try {
         this.deps.observations.report(client.clientId, body);
+        res.setHeader("x-maneki-project-parent", "1");
         this.sendJson(res, 202, { accepted: true });
       } catch (error) {
         if (!(error instanceof ObservationReportError)) throw error;
@@ -414,6 +415,7 @@ export class LocalHttpApi {
       const checked = validateObject(body, {
         name: { type: "string", required: true, maxLength: 64 },
         scopes: { type: "string", required: true, maxLength: 200 },
+        uniqueName: { type: "boolean", required: false },
       });
       if (!checked.ok) {
         this.sendJson(res, 400, { error: checked.reason });
@@ -427,6 +429,10 @@ export class LocalHttpApi {
       const scopes = [...new Set(String(checked.value.scopes).split(",").map((s) => s.trim()).filter(Boolean))];
       if (scopes.length === 0 || scopes.some((s) => !ALL_SCOPES.includes(s as typeof ALL_SCOPES[number]) || s === ADMIN_SCOPE)) {
         this.sendJson(res, 400, { error: "invalid or disallowed scopes" });
+        return;
+      }
+      if (checked.value.uniqueName === true && this.deps.store.findActiveClientByName(name)) {
+        this.sendJson(res, 409, { error: "client_name_conflict" });
         return;
       }
       const token = generateToken();

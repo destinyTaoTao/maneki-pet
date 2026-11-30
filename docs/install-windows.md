@@ -4,11 +4,13 @@ Maneki 在 Windows 10/11 x64 上使用 WebView2。安装器提供桌宠与本机
 
 1. 升级前，通过旧版托盘退出助理，确认后台停止，再备份 `%APPDATA%\com.manekipet.desktop\runtime`。备份包含本机凭证。安装器会拒绝覆盖仍在运行的版本。
 2. 运行本包内的安装器。桌宠与 Runtime 随安装器一起升级。安装器按当前用户安装，系统安全提示由用户处理。
-3. 打开小招，从托盘进入守夜看板。按下文接入一个宿主，再让它跑一次任务，查看会话状态是否出现。
+3. 打开小招，从托盘打开助手。在「设置与形象 → 宿主接入」点击对应按钮，让宿主跑一次任务，然后在「守夜」查看会话状态。
 
 ## Claude Code、Codex 与本机 Bot
 
-先从开始菜单打开小招，再在 PowerShell 执行对应的一条命令。下面使用默认安装目录。使用自定义目录时，在安装目录打开 PowerShell，将命令中的安装路径换成 `.\maneki.cmd`。
+在「设置与形象」接入 Codex 或 Claude Code。接入 Codex 后还需在宿主的 `/hooks` 中审阅并信任变更。给本机 Bot 接入时，填写独立的客户端名称，点击「复制 Bot MCP 配置」，把结果粘贴到 Bot 宿主的 MCP 设置。
+
+使用命令行时，先从开始菜单打开小招，再执行相应的 PowerShell 命令。下面使用默认安装目录。使用自定义目录时，在安装目录打开 PowerShell，将命令中的安装路径换成 `.\maneki.cmd`。
 
 ```powershell
 & "$env:LOCALAPPDATA\Maneki\maneki.cmd" setup codex

@@ -2,8 +2,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createAssistantPanel } from "./assistant-panel.js";
 import { AssistantClientError } from "./assistant-client.js";
 
-const { call, local, credential } = vi.hoisted(() => ({
-  call: vi.fn(), local: vi.fn(), credential: vi.fn(),
+const { call, local, credential, invokeNative } = vi.hoisted(() => ({
+  call: vi.fn(), local: vi.fn(), credential: vi.fn(), invokeNative: vi.fn(),
+}));
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()), invoke: invokeNative,
 }));
 vi.mock("./assistant-client.js", async (original) => ({
   ...(await original<typeof import("./assistant-client.js")>()),
@@ -48,6 +51,7 @@ beforeEach(() => {
   credential.mockResolvedValue("local-token");
   call.mockResolvedValue(snapshot);
   local.mockResolvedValue({ clients: [] });
+  invokeNative.mockResolvedValue(undefined);
 });
 afterEach(() => {
   vi.resetAllMocks();
@@ -148,6 +152,41 @@ it("设置页只显示外部授权并可撤销对应客户端", async () => {
     expect(host.all().some((node) => ["desktop-assistant", "desktop-shell"].includes(node.textContent))).toBe(false);
     host.all().find((node) => node.attributes["aria-label"] === "撤销授权 orca")!.dispatchEvent(new Event("click"));
     await vi.waitFor(() => expect(local).toHaveBeenCalledWith("local-token", "/clients/revoke", { clientId: "external" }));
+  } finally { panel.dispose(); }
+});
+
+it("设置页按用户点击配置指定宿主并复制命名 Bot 的 MCP 配置", async () => {
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  const config = '{"command":"maneki-runtime.exe","args":["bundle.mjs","mcp"],"env":{"MANEKI_TOKEN_FILE":"fixture.json"}}';
+  invokeNative.mockImplementation(async (command) => command === "bot_mcp_config" ? config : undefined);
+  const { host, panel } = setup();
+  const find = (label: string) => host.all().find((node) => node.textContent === label)!;
+  const click = (label: string) => find(label).dispatchEvent(new Event("click"));
+  try {
+    await panel.open(undefined, "settings");
+    expect(invokeNative).not.toHaveBeenCalledWith("setup_watchdog", expect.anything());
+    click("接入 Codex");
+    click("接入 Claude Code");
+    await vi.waitFor(() => expect(host.all().some((node) => node.textContent.includes("/hooks"))).toBe(true));
+    expect(invokeNative).toHaveBeenCalledWith("setup_watchdog", { host: "codex" });
+    expect(invokeNative).not.toHaveBeenCalledWith("setup_watchdog", { host: "claude-code" });
+    await vi.waitFor(() => expect(find("接入 Claude Code")).toHaveProperty("disabled", false));
+    click("接入 Claude Code");
+    await vi.waitFor(() => expect(find("复制 Bot MCP 配置")).toHaveProperty("disabled", false));
+    expect(invokeNative).toHaveBeenCalledWith("setup_watchdog", { host: "claude-code" });
+
+    const name = find("Bot 客户端名称").children[0]!;
+    name.value = "../invalid";
+    click("复制 Bot MCP 配置");
+    await vi.waitFor(() => expect(host.all().some((node) => node.textContent.includes("最多 48 字符"))).toBe(true));
+    expect(invokeNative).not.toHaveBeenCalledWith("bot_mcp_config", expect.anything());
+    await vi.waitFor(() => expect(find("复制 Bot MCP 配置")).toHaveProperty("disabled", false));
+    name.value = "local-bot";
+    click("复制 Bot MCP 配置");
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(config));
+    expect(invokeNative).toHaveBeenCalledWith("bot_mcp_config", { name: "local-bot" });
   } finally { panel.dispose(); }
 });
 

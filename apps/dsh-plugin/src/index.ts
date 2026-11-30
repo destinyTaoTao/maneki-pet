@@ -116,6 +116,7 @@ export async function apply(ctx: DshPluginContext, config: Config = {}): Promise
     const response = await sendSnapshot(projectParentsSupported ? rows : withoutParents());
     await response.body?.cancel();
     let status = response.status;
+    if (status === 202 && response.headers.get("x-maneki-project-parent") === "1") projectParentsSupported = true;
     if (status === 400 && includeParents) {
       const fallback = await sendSnapshot(withoutParents());
       await fallback.body?.cancel();

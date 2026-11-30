@@ -19,6 +19,79 @@ fn executable() -> Result<PathBuf, String> {
     std::env::current_exe().map_err(|_| "not_installed".into())
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum WatchdogHost {
+    Codex,
+    ClaudeCode,
+}
+
+#[tauri::command]
+pub(crate) async fn setup_watchdog(host: WatchdogHost) -> Result<(), String> {
+    let host = match host {
+        WatchdogHost::Codex => "codex",
+        WatchdogHost::ClaudeCode => "claude-code",
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        installed_cli(&["setup", host], "watchdog_setup_failed").map(|_| ())
+    })
+    .await
+    .map_err(|_| "watchdog_setup_failed".to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn bot_mcp_config(name: String) -> Result<String, String> {
+    let bytes = name.as_bytes();
+    let is_alphanumeric = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    if bytes.is_empty()
+        || bytes.len() > 48
+        || !is_alphanumeric(bytes[0])
+        || !bytes
+            .iter()
+            .copied()
+            .all(|byte| is_alphanumeric(byte) || matches!(byte, b'_' | b'-'))
+    {
+        return Err("bot_name_invalid".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        installed_cli(
+            &["pair", &name, "--preset", "bot", "--mcp-config", "--unique-name"],
+            "bot_pair_failed",
+        )
+    })
+    .await
+    .map_err(|_| "bot_pair_failed".to_string())?
+}
+
+fn installed_cli(args: &[&str], failure: &str) -> Result<String, String> {
+    let config = config_dir()?;
+    let exe = executable()?;
+    let directory = exe.parent().ok_or("not_installed")?;
+    let sidecar = directory.join("maneki-runtime.exe");
+    let bundle = directory.join("resources/maneki-cli-bundle.mjs");
+    if !sidecar.is_file() || !bundle.is_file() {
+        return Err("not_installed".into());
+    }
+    let mut command = Command::new(sidecar);
+    command
+        .arg(bundle)
+        .args(args)
+        .env("MANEKI_CONFIG_DIR", config)
+        .env("MANEKI_RUNTIME_PORT", super::RUNTIME_PORT.to_string())
+        .env_remove("NODE_OPTIONS")
+        .stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(super::CREATE_NO_WINDOW);
+    }
+    let output = command.output().map_err(|_| failure.to_string())?;
+    if !output.status.success() || output.stdout.len() > 16_384 {
+        return Err(failure.into());
+    }
+    String::from_utf8(output.stdout).map_err(|_| failure.into())
+}
+
 fn helper(action: &str, client: &str) -> Result<serde_json::Value, String> {
     let exe = executable()?;
     let directory = exe.parent().ok_or("not_installed")?;

@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { startRuntime } from "@maneki-pet/runtime";
+import { clientCredential } from "@maneki-pet/runtime/client-management";
 import { mapClaudeCodeHook, mapCodexHook } from "../src/hooks.js";
 
 const execFileAsync = promisify(execFile);
@@ -143,6 +144,12 @@ describe("统一 CLI 配对、Hook 上报与单 MCP 桥集成", () => {
     );
 
     // 3. 一条命令配对 bot 给 Orca bot / MCP 宿主使用
+    const dsh = await clientCredential(dir, runtime.port, "dsh-client-web", "dsh-web", "observe,express", true);
+    await expect(execFileAsync(process.execPath, [
+      CLI_BIN, "pair", "dsh-web", "--preset", "bot", "--config-dir", dir, "--port", String(runtime.port),
+      "--mcp-config", "--unique-name",
+    ])).rejects.toMatchObject({ code: 1, stdout: "", stderr: expect.stringContaining("client_name_conflict") });
+    expect(runtime.store.findActiveClientByName("dsh-web")?.clientId).toBe(dsh.clientId);
     const pairBot = await execFileAsync(process.execPath, [
       CLI_BIN, "pair", "orca-bot", "--preset", "bot", "--config-dir", dir, "--port", String(runtime.port),
     ]);
@@ -154,7 +161,7 @@ describe("统一 CLI 配对、Hook 上报与单 MCP 桥集成", () => {
       CLI_BIN, "pair", "orca-bot", "--preset", "watchdog", "--config-dir", dir, "--port", String(runtime.port), "--mcp-config",
     ])).rejects.toMatchObject({ code: 1, stdout: "", stderr: expect.stringContaining("权限与本次请求不符") });
     const configured = await execFileAsync(process.execPath, [
-      CLI_BIN, "pair", "orca-bot", "--preset", "bot", "--config-dir", dir, "--port", String(runtime.port), "--mcp-config",
+      CLI_BIN, "pair", "orca-bot", "--preset", "bot", "--config-dir", dir, "--port", String(runtime.port), "--mcp-config", "--unique-name",
     ]);
     const serverConfig = JSON.parse(configured.stdout);
     expect(serverConfig).toEqual({

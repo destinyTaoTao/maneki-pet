@@ -330,6 +330,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             autostart::autostart_enabled,
             autostart::set_autostart,
+            assistant_control::setup_watchdog,
+            assistant_control::bot_mcp_config,
             runtime_info,
             companion_window_visible,
             companion_power::companion_power_generation,

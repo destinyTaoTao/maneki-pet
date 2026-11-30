@@ -78,13 +78,17 @@ it("上报保留 A 等待与 B 终态，定位只包含两级目录名，卸载�
   expect(reports.at(-1)?.sessions.map((row) => row.phase)).toEqual(["waiting_input", "completed", "working"]);
 });
 
-it("旧 Runtime 拒绝父目录字段时退回原快照格式", async () => {
+it("旧 Runtime 拒绝父目录字段时降级，升级后恢复父目录", async () => {
   const hints: Array<string | undefined> = [];
+  let supportsParents = false;
   vi.mocked(controlAssistant).mockResolvedValue({ state: "ready", token: "client-test-token-that-is-long-enough" });
   vi.stubGlobal("fetch", vi.fn().mockImplementation(async (url, options) => {
     const row = String(url).endsWith("/observations/sessions") ? JSON.parse(options.body).sessions[0] : undefined;
     if (row) hints.push(row.projectParent);
-    return new Response(null, { status: row?.projectParent ? 400 : 202 });
+    return new Response(null, {
+      status: row?.projectParent && !supportsParents ? 400 : 202,
+      headers: supportsParents ? { "x-maneki-project-parent": "1" } : {},
+    });
   }));
   await apply(context, { showOnConnect: false });
   await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining("/observations/sessions"), expect.anything()));
@@ -93,6 +97,11 @@ it("旧 Runtime 拒绝父目录字段时退回原快照格式", async () => {
   await vi.waitFor(() => expect(hints).toEqual(["workspace", undefined]));
   sessionListener!(session, { seq: 1, type: "step/start", data: { turn: 1 } });
   await vi.waitFor(() => expect(hints).toEqual(["workspace", undefined, undefined]));
+  supportsParents = true;
+  sessionListener!(session, { seq: 2, type: "tool/call", data: { turn: 1, name: "read" } });
+  await vi.waitFor(() => expect(hints).toEqual(["workspace", undefined, undefined, undefined]));
+  sessionListener!(session, { seq: 3, type: "step/start", data: { turn: 1 } });
+  await vi.waitFor(() => expect(hints.at(-1)).toBe("workspace"));
 });
 
 it("容量满时淘汰最早完成的 B，保留先启动但最近才完成的 A", async () => {

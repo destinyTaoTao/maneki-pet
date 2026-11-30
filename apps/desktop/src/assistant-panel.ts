@@ -5,6 +5,7 @@ import {
 } from "./assistant-client.js";
 import { assistantText as t } from "./assistant-text.js";
 import * as runtime from "./runtime-client.js";
+import { isTauriRuntime } from "./window-drag.js";
 import { observationHostLabel, sessionPhaseText } from "@maneki-pet/core";
 import "./assistant.css";
 
@@ -501,13 +502,65 @@ export function createAssistantPanel(
   const murmur = check(t.companionEnabled, false);
   const companionStatus = el("p");
   const snooze = button(t.companionSnooze, () => void perform(snoozeCompanion));
+  const integrations = el("section");
+  integrations.hidden = !isTauriRuntime();
+  const onboarding = <T>(command: string, args: Record<string, string>): Promise<T> =>
+    invoke<T>(command, args).catch((error: unknown) => {
+      throw new AssistantClientError(typeof error === "string" && Object.hasOwn(t.errors, error) ? error : "runtime_unavailable");
+    });
+  const codexSetup = button(t.setupCodex, () => runOnboarding(async () => {
+    await onboarding("setup_watchdog", { host: "codex" });
+    return t.codexSetupDone;
+  }));
+  const claudeSetup = button(t.setupClaudeCode, () => runOnboarding(async () => {
+    await onboarding("setup_watchdog", { host: "claude-code" });
+    return t.claudeSetupDone;
+  }));
+  const botLabel = el("label", t.botName);
+  const botName = el("input");
+  botName.type = "text";
+  botName.value = "orca-bot";
+  botName.maxLength = 48;
+  botName.spellcheck = false;
+  botName.autocomplete = "off";
+  botLabel.append(botName);
+  const copyBot = button(t.copyBotConfig, () => runOnboarding(async () => {
+    const name = botName.value.trim();
+    if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(name)) throw new AssistantClientError("bot_name_invalid");
+    const config = await onboarding<string>("bot_mcp_config", { name });
+    try {
+      await navigator.clipboard.writeText(config);
+    } catch {
+      throw new AssistantClientError("bot_copy_failed");
+    }
+    return t.botConfigCopied;
+  }));
+  const integrationControls = [codexSetup, claudeSetup, botName, copyBot];
+  let onboardingPending = false;
+  function runOnboarding(action: () => Promise<string>): void {
+    if (onboardingPending) return;
+    onboardingPending = true;
+    for (const control of integrationControls) control.disabled = true;
+    void perform(async () => {
+      notice.textContent = t.integrationPending;
+      try {
+        notice.textContent = await action();
+      } finally {
+        await refreshSettings().catch(() => undefined);
+      }
+    }).finally(() => {
+      onboardingPending = false;
+      for (const control of integrationControls) control.disabled = false;
+    });
+  }
+  integrations.append(el("h2", t.integrations), el("p", t.integrationHint), codexSetup, claudeSetup, botLabel, copyBot);
   const partners = el("div");
   const appearanceBlock = el("section");
   appearanceBlock.className = "assistant-appearance";
   appearanceBlock.append(el("h2", t.appearanceTitle), appearance);
   settings.append(el("h2", t.preferences), dnd.label, autostart.label, murmur.label, snooze,
     button(t.companionSay, () => void perform(companion.say)), companionStatus,
-    el("h2", t.pairedClients), partners, appearanceBlock);
+    integrations, el("h2", t.pairedClients), partners, appearanceBlock);
   dnd.input.disabled = true;
   murmur.input.disabled = true;
   snooze.disabled = true;
