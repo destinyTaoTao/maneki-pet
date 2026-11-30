@@ -10,7 +10,10 @@ import { defaultConfigDir, defaultPort } from "./pair.js";
 type Host = "claude-code" | "codex";
 type JsonObject = Record<string, unknown>;
 const WINDOWS_CMD_ARGS = " /d /c call ";
-const CODEX_QUESTION_MATCHER = "^(request_user_input|AskUserQuestion)$";
+const QUESTION_MATCHER: Record<Host, string> = {
+  codex: "^(request_user_input|AskUserQuestion)$",
+  "claude-code": "^AskUserQuestion$",
+};
 
 function object(value: unknown): JsonObject {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -105,7 +108,7 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
   let legacyPreToolUse = false;
   const cleaned = { ...hooks };
   for (const event of events) {
-    const matcher = host === "codex" && event === "PreToolUse" ? CODEX_QUESTION_MATCHER : undefined;
+    const matcher = event === "PreToolUse" ? QUESTION_MATCHER[host] : undefined;
     const groups = Object.hasOwn(hooks, event) ? hooks[event] : [];
     if (!Array.isArray(groups)) throw new Error(`无法合并 ${event}，预期为数组`);
     let configured = false;
@@ -140,7 +143,7 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
 
   if (values.check) {
     process.stdout.write(`${path}：已配置 ${installedEvents}/${events.length} 个 Maneki Hook。\n`);
-    if (legacyPreToolUse) process.stdout.write("检测到旧版 Maneki PreToolUse，请重新执行 setup codex。\n");
+    if (legacyPreToolUse) process.stdout.write(`检测到旧版 Maneki PreToolUse，请重新执行 setup ${host}。\n`);
     if (installedEvents !== events.length || legacyPreToolUse) process.exitCode = 1;
     return;
   }

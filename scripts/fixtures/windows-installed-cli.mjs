@@ -47,7 +47,7 @@ export async function provisionInstalledCli(install, config, env, run) {
       type: "command",
       command: `node "C:/old checkout/dist/main.js" hook ${host} --token-file "C:/old token.json" --maneki-managed`,
     }] });
-    if (host === "codex") legacy.hooks.PreToolUse = [legacy.hooks.Stop[0]];
+    legacy.hooks.PreToolUse = [legacy.hooks.Stop[0]];
     writeFileSync(file, JSON.stringify(legacy));
     await cli("setup", host);
     await cli("setup", host, "--check");
@@ -55,7 +55,7 @@ export async function provisionInstalledCli(install, config, env, run) {
     assert.equal(JSON.parse(installed).hooks.Stop.length, 2);
     assert.deepEqual(JSON.parse(installed).hooks.Stop[1], original.hooks.Stop[0]);
     assert.equal(JSON.parse(installed).hooks.PreToolUse[0].matcher,
-      host === "codex" ? "^(request_user_input|AskUserQuestion)$" : undefined);
+      host === "codex" ? "^(request_user_input|AskUserQuestion)$" : "^AskUserQuestion$");
     assert(!installed.includes("old checkout"));
     await cli("setup", host);
     assert.equal(readFileSync(file, "utf8"), installed);
