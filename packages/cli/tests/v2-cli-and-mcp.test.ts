@@ -71,8 +71,15 @@ describe("Hook 事件映射", () => {
 
   it("Codex 在真正回答原生提问前显示等待", () => {
     const event = { session_id: "cx-question", cwd: "C:/fixture", tool_name: "request_user_input" };
-    expect(mapCodexHook({ ...event, hook_event_name: "PreToolUse" })?.phase).toBe("waiting_input");
-    expect(mapCodexHook({ ...event, hook_event_name: "PostToolUse" })?.phase).toBe("working");
+    expect(mapCodexHook({ ...event, hook_event_name: "PreToolUse" })).toMatchObject({
+      phase: "waiting_input", summary: "等待你回答问题",
+    });
+    expect(mapClaudeCodeHook({ ...event, tool_name: "AskUserQuestion", hook_event_name: "PreToolUse" })).toMatchObject({
+      phase: "waiting_input", summary: "等待你回答问题",
+    });
+    expect(mapCodexHook({ ...event, hook_event_name: "PostToolUse" })).toMatchObject({
+      phase: "working", summary: "使用工具 request_user_input",
+    });
   });
 });
 
