@@ -143,6 +143,7 @@ stdio 桥读取 `MANEKI_RUNTIME_URL`（缺省 `http://127.0.0.1:18100`）与 `MA
 - Codex 托管配置包含 `UserPromptSubmit`、`PermissionRequest`、`PostToolUse`、`Stop`、`SessionEnd` 与 `Interrupt`。普通工具从首次完成时开始上报工作阶段，`PostToolUse` 也负责清除审批后已结束工具的等待。重新执行 `setup` 会移除旧版托管的 `PreToolUse`，保留用户手工配置。
 - Claude Code `Notification` 接受 `permission_prompt`、`idle_prompt`、`elicitation_dialog`，以及无类型的兼容事件。其他类型忽略；通知正文不上报。
 - Windows 安装版随同桌宠交付统一 CLI。通过安装目录内的 `maneki-runtime.exe` 运行 `resources/maneki-cli-bundle.mjs`，复用随包 Node。安装版 `setup` 写入这两个文件的绝对路径，并可替换之前由源码 CLI 写入的托管 Hook。源码 CLI 继续使用原有的 `node` 入口。原目录升级时，宿主配置仍指向相同路径。
+- Windows 安装根目录的 `maneki.cmd` 提供手动调用入口，按自身目录找到随包 Node 和 CLI，并原样传递参数与退出码。Hook 和 MCP 配置沿用各自的绝对路径。
 - `maneki pair <name> --preset bot --mcp-config` 可直接输出 stdio 的 `command`、`args`、`env` 配置对象。凭证以 `MANEKI_TOKEN_FILE` 路径引用，输出不含 token。常规 `pair` 的输出结构保持兼容。
 
 ## 7. 桌面壳、提醒可靠性与模板轻陪伴
