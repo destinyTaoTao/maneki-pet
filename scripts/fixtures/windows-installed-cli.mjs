@@ -11,6 +11,7 @@ const { StdioClientTransport } = require("@modelcontextprotocol/sdk/client/stdio
 export async function provisionInstalledCli(install, config, env, run) {
   const sidecar = join(install, "maneki-runtime.exe");
   const bundle = join(install, "resources", "maneki-cli-bundle.mjs");
+  const launcher = join(install, "maneki.cmd");
   const codexHome = join(env.APPDATA, "test Codex");
   const claudeHome = join(env.APPDATA, "test Claude");
   const project = join(env.APPDATA, "test project");
@@ -25,7 +26,9 @@ export async function provisionInstalledCli(install, config, env, run) {
     PATHEXT: ".COM;.EXE;.BAT;.CMD",
     SystemRoot: env.SystemRoot,
   };
-  const cli = (...args) => run(sidecar, [bundle, ...args], isolated);
+  const cli = (...args) => run(cmd, ["/d", "/s", "/c", `""${launcher}" ${args.join(" ")}"`], isolated, {
+    windowsVerbatimArguments: true,
+  });
   const configPaths = {
     codex: join(codexHome, "hooks.json"),
     "claude-code": join(claudeHome, "settings.json"),
@@ -36,6 +39,7 @@ export async function provisionInstalledCli(install, config, env, run) {
   mkdirSync(project, { recursive: true });
   // 若 Hook 从项目目录解析 cmd.exe，这个替身会让真实会话上报缺失。
   copyFileSync(join(env.SystemRoot, "System32", "where.exe"), join(project, "cmd.exe"));
+  await assert.rejects(cli("setup", "invalid-host"), { code: 1 });
   for (const [host, file] of Object.entries(configPaths)) {
     const legacy = structuredClone(original);
     legacy.hooks.Stop.unshift({ hooks: [{

@@ -135,6 +135,7 @@ async function main() {
     }, "test view file handles released before uninstall");
     assert(!existsSync(join(meta.install, meta.binary)));
     assert(!existsSync(join(meta.install, "maneki-runtime.exe")));
+    assert(!existsSync(join(meta.install, "maneki.cmd")));
     assert(!existsSync(join(meta.install, "resources/maneki-cli-bundle.mjs")));
     assert(
       !existsSync(join(env.APPDATA, "com.manekipet.desktop/installation.json")),

@@ -8,29 +8,19 @@ Maneki 在 Windows 10/11 x64 上使用 WebView2。安装器提供桌宠与本机
 
 ## Claude Code、Codex 与本机 Bot
 
-先从开始菜单打开小招。在 PowerShell 定位已安装的 CLI（自定义安装目录也适用）。安装器已附带 Node。
+先从开始菜单打开小招，再在 PowerShell 执行对应的一条命令。下面使用默认安装目录。使用自定义目录时，在安装目录打开 PowerShell，将命令中的安装路径换成 `.\maneki.cmd`。
 
 ```powershell
-$registration = Get-Content -Raw -LiteralPath (Join-Path $env:APPDATA 'com.manekipet.desktop\installation.json') | ConvertFrom-Json
-$install = Split-Path -Parent $registration.executable
-$sidecar = Join-Path $install 'maneki-runtime.exe'
-$cli = Join-Path $install 'resources\maneki-cli-bundle.mjs'
+& "$env:LOCALAPPDATA\Maneki\maneki.cmd" setup codex
+& "$env:LOCALAPPDATA\Maneki\maneki.cmd" setup claude-code
 ```
 
-按需接入其中一个宿主，或都接入。安装版使用 Claude Code 的 `args` 命令 Hook，已在 Claude Code `2.1.332` 验证。Codex 需要在 `/hooks` 中审阅并信任新增 Hook。
+Codex 需要在 `/hooks` 中审阅并信任新增 Hook。在命令末尾追加 `--check` 可核对配置。已接入旧版的 Codex 用户可重新执行 `setup codex`，移除旧版 Maneki 托管的前置工具 Hook。运行前会备份原配置。安装版的 `args` 命令 Hook 已在 Claude Code `2.1.332` 验证。
+
+以下命令为本机 Bot 单独配对，并将 stdio MCP 配置复制到剪贴板。请为不同 Bot 使用不同名称。省略 `| Set-Clipboard` 可直接查看配置。
 
 ```powershell
-& $sidecar $cli setup claude-code
-& $sidecar $cli setup codex
-& $sidecar $cli setup codex --check
-```
-
-已接入旧版的 Codex 用户可重新执行 `setup codex`，移除旧版 Maneki 托管的前置工具 Hook。运行前会备份原配置。
-
-为本机 Bot 单独配对，输出可放入宿主的 stdio MCP 配置。请为不同 Bot 使用不同名称。
-
-```powershell
-& $sidecar $cli pair orca-bot --preset bot --mcp-config
+& "$env:LOCALAPPDATA\Maneki\maneki.cmd" pair orca-bot --preset bot --mcp-config | Set-Clipboard
 ```
 
 如果迁移安装目录，重新执行 `setup` 并更新 Bot 的 MCP 配置。Codex 接入会校验安装和凭证路径能否安全写入 Windows 命令行。卸载桌宠前，可用 `setup <宿主> --uninstall` 移除 Maneki 管理的 Hook。若 Codex 的其他 Hook 因位置变动需要重新信任，可在 `/hooks` 审阅。
