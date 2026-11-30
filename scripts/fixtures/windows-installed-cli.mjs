@@ -22,6 +22,7 @@ export async function provisionInstalledCli(install, config, env, run) {
     CLAUDE_CONFIG_DIR: claudeHome,
     CODEX_HOME: codexHome,
     COMSPEC: cmd,
+    ERRORLEVEL: "7",
     PATH: join(env.SystemRoot, "System32"),
     PATHEXT: ".COM;.EXE;.BAT;.CMD",
     SystemRoot: env.SystemRoot,
