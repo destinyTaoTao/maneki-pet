@@ -116,10 +116,11 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
       const owned = new Set(entry.hooks.filter(matches));
       if (!owned.size) return [entry];
       const other = entry.hooks.filter((handler) => !owned.has(handler));
-      if (matcher && (entry.matcher !== matcher || other.length)) legacyPreToolUse = true;
+      const matcherChanged = matcher !== undefined && entry.matcher !== matcher;
+      if (matcherChanged) legacyPreToolUse = true;
       else configured = true;
       // 混合组保留原匹配规则，Maneki 会单独添加带专用匹配规则的组。
-      if (!replacement || replaced || (matcher && other.length)) {
+      if (!replacement || replaced || (matcherChanged && other.length)) {
         return other.length ? [{ ...entry, hooks: other }] : [];
       }
       const handlers = entry.hooks.flatMap((handler) => {

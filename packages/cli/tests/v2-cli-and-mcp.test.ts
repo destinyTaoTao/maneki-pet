@@ -231,6 +231,16 @@ it("setup 备份原始配置，重复安装幂等，卸载保留其他处理器"
   await run();
   expect(readFileSync(settings, "utf8")).toBe(installed);
   expect(readdirSync(hostDir).filter((file) => file.endsWith(".bak"))).toHaveLength(1);
+
+  const mixed = JSON.parse(installed);
+  mixed.hooks.PreToolUse[0].hooks.push(custom.hooks[0]);
+  const mixedConfig = JSON.stringify(mixed, null, 2) + "\n";
+  writeFileSync(settings, mixedConfig);
+  expect((await run("--check")).stdout).toContain("7/7");
+  await run();
+  expect(readFileSync(settings, "utf8")).toBe(mixedConfig);
   await run("--uninstall");
-  expect(JSON.parse(readFileSync(settings, "utf8"))).toEqual(existing);
+  expect(JSON.parse(readFileSync(settings, "utf8"))).toEqual({
+    ...existing, hooks: { ...existing.hooks, PreToolUse: [{ matcher: PreToolUse[0].matcher, ...custom }, custom] },
+  });
 }, 15_000);
