@@ -34,6 +34,7 @@ apps/desktop/src-tauri/icons/
 # Testing & coverage
 coverage/
 .vitest/
+/.playwright-cli/
 
 # IDE & OS
 .idea/
