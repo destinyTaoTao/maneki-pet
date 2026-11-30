@@ -419,20 +419,32 @@ export function createAssistantPanel(
       view.append(el("p", snapshot ? t.noSessions : t.loading));
       return;
     }
-    const rows = sources.flatMap((source) => source.sessions.map((session) => ({ source, session })));
+    const rows = sources.flatMap((source) => source.sessions.map((session) => ({
+      source, session, host: session.host ?? source.host ?? "dsh",
+    })));
     rows.sort((a, b) =>
       Number(b.source.connected && b.session.phase === "waiting_input") -
       Number(a.source.connected && a.session.phase === "waiting_input") ||
       b.session.observedAt - a.session.observedAt,
     );
-    for (const { source, session } of rows.slice(0, 20)) {
+    const visible = rows.slice(0, 20);
+    for (const { source, session, host } of visible) {
       const card = el("article");
       card.dataset.phase = source.connected ? session.phase : "offline";
-      const host = session.host ?? source.host ?? "dsh";
       const hostName = observationHostLabel[host];
       const phase = sessionPhaseText[session.phase];
       card.append(el("small", hostName), el("strong", session.projectName || t.unknownProject),
         el("p", source.connected ? phase : `${t.offline} · ${phase}`));
+      const sameName = visible.filter((other) => other.host === host &&
+        other.session.projectName === session.projectName && other.session.sessionId !== session.sessionId);
+      if (sameName.length) {
+        const suffix = session.sessionId.slice(-8);
+        const uniqueSuffix = sameName.every((other) => other.session.sessionId.slice(-8) !== suffix);
+        const label = session.sessionId.length > 8 && uniqueSuffix ? `…${suffix}` : session.sessionId;
+        const identifier = el("small", `${t.sessionIdentifier} ${label}`);
+        identifier.title = session.sessionId;
+        card.append(identifier);
+      }
       if (session.summary) card.append(el("p", session.summary));
       const meta = el("small", new Date(session.observedAt).toLocaleString("zh-CN"));
       meta.title = session.sessionId;

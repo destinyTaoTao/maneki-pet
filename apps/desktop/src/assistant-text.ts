@@ -83,4 +83,5 @@ export const assistantText = {
   noSessions: "暂无已上报的会话",
   partialSessions: "部分会话超出显示上限",
   unknownProject: "未知项目",
+  sessionIdentifier: "会话",
 };

@@ -83,6 +83,31 @@ it("把等待中的宿主置顶并按纯文本显示摘要", async () => {
   } finally { panel.dispose(); }
 });
 
+it("同宿主同名项目显示不同会话短标识，复制保留完整会话 ID", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  const sessions = [
+    { sessionId: "fixture-session-aaaaaaaa", projectName: "同名项目", phase: "waiting_input", observedAt: 3000 },
+    { sessionId: "fixture-session-bbbbbbbb", projectName: "同名项目", phase: "waiting_input", observedAt: 2000 },
+    { sessionId: "fixture-session-cccccccc", projectName: "其他项目", phase: "working", observedAt: 1000 },
+    { sessionId: "first-dddddddd", projectName: "末尾冲突", phase: "working", observedAt: 900 },
+    { sessionId: "second-dddddddd", projectName: "末尾冲突", phase: "working", observedAt: 800 },
+  ];
+  call.mockResolvedValue({ ...snapshot, observations: [{ host: "dsh", connected: true, sessions }] });
+  const { host, panel } = setup();
+  try {
+    await panel.open();
+    const cards = host.all().filter((node) => node.dataset.phase);
+    expect(cards[0]!.children.map((node) => node.textContent)).toContain("会话 …aaaaaaaa");
+    expect(cards[1]!.children.map((node) => node.textContent)).toContain("会话 …bbbbbbbb");
+    expect(cards[2]!.children.some((node) => node.textContent.includes("cccccccc"))).toBe(false);
+    expect(cards[3]!.children.map((node) => node.textContent)).toContain("会话 first-dddddddd");
+    expect(cards[4]!.children.map((node) => node.textContent)).toContain("会话 second-dddddddd");
+    cards[1]!.children.find((node) => node.textContent === "复制定位信息")!.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("dsh / 同名项目 / fixture-session-bbbbbbbb"));
+  } finally { panel.dispose(); }
+});
+
 it("设置页只显示外部授权并可撤销对应客户端", async () => {
   local.mockImplementation(async (_token, path) => path === "/clients" ? {
     clients: [
