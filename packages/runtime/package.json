@@ -7,6 +7,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./client-management": {
+      "types": "./dist/client-management.d.ts",
+      "default": "./dist/client-management.js"
     }
   },
   "files": [

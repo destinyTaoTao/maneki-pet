@@ -1,6 +1,6 @@
 /**
  * 打包 Runtime 供 Tauri 安装器分发（M2 出口项：安装包无须用户另装 Node）：
- * 1. esbuild 把 CLI（含 @maneki-pet/core）打包成单文件 JS
+ * 1. esbuild 分别打包 Runtime 与统一客户端 CLI
  * 2. 把 Node 运行时本身复制为带 target triple 的 sidecar 二进制
  * 产物进入 src-tauri 的 externalBin / resources 位置，随安装器分发；
  * 均为可重建产物，不入库（.gitignore）。
@@ -45,17 +45,26 @@ mkdirSync(resourcesDir, { recursive: true });
 mkdirSync(binariesDir, { recursive: true });
 copyFileSync(join(runtimeRoot, "native/instance-lock/maneki-instance-lock.node"), join(resourcesDir, "maneki-instance-lock.node"));
 
-const result = await build({
-  entryPoints: [join(runtimeRoot, "src", "cli.ts")],
+const buildOptions = {
   bundle: true,
   platform: "node",
   format: "esm",
   target: "node22",
-  outfile: join(resourcesDir, "maneki-runtime-bundle.js"),
   external: ["node:*"],
   legalComments: "none",
   logLevel: "info",
   metafile: true,
+};
+const runtime = await build({
+  ...buildOptions,
+  entryPoints: [join(runtimeRoot, "src", "cli.ts")],
+  outfile: join(resourcesDir, "maneki-runtime-bundle.js"),
+});
+const cli = await build({
+  ...buildOptions,
+  entryPoints: [join(runtimeRoot, "..", "cli", "src", "main.ts")],
+  outfile: join(resourcesDir, "maneki-cli-bundle.mjs"),
+  banner: { js: 'import { createRequire as bundleCreateRequire } from "node:module"; const require = bundleCreateRequire(import.meta.url);' },
 });
 
 const licenses = join(resourcesDir, "licenses");
@@ -65,7 +74,7 @@ copyFileSync(
   join(licenses, "Node-LICENSE.txt"),
 );
 const roots = new Set();
-for (const input of Object.keys(result.metafile.inputs)) {
+for (const input of Object.keys({ ...runtime.metafile.inputs, ...cli.metafile.inputs })) {
   let candidate = dirname(resolve(input));
   if (!candidate.includes("node_modules")) continue;
   while (dirname(candidate) !== candidate) {
@@ -96,5 +105,5 @@ copyFileSync(
   join(binariesDir, `maneki-runtime-${triple}.exe`),
 );
 console.log(
-  `runtime bundle ready: resources/maneki-runtime-bundle.js + binaries/maneki-runtime-${triple}.exe (node ${process.version})`,
+  `runtime and CLI bundles ready: resources/maneki-runtime-bundle.js, resources/maneki-cli-bundle.mjs, binaries/maneki-runtime-${triple}.exe (node ${process.version})`,
 );

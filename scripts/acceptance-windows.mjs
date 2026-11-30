@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { pnpmInvocation } from "./lib/pnpm-invocation.mjs";
+import { provisionInstalledCli } from "./fixtures/windows-installed-cli.mjs";
 
 const exec = promisify(execFile),
   repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -134,6 +135,7 @@ async function main() {
     }, "test view file handles released before uninstall");
     assert(!existsSync(join(meta.install, meta.binary)));
     assert(!existsSync(join(meta.install, "maneki-runtime.exe")));
+    assert(!existsSync(join(meta.install, "resources/maneki-cli-bundle.mjs")));
     assert(
       !existsSync(join(env.APPDATA, "com.manekipet.desktop/installation.json")),
     );
@@ -295,6 +297,9 @@ async function main() {
     ).token;
   let token = await credential();
   console.log("PASS bundled Runtime first personal credential");
+  const installedCli = await provisionInstalledCli(install, config, env, run);
+  await installedCli.check("before");
+  console.log("PASS installed Hook setup, reporting and Bot MCP without Node on PATH");
   const api = async (path, body) => {
     const response = await fetch(`http://127.0.0.1:18100/v1${path}`, {
       method: body ? "POST" : "GET",
@@ -379,6 +384,10 @@ async function main() {
   }
   token = await credential();
   console.log("PASS upgraded Runtime personal credential reuse");
+  await installedCli.check("after");
+  await installedCli.removeHooks();
+  evidence.installedCliOnboardingSurvivesUpgrade = true;
+  console.log("PASS installed Hook paths and MCP config survive upgrade; managed Hook uninstall preserves other handlers");
   const restored = await api("/assistant/snapshot");
   assert.equal(restored.todos[0].id, snapshot.todos[0].id);
   assert.equal(restored.reminders[0].id, snapshot.reminders[0].id);

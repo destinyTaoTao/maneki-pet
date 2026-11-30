@@ -1,0 +1,119 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+
+const require = createRequire(new URL("../../packages/cli/package.json", import.meta.url));
+const { Client } = require("@modelcontextprotocol/sdk/client/index.js");
+const { StdioClientTransport } = require("@modelcontextprotocol/sdk/client/stdio.js");
+
+export async function provisionInstalledCli(install, config, env, run) {
+  const sidecar = join(install, "maneki-runtime.exe");
+  const bundle = join(install, "resources", "maneki-cli-bundle.mjs");
+  const codexHome = join(env.APPDATA, "test Codex");
+  const claudeHome = join(env.APPDATA, "test Claude");
+  const cmd = join(env.SystemRoot, "System32", "cmd.exe");
+  const powerShell = join(env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const isolated = {
+    APPDATA: env.APPDATA,
+    CLAUDE_CONFIG_DIR: claudeHome,
+    CODEX_HOME: codexHome,
+    COMSPEC: cmd,
+    PATH: join(env.SystemRoot, "System32"),
+    PATHEXT: ".COM;.EXE;.BAT;.CMD",
+    SystemRoot: env.SystemRoot,
+  };
+  const cli = (...args) => run(sidecar, [bundle, ...args], isolated);
+  const configPaths = {
+    codex: join(codexHome, "hooks.json"),
+    "claude-code": join(claudeHome, "settings.json"),
+  };
+  const original = { hooks: { Stop: [{ hooks: [{ type: "command", command: "echo custom" }] }] } };
+  mkdirSync(codexHome, { recursive: true });
+  mkdirSync(claudeHome, { recursive: true });
+  for (const [host, file] of Object.entries(configPaths)) {
+    const legacy = structuredClone(original);
+    legacy.hooks.Stop.unshift({ hooks: [{
+      type: "command",
+      command: `node "C:/old checkout/dist/main.js" hook ${host} --token-file "C:/old token.json" --maneki-managed`,
+    }] });
+    writeFileSync(file, JSON.stringify(legacy));
+    await cli("setup", host);
+    await cli("setup", host, "--check");
+    const installed = readFileSync(file, "utf8");
+    assert.equal(JSON.parse(installed).hooks.Stop.length, 2);
+    assert.deepEqual(JSON.parse(installed).hooks.Stop[1], original.hooks.Stop[0]);
+    assert(!installed.includes("old checkout"));
+    await cli("setup", host);
+    assert.equal(readFileSync(file, "utf8"), installed);
+  }
+
+  const { stdout, stderr } = await cli("pair", "acceptance-installed-bot", "--preset", "bot", "--mcp-config");
+  assert.equal(stderr, "");
+  const mcp = JSON.parse(stdout);
+  assert.deepEqual(mcp, {
+    command: sidecar,
+    args: [bundle, "mcp"],
+    env: { MANEKI_TOKEN_FILE: join(config, "clients", "acceptance-installed-bot.json") },
+  });
+
+  function reportHook(command, args, payload, windowsVerbatimArguments = false) {
+    return new Promise((resolve, reject) => {
+      const child = execFile(command, args, { env: isolated, windowsHide: true, windowsVerbatimArguments, timeout: 5000 },
+        (error, hookStdout, hookStderr) => {
+          if (error || hookStdout || hookStderr) reject(error ?? new Error(hookStderr || hookStdout));
+          else resolve();
+        });
+      child.stdin.on("error", reject);
+      child.stdin.end(JSON.stringify(payload));
+    });
+  }
+
+  async function check(suffix) {
+    for (const [host, file] of Object.entries(configPaths)) {
+      const { hooks } = JSON.parse(readFileSync(file, "utf8"));
+      const handler = hooks.PermissionRequest[0].hooks[0];
+      const tokenFile = join(config, "clients", `${host}-watchdog.json`);
+      const args = [bundle, "hook", host, "--token-file", tokenFile, "--maneki-managed"];
+      const payload = { hook_event_name: "PermissionRequest", session_id: `${host}-${suffix}`, cwd: install };
+      if (host === "codex") {
+        const quoted = (path) => `"${path.replaceAll("\\", "/")}"`;
+        assert.equal(handler.command, `cmd.exe /d /c call ${quoted(sidecar)} ${quoted(bundle)} hook codex --token-file ${quoted(tokenFile)} --maneki-managed`);
+        await reportHook(cmd, ["/C", `"${handler.command}"`], payload, true);
+        await reportHook(powerShell, ["-NoProfile", "-NonInteractive", "-Command", handler.command], {
+          ...payload, session_id: `codex-powershell-${suffix}`,
+        });
+      } else {
+        assert.deepEqual(handler, { type: "command", command: sidecar, args });
+        await reportHook(handler.command, handler.args, payload);
+      }
+    }
+    const transport = new StdioClientTransport({ ...mcp, env: { ...isolated, ...mcp.env } });
+    const client = new Client({ name: "installed-cli-acceptance", version: "1.0.0" });
+    try {
+      await client.connect(transport, { timeout: 10000 });
+      const { tools } = await client.listTools({}, { timeout: 10000 });
+      assert(tools.some((tool) => tool.name === "maneki_get_briefing"));
+      assert(!tools.some((tool) => tool.name === "maneki_report_session"));
+      const reply = await client.callTool({ name: "maneki_get_briefing", arguments: {} }, undefined, { timeout: 10000 });
+      assert(!reply.isError);
+      const { waiting } = JSON.parse(reply.content[0].text);
+      for (const host of Object.keys(configPaths)) {
+        assert(waiting.some((row) => row.host === host && row.sessionId === `${host}-${suffix}`), `missing installed Hook report for ${host}`);
+      }
+      assert(waiting.some((row) => row.host === "codex" && row.sessionId === `codex-powershell-${suffix}`), "missing Codex Hook report through PowerShell");
+    } finally {
+      await client.close();
+    }
+  }
+
+  async function removeHooks() {
+    for (const [host, file] of Object.entries(configPaths)) {
+      await cli("setup", host, "--uninstall");
+      assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), original);
+    }
+  }
+
+  return { check, removeHooks };
+}

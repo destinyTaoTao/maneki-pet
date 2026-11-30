@@ -3,11 +3,13 @@ import { readFileSync, mkdirSync, writeFileSync, renameSync, rmSync, existsSync 
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { clientCredential } from "@maneki-pet/runtime";
+import { clientCredential } from "@maneki-pet/runtime/client-management";
+import { cliInvocation, isInstalledInvocation } from "./invocation.js";
 import { defaultConfigDir, defaultPort } from "./pair.js";
 
 type Host = "claude-code" | "codex";
 type JsonObject = Record<string, unknown>;
+const WINDOWS_CODEX_PREFIX = "cmd.exe /d /c call ";
 
 function object(value: unknown): JsonObject {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -30,8 +32,11 @@ function hostConfig(host: Host): string {
     : resolve(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "settings.json");
 }
 
-function quoteArg(path: string): string {
-  if (/["'%!$`\x00-\x1f]/.test(path)) throw new Error("Hook 路径含有不支持的命令字符");
+function quoteArg(path: string, nestedCmd = false): string {
+  if (/["'%!$`\x00-\x1f]/.test(path) ||
+      (nestedCmd && (/[&^<>|]/.test(path) || (/[()]/.test(path) && !path.includes(" "))))) {
+    throw new Error("Hook 路径含有不支持的命令字符");
+  }
   return process.platform === "win32" ? '"' + path.replaceAll("\\", "/") + '"' : "'" + path + "'";
 }
 
@@ -52,28 +57,64 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
   const events = ["UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "Stop", "SessionEnd",
     host === "claude-code" ? "Notification" : "Interrupt"];
 
+  const install = !values.check && !values.uninstall;
+  const configDir = defaultConfigDir();
+  const name = `${host}-watchdog`;
+  const fileId = `clients/${name}`;
+  let replacement: JsonObject | undefined;
+  if (install) {
+    if (!isAbsolute(configDir)) throw new Error("Runtime 配置目录必须使用绝对路径");
+    const tokenFile = join(configDir, `${fileId}.json`);
+    const { command, entryPoint } = cliInvocation();
+    const bundled = command !== "node";
+    if (host === "claude-code" && bundled) {
+      replacement = { type: "command", command, args: [entryPoint, "hook", host, "--token-file", tokenFile, "--maneki-managed"] };
+    } else {
+      // 固定的首个命令同时适用于 Windows PowerShell 和 cmd 外层。
+      const executable = bundled ? WINDOWS_CODEX_PREFIX + quoteArg(command, true) : command;
+      const args = `${quoteArg(entryPoint, bundled)} hook ${host} --token-file ${quoteArg(tokenFile, bundled)} --maneki-managed`;
+      replacement = { type: "command", command: `${executable} ${args}` };
+    }
+  }
+
   // 管理标记仅识别 Maneki 自己的 Hook 命令，其他组及处理器保持原样。
   const matches = (handler: unknown): boolean => {
-    const { type, command } = object(handler);
-    return type === "command" && typeof command === "string" && command.startsWith("node ") &&
-      command.includes(` hook ${host} --token-file `) && command.endsWith(" --maneki-managed");
+    const { type, command, args } = object(handler);
+    if (type !== "command" || typeof command !== "string") return false;
+    if (Array.isArray(args)) {
+      return args.length === 6 && typeof args[0] === "string" && isInstalledInvocation(command, args[0]) &&
+        args[1] === "hook" && args[2] === host && args[3] === "--token-file" &&
+        typeof args[4] === "string" && args[5] === "--maneki-managed";
+    }
+    if (!command.includes(` hook ${host} --token-file `) || !command.endsWith(" --maneki-managed")) return false;
+    if (command.startsWith("node ")) return true;
+    if (!command.startsWith(WINDOWS_CODEX_PREFIX)) return false;
+    const prefix = /^"([^"]+)" "([^"]+)" /.exec(command.slice(WINDOWS_CODEX_PREFIX.length));
+    return prefix !== null && isInstalledInvocation(prefix[1]!, prefix[2]!);
   };
   let installedEvents = 0;
   const cleaned = { ...hooks };
   for (const event of events) {
-    if (!Object.hasOwn(hooks, event)) continue;
-    const groups = hooks[event];
+    const groups = Object.hasOwn(hooks, event) ? hooks[event] : [];
     if (!Array.isArray(groups)) throw new Error(`无法合并 ${event}，预期为数组`);
     let managed = false;
     const remaining = groups.flatMap((group) => {
       const entry = object(group);
       if (!Array.isArray(entry.hooks)) throw new Error(`无法合并 ${event}，缺少 hooks 数组`);
-      const handlers = entry.hooks.filter((handler) => !matches(handler));
-      if (handlers.length === entry.hooks.length) return [entry];
-      managed = true;
+      let changed = false;
+      const handlers = entry.hooks.flatMap((handler) => {
+        if (!matches(handler)) return [handler];
+        // 原位更新，保留 Codex 对后续处理器的索引。
+        const next = replacement && !managed ? [replacement] : [];
+        managed = true;
+        changed = true;
+        return next;
+      });
+      if (!changed) return [entry];
       return handlers.length ? [{ ...entry, hooks: handlers }] : [];
     });
     if (managed) installedEvents++;
+    else if (replacement) remaining.push({ hooks: [replacement] });
     if (remaining.length) cleaned[event] = remaining;
     else delete cleaned[event];
   }
@@ -87,18 +128,10 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
     process.stdout.write("当前没有 Maneki 管理的 Hook。\n");
     return;
   }
-  if (!values.uninstall) {
-    const configDir = defaultConfigDir();
-    if (!isAbsolute(configDir)) throw new Error("Runtime 配置目录必须使用绝对路径");
-    const name = `${host}-watchdog`;
-    const fileId = `clients/${name}`;
-    const command = `node ${quoteArg(resolve(process.argv[1]!))} hook ${host} --token-file ${quoteArg(join(configDir, `${fileId}.json`))} --maneki-managed`;
+  if (install) {
     const credential = await clientCredential(configDir, defaultPort(), fileId, name, "observe", true);
     if (credential.scopes.length !== 1 || credential.scopes[0] !== "observe") {
       throw new Error("已有同名凭证的授权与守夜预设不符");
-    }
-    for (const event of events) {
-      cleaned[event] = [...(cleaned[event] as unknown[] ?? []), { hooks: [{ type: "command", command }] }];
     }
   }
 
@@ -124,6 +157,6 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
     } finally { if (existsSync(staged)) rmSync(staged); }
   }
   process.stdout.write(values.uninstall ? `已移除 Maneki Hook：${path}\n` :
-    `已配置：${path}\n验证：maneki setup ${host} --check\n`);
+    `已配置：${path}\n在本次 setup 命令末尾加 --check 可核对配置。\n`);
   if (!values.uninstall && host === "codex") process.stdout.write("在 Codex /hooks 审阅并信任新增的 Hook。\n");
 }

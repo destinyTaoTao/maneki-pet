@@ -10,7 +10,8 @@ import {
   revokeNamedClient,
   type ClientPreset,
   type ExternalScope,
-} from "@maneki-pet/runtime";
+} from "@maneki-pet/runtime/client-management";
+import { cliInvocation } from "./invocation.js";
 
 export function defaultConfigDir(): string {
   if (process.env.MANEKI_CONFIG_DIR) return process.env.MANEKI_CONFIG_DIR;
@@ -35,6 +36,7 @@ export async function runPairCommand(argv: string[]): Promise<void> {
       scopes: { type: "string" },
       "config-dir": { type: "string" },
       port: { type: "string" },
+      "mcp-config": { type: "boolean" },
     },
   });
   const name = positionals[0];
@@ -42,7 +44,7 @@ export async function runPairCommand(argv: string[]): Promise<void> {
   const port = values.port ? Number(values.port) : defaultPort();
   if (!name || !CLIENT_NAME_PATTERN.test(name) || !isAbsolute(configDir) || !Number.isInteger(port) || port < 1 || port > 65535) {
     process.stderr.write(
-      "用法：maneki pair <name> [--preset watchdog|bot|full | --scopes observe,express,briefing,remind] [--config-dir <dir>] [--port <n>]\n",
+      "用法：maneki pair <name> [--preset watchdog|bot|full | --scopes observe,express,briefing,remind] [--config-dir <dir>] [--port <n>] [--mcp-config]\n",
     );
     process.exitCode = 2;
     return;
@@ -70,6 +72,16 @@ export async function runPairCommand(argv: string[]): Promise<void> {
     const fileId = `clients/${name}`;
     const saved = await clientCredential(configDir, port, fileId, name, scopes.join(","), true);
     const tokenFile = join(configDir, `${fileId}.json`);
+    if (values["mcp-config"]) {
+      if (saved.scopes.length !== scopes.length || !scopes.every((scope) => saved.scopes.includes(scope))) {
+        process.stderr.write("已有同名凭证的权限与本次请求不符，请为此宿主使用独立名称\n");
+        process.exitCode = 1;
+        return;
+      }
+      const { command, entryPoint } = cliInvocation();
+      process.stdout.write(`${JSON.stringify({ command, args: [entryPoint, "mcp"], env: { MANEKI_TOKEN_FILE: tokenFile } }, null, 2)}\n`);
+      return;
+    }
     process.stdout.write(`${JSON.stringify({ clientId: saved.clientId, name: saved.name, scopes: saved.scopes, tokenFile, baseUrl: saved.baseUrl }, null, 2)}\n`);
   } catch (error) {
     const code = error instanceof DesktopCredentialError ? error.code : "pairing_failed";

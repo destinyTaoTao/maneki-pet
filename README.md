@@ -6,6 +6,8 @@ Maneki（小招）是 Windows 本机的多 Agent 守夜人。接入 Claude Code�
 
 已配对的本机 Bot 也能共用小招的桌面形象，通过 MCP 显示气泡、播放动作、查简报或安排提醒。桌宠内还可管理个人待办与提醒。
 
+已有 Windows 安装包时，按 [安装版接入指南](docs/install-windows.md) 使用随包 CLI。
+
 ## 从源码启动
 
 需要 Node.js 22+、Corepack，以及 Windows 上构建 Tauri 所需的 Rust MSVC 工具链、Visual Studio C++ Build Tools 和 WebView2。在仓库根目录运行：

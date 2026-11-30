@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "corepack pnpm --filter @maneki-pet/desktop generate:icons && corepack pnpm --filter @maneki-pet/core build && corepack pnpm --filter @maneki-pet/desktop dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "corepack pnpm --filter @maneki-pet/desktop generate:icons && corepack pnpm --filter @maneki-pet/core build && corepack pnpm --filter @maneki-pet/runtime build && corepack pnpm --filter @maneki-pet/desktop build && node ../../packages/runtime/scripts/build-runtime-bundle.mjs",
+    "beforeBuildCommand": "corepack pnpm --filter @maneki-pet/desktop generate:icons && corepack pnpm --filter @maneki-pet/cli... build && corepack pnpm --filter @maneki-pet/desktop build && node ../../packages/runtime/scripts/build-runtime-bundle.mjs",
     "frontendDist": "../dist"
   },
   "app": {
@@ -53,6 +53,7 @@
     ],
     "resources": [
       "resources/maneki-runtime-bundle.js",
+      "resources/maneki-cli-bundle.mjs",
       "resources/maneki-instance-lock.node",
       "resources/licenses/Node-LICENSE.txt",
       "resources/licenses/Runtime-THIRD-PARTY.txt"

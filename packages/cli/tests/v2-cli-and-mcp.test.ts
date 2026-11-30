@@ -129,11 +129,19 @@ describe("统一 CLI 配对、Hook 上报与单 MCP 桥集成", () => {
     expect(botCred.scopes).toEqual(["express", "briefing", "remind"]);
 
     // 4. 启动唯一 MCP stdio 桥并调用工具
-    const transport = new StdioClientTransport({
-      command: process.execPath,
+    await expect(execFileAsync(process.execPath, [
+      CLI_BIN, "pair", "orca-bot", "--preset", "watchdog", "--config-dir", dir, "--port", String(runtime.port), "--mcp-config",
+    ])).rejects.toMatchObject({ code: 1, stdout: "", stderr: expect.stringContaining("权限与本次请求不符") });
+    const configured = await execFileAsync(process.execPath, [
+      CLI_BIN, "pair", "orca-bot", "--preset", "bot", "--config-dir", dir, "--port", String(runtime.port), "--mcp-config",
+    ]);
+    const serverConfig = JSON.parse(configured.stdout);
+    expect(serverConfig).toEqual({
+      command: "node",
       args: [CLI_BIN, "mcp"],
-      env: { ...process.env, MANEKI_TOKEN_FILE: botCred.tokenFile } as Record<string, string>,
+      env: { MANEKI_TOKEN_FILE: botCred.tokenFile },
     });
+    const transport = new StdioClientTransport(serverConfig);
     const mcpClient = new Client({ name: "test-bot", version: "1.0.0" });
     await mcpClient.connect(transport);
     cleanups.push(() => mcpClient.close());
