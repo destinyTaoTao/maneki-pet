@@ -9,7 +9,7 @@ import { defaultConfigDir, defaultPort } from "./pair.js";
 
 type Host = "claude-code" | "codex";
 type JsonObject = Record<string, unknown>;
-const WINDOWS_CODEX_PREFIX = "cmd.exe /d /c call ";
+const WINDOWS_CMD_ARGS = " /d /c call ";
 
 function object(value: unknown): JsonObject {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -70,8 +70,15 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
     if (host === "claude-code" && bundled) {
       replacement = { type: "command", command, args: [entryPoint, "hook", host, "--token-file", tokenFile, "--maneki-managed"] };
     } else {
-      // 固定的首个命令同时适用于 Windows PowerShell 和 cmd 外层。
-      const executable = bundled ? WINDOWS_CODEX_PREFIX + quoteArg(command, true) : command;
+      let executable = command;
+      if (bundled) {
+        const systemRoot = process.env.SystemRoot;
+        // 无需外层引号，PowerShell 和 cmd 都可以直接调用系统目录中的可执行文件。
+        if (!systemRoot || !/^[a-z]:\\(?:[a-z0-9_.-]+\\)*[a-z0-9_.-]+$/i.test(systemRoot)) {
+          throw new Error("无法从 SystemRoot 安全定位 Windows 命令解释器");
+        }
+        executable = join(systemRoot, "System32", "cmd.exe") + WINDOWS_CMD_ARGS + quoteArg(command, true);
+      }
       const args = `${quoteArg(entryPoint, bundled)} hook ${host} --token-file ${quoteArg(tokenFile, bundled)} --maneki-managed`;
       replacement = { type: "command", command: `${executable} ${args}` };
     }
@@ -88,8 +95,9 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
     }
     if (!command.includes(` hook ${host} --token-file `) || !command.endsWith(" --maneki-managed")) return false;
     if (command.startsWith("node ")) return true;
-    if (!command.startsWith(WINDOWS_CODEX_PREFIX)) return false;
-    const prefix = /^"([^"]+)" "([^"]+)" /.exec(command.slice(WINDOWS_CODEX_PREFIX.length));
+    const marker = command.indexOf(WINDOWS_CMD_ARGS);
+    if (marker < 0 || !/^(?:[a-z]:\\(?:[a-z0-9_.-]+\\)*System32\\)?cmd\.exe$/i.test(command.slice(0, marker))) return false;
+    const prefix = /^"([^"]+)" "([^"]+)" /.exec(command.slice(marker + WINDOWS_CMD_ARGS.length));
     return prefix !== null && isInstalledInvocation(prefix[1]!, prefix[2]!);
   };
   let installedEvents = 0;

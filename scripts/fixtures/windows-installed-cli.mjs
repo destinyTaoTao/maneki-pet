@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 
@@ -13,6 +13,7 @@ export async function provisionInstalledCli(install, config, env, run) {
   const bundle = join(install, "resources", "maneki-cli-bundle.mjs");
   const codexHome = join(env.APPDATA, "test Codex");
   const claudeHome = join(env.APPDATA, "test Claude");
+  const project = join(env.APPDATA, "test project");
   const cmd = join(env.SystemRoot, "System32", "cmd.exe");
   const powerShell = join(env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const isolated = {
@@ -32,6 +33,9 @@ export async function provisionInstalledCli(install, config, env, run) {
   const original = { hooks: { Stop: [{ hooks: [{ type: "command", command: "echo custom" }] }] } };
   mkdirSync(codexHome, { recursive: true });
   mkdirSync(claudeHome, { recursive: true });
+  mkdirSync(project, { recursive: true });
+  // 若 Hook 从项目目录解析 cmd.exe，这个替身会让真实会话上报缺失。
+  copyFileSync(join(env.SystemRoot, "System32", "where.exe"), join(project, "cmd.exe"));
   for (const [host, file] of Object.entries(configPaths)) {
     const legacy = structuredClone(original);
     legacy.hooks.Stop.unshift({ hooks: [{
@@ -60,7 +64,7 @@ export async function provisionInstalledCli(install, config, env, run) {
 
   function reportHook(command, args, payload, windowsVerbatimArguments = false) {
     return new Promise((resolve, reject) => {
-      const child = execFile(command, args, { env: isolated, windowsHide: true, windowsVerbatimArguments, timeout: 5000 },
+      const child = execFile(command, args, { cwd: project, env: isolated, windowsHide: true, windowsVerbatimArguments, timeout: 5000 },
         (error, hookStdout, hookStderr) => {
           if (error || hookStdout || hookStderr) reject(error ?? new Error(hookStderr || hookStdout));
           else resolve();
@@ -79,7 +83,7 @@ export async function provisionInstalledCli(install, config, env, run) {
       const payload = { hook_event_name: "PermissionRequest", session_id: `${host}-${suffix}`, cwd: install };
       if (host === "codex") {
         const quoted = (path) => `"${path.replaceAll("\\", "/")}"`;
-        assert.equal(handler.command, `cmd.exe /d /c call ${quoted(sidecar)} ${quoted(bundle)} hook codex --token-file ${quoted(tokenFile)} --maneki-managed`);
+        assert.equal(handler.command, `${cmd} /d /c call ${quoted(sidecar)} ${quoted(bundle)} hook codex --token-file ${quoted(tokenFile)} --maneki-managed`);
         await reportHook(cmd, ["/C", `"${handler.command}"`], payload, true);
         await reportHook(powerShell, ["-NoProfile", "-NonInteractive", "-Command", handler.command], {
           ...payload, session_id: `codex-powershell-${suffix}`,
