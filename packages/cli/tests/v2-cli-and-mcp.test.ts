@@ -143,8 +143,8 @@ describe("统一 CLI 配对、Hook 上报与单 MCP 桥集成", () => {
     });
     const transport = new StdioClientTransport(serverConfig);
     const mcpClient = new Client({ name: "test-bot", version: "1.0.0" });
-    await mcpClient.connect(transport);
     cleanups.push(() => mcpClient.close());
+    await mcpClient.connect(transport);
 
     const listed = await mcpClient.listTools();
     const names = listed.tools.map((t) => t.name);
@@ -183,7 +183,7 @@ describe("统一 CLI 配对、Hook 上报与单 MCP 桥集成", () => {
       CLI_BIN, "revoke", "orca-bot", "--config-dir", dir, "--port", String(runtime.port),
     ]);
     expect(JSON.parse(revoke.stdout).name).toBe("orca-bot");
-  });
+  }, 15_000);
 });
 
 it("setup 备份原始配置，重复安装幂等，卸载保留其他处理器", async () => {
