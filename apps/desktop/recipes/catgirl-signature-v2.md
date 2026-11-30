@@ -56,6 +56,7 @@ C:/AI_video/environments/comfyui/Scripts/python.exe apps/desktop/scripts/recolor
 ## 最终验证
 
 - `xiaozhao-default@2.0.0`、`xiaozhao-white@2.0.0`、`xiaozhao-black@2.0.0` 均已通过现有安装器完整校验；每包 27 段动画、20 项点播动作。
+- Windows 发布脚本使用 [v2 交付摘要](orange-catgirl-delivery-v2.0.0.json) 核对晋升目录中的橘猫包及既有 fallback。制作本地试用包时可运行 `pnpm release:windows --dogfood`，按提交生成独立输出目录。
 - 三种角色卡片、当前形象标记与轨道色已在实际组件中切换检查；自定义包保留通用“招”标记。
 - `corepack pnpm -r build`、`corepack pnpm -r test`、`corepack pnpm -r typecheck` 全部通过，共 406 项测试通过、2 项真实设备测试默认跳过。Windows `tauri build --no-bundle` 通过。
 - 测试基础设施补充了临时 Fetch 禁用端口重选和 CLI 子进程失败清理；未改变正式 Runtime 的固定端口或业务断言。

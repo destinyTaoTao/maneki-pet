@@ -48,17 +48,16 @@ export async function releaseInputs() {
     throw new Error(
       "Review the pinned NSIS template before changing Tauri CLI",
     );
-  const delivery = read(
-      "apps/desktop/recipes/orange-catgirl-delivery-v1.1.0.json",
-    ),
-    packRoot = join(root, "apps/desktop/public/packs/xiaozhao-default");
-  if (
-    hash(join(packRoot, "pet-pack.json")) !== delivery.packDescriptorSha256 ||
-    hash(join(packRoot, "assets.manifest.json")) !==
-      delivery.assetsManifestSha256 ||
-    hash(join(root, "apps/desktop/public/fallback.png")) !==
-      delivery.fallbackSha256
-  )
+  const packRoot = join(root, "apps/desktop/public/packs/xiaozhao-default");
+  const descriptorHash = hash(join(packRoot, "pet-pack.json"));
+  const manifestHash = hash(join(packRoot, "assets.manifest.json"));
+  const fallbackHash = hash(join(root, "apps/desktop/public/fallback.png"));
+  const approved = ["1.1.0", "2.0.0"].some((assetVersion) => {
+    const delivery = read(`apps/desktop/recipes/orange-catgirl-delivery-v${assetVersion}.json`);
+    return descriptorHash === delivery.packDescriptorSha256 &&
+      manifestHash === delivery.assetsManifestSha256 && fallbackHash === delivery.fallbackSha256;
+  });
+  if (!approved)
     throw new Error(
       "Approved default pack is required; development placeholders cannot ship",
     );
@@ -81,6 +80,9 @@ export async function releaseInputs() {
   return { version, pluginVersion: plugin.version };
 }
 async function main() {
+  const flags = process.argv.slice(2);
+  const dogfood = flags.length === 1 && flags[0] === "--dogfood";
+  if (flags.length && !dogfood) throw new Error("Usage: pnpm release:windows [--dogfood]");
   if (
     process.platform !== "win32" ||
     process.arch !== "x64" ||
@@ -95,8 +97,17 @@ async function main() {
       windowsHide: true,
     });
   };
+  const getSourceCommit = () => execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: root,
+    encoding: "utf8",
+    windowsHide: true,
+  }).trim();
+  const sourceCommit = getSourceCommit();
   run(["-r", "build"]);
   const { version, pluginVersion } = await releaseInputs();
+  const label = dogfood ? `-dogfood-${sourceCommit.slice(0, 7)}` : "";
+  const destination = join(root, "dist/releases", `maneki-${version}-windows-x64${label}`);
+  if (existsSync(destination)) throw new Error("Release directory already exists; move it aside before rebuilding");
   run(["-r", "test"]);
   run(["-r", "typecheck"]);
   run([
@@ -107,16 +118,9 @@ async function main() {
     "--bundles",
     "nsis",
   ]);
-  const destination = join(
-    root,
-    "dist/releases",
-    `maneki-${version}-windows-x64`,
-  );
-  if (existsSync(destination))
-    throw new Error(
-      "Release directory already exists; move it aside before rebuilding",
-    );
-  mkdirSync(destination, { recursive: true });
+  if (getSourceCommit() !== sourceCommit) throw new Error("Source commit changed during build");
+  mkdirSync(dirname(destination), { recursive: true });
+  mkdirSync(destination);
   const bundle = join(
     root,
     "apps/desktop/src-tauri/target/release/bundle/nsis",
@@ -148,11 +152,6 @@ async function main() {
     join(root, "apps/desktop/src-tauri/installer/TAURI-LICENSE-MIT"),
     join(destination, "TAURI-LICENSE-MIT.txt"),
   );
-  const sourceCommit = execFileSync("git", ["rev-parse", "HEAD"], {
-    cwd: root,
-    encoding: "utf8",
-    windowsHide: true,
-  }).trim();
   const diff = spawnSync("git", ["diff", "--quiet", "HEAD", "--"], {
     cwd: root,
     windowsHide: true,
