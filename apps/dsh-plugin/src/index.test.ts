@@ -51,8 +51,8 @@ it("首连失败不影响 dsh；只有人类配对命令启用观察，不把 to
   expect(JSON.stringify(vi.mocked(fetch).mock.calls)).not.toContain("root-token");
 });
 
-it("上报保留 A 等待与 B 终态，定位只包含目录名，卸载标记来源失联", async () => {
-  const reports: Array<{ connected: boolean; sessions: Array<{ sessionId: string; phase: string; projectName: string }> }> = [];
+it("上报保留 A 等待与 B 终态，定位只包含两级目录名，卸载标记来源失联", async () => {
+  const reports: Array<{ connected: boolean; sessions: Array<{ sessionId: string; phase: string; projectName: string; projectParent?: string }> }> = [];
   vi.mocked(controlAssistant).mockResolvedValue({ state: "ready", token: "client-test-token-that-is-long-enough" });
   vi.stubGlobal("fetch", vi.fn().mockImplementation(async (url, options) => {
     if (String(url).endsWith("/observations/sessions")) reports.push(JSON.parse(options.body));
@@ -61,20 +61,38 @@ it("上报保留 A 等待与 B 终态，定位只包含目录名，卸载标记�
   await apply(context, { showOnConnect: false });
   await vi.waitFor(() => expect(reports.length).toBeGreaterThan(0));
   const emit = (id: string, seq: number, type: string, data: Record<string, unknown>) =>
-    sessionListener!({ id, header: { cwd: `C:\\private-parent\\project-${id}` } }, { seq, type, data });
+    sessionListener!({ id, header: { cwd: `C:\\private-ancestor\\workspace\\project-${id}` } }, { seq, type, data });
   emit("A", 0, "turn/start", { turn: 1 });
   emit("A", 1, "tool/call", { turn: 1, name: "ask_user_question" });
   emit("B", 0, "turn/start", { turn: 1 });
   emit("B", 1, "turn/end", { turn: 1, reason: { kind: "completed" } });
   await vi.waitFor(() => expect(reports.at(-1)?.sessions.map((row) => row.phase)).toEqual(["waiting_input", "completed"]));
   expect(reports.at(-1)?.sessions[0]?.projectName).toBe("project-A");
-  expect(JSON.stringify(reports)).not.toContain("private-parent");
+  expect(reports.at(-1)?.sessions[0]?.projectParent).toBe("workspace");
+  expect(JSON.stringify(reports)).not.toContain("private-ancestor");
   sessionListener!({ id: "C" }, { seq: 0, type: "turn/start", data: { turn: 1 } });
   await vi.waitFor(() => expect(reports.at(-1)?.sessions.find((row) => row.sessionId === "C")?.projectName).toBe(""));
   emit("B", 1, "step/start", { turn: 1 });
   await dispose!(); dispose = undefined;
   expect(reports.at(-1)?.connected).toBe(false);
   expect(reports.at(-1)?.sessions.map((row) => row.phase)).toEqual(["waiting_input", "completed", "working"]);
+});
+
+it("旧 Runtime 拒绝父目录字段时退回原快照格式", async () => {
+  const hints: Array<string | undefined> = [];
+  vi.mocked(controlAssistant).mockResolvedValue({ state: "ready", token: "client-test-token-that-is-long-enough" });
+  vi.stubGlobal("fetch", vi.fn().mockImplementation(async (url, options) => {
+    const row = String(url).endsWith("/observations/sessions") ? JSON.parse(options.body).sessions[0] : undefined;
+    if (row) hints.push(row.projectParent);
+    return new Response(null, { status: row?.projectParent ? 400 : 202 });
+  }));
+  await apply(context, { showOnConnect: false });
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining("/observations/sessions"), expect.anything()));
+  const session = { id: "A", header: { cwd: "C:\\workspace\\project-A" } };
+  sessionListener!(session, { seq: 0, type: "turn/start", data: { turn: 1 } });
+  await vi.waitFor(() => expect(hints).toEqual(["workspace", undefined]));
+  sessionListener!(session, { seq: 1, type: "step/start", data: { turn: 1 } });
+  await vi.waitFor(() => expect(hints).toEqual(["workspace", undefined, undefined]));
 });
 
 it("容量满时淘汰最早完成的 B，保留先启动但最近才完成的 A", async () => {

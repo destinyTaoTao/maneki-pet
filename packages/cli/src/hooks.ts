@@ -3,11 +3,13 @@ import { basename } from "node:path";
 import { parseArgs } from "node:util";
 import {
   observationHosts,
+  observationProjectParent,
   sessionPhases,
   type ObservationHost,
   type SessionObservationEventInput,
   type SessionPhase,
 } from "@maneki-pet/core";
+import { ManekiClientError } from "@maneki-pet/sdk";
 import { createCliClient } from "./client.js";
 
 const HOOK_TIMEOUT_MS = 1_500;
@@ -46,7 +48,7 @@ function cleanText(raw: unknown): string | undefined {
   return text ? text.slice(0, 120) : undefined;
 }
 
-/** 两个宿主共用的生命周期字段。只上报阶段和工具名。 */
+/** 两个宿主共用的生命周期字段。摘要只包含阶段和工具名。 */
 function mapLifecycleHook(host: "claude-code" | "codex", raw: Record<string, unknown>, now: number): SessionObservationEventInput | null {
   const eventName = typeof raw.hook_event_name === "string" ? raw.hook_event_name : "";
   let phase: SessionPhase | null = null;
@@ -156,7 +158,18 @@ export async function runHookCommand(argv: string[]): Promise<void> {
         : mapCodexHook(parsed as Record<string, unknown>);
     if (!event) return;
     const client = createCliClient({ tokenFile, timeoutMs: HOOK_TIMEOUT_MS });
-    await client.reportSession(event);
+    const projectParent = observationProjectParent((parsed as Record<string, unknown>).cwd);
+    if (!projectParent) {
+      await client.reportSession(event);
+    } else {
+      try {
+        await client.reportSession({ ...event, projectParent });
+      } catch (error) {
+        if (!(error instanceof ManekiClientError) || error.status !== 400) throw error;
+        // 旧 Runtime 严格拒绝未知字段，退回原始协议。
+        await client.reportSession(event);
+      }
+    }
   } catch {
     // 静默降级，宿主继续原流程。
   } finally {

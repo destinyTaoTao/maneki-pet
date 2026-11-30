@@ -1,5 +1,7 @@
 import {
   MAX_BRIEFING_ITEMS,
+  MAX_PROJECT_PARENT_LENGTH,
+  isObservationProjectParent,
   observationHosts,
   sessionPhases,
   type ObservationHost,
@@ -110,6 +112,7 @@ export class SessionObservations {
       const item = validateObject(row, {
         sessionId: { type: "string", required: true, maxLength: 160 },
         projectName: { type: "string", required: true, maxLength: 80 },
+        projectParent: { type: "string", required: false, maxLength: MAX_PROJECT_PARENT_LENGTH },
         phase: { type: "string", required: true, maxLength: 20, enumValues: sessionPhases },
         sequence: { type: "number", required: true, min: 0, max: Number.MAX_SAFE_INTEGER },
         observedAt: { type: "number", required: true, min: 0, max: this.now() + 60_000 },
@@ -118,6 +121,7 @@ export class SessionObservations {
       if (!item.ok) return invalid();
       const rawRow = item.value;
       const summary = sanitizeSummary(rawRow.summary);
+      const projectParent = rawRow.projectParent as string | undefined;
       const value: ObservedSession = {
         sessionId: String(rawRow.sessionId),
         projectName: String(rawRow.projectName),
@@ -125,11 +129,13 @@ export class SessionObservations {
         sequence: Number(rawRow.sequence),
         observedAt: Number(rawRow.observedAt),
         host,
+        ...(projectParent !== undefined ? { projectParent } : {}),
         ...(summary ? { summary } : {}),
       };
       if (
         !/^[A-Za-z0-9_.:-]{1,160}$/.test(value.sessionId) ||
         /[\\/\r\n]/.test(value.projectName) ||
+        (projectParent !== undefined && !isObservationProjectParent(projectParent)) ||
         !Number.isSafeInteger(value.sequence) ||
         !Number.isSafeInteger(value.observedAt) ||
         ids.has(value.sessionId)
@@ -201,6 +207,7 @@ export class SessionObservations {
       profileId: { type: "string", required: false, maxLength: 64 },
       sessionId: { type: "string", required: true, maxLength: 160 },
       projectName: { type: "string", required: true, maxLength: 80 },
+      projectParent: { type: "string", required: false, maxLength: MAX_PROJECT_PARENT_LENGTH },
       phase: { type: "string", required: true, maxLength: 20, enumValues: sessionPhases },
       summary: { type: "string", required: false, maxLength: 200 },
       observedAt: { type: "number", required: false, min: 0, max: now + 60_000 },
@@ -210,6 +217,7 @@ export class SessionObservations {
     const host = v.host as ObservationHost;
     const sessionId = String(v.sessionId);
     const projectName = String(v.projectName).trim();
+    const projectParent = v.projectParent as string | undefined;
     const phase = v.phase as SessionPhase;
     const summary = sanitizeSummary(v.summary);
     const observedAt = v.observedAt !== undefined ? Number(v.observedAt) : now;
@@ -219,6 +227,7 @@ export class SessionObservations {
       !/^[A-Za-z0-9_.:-]{1,160}$/.test(sessionId) ||
       !projectName ||
       /[\\/\r\n]/.test(projectName) ||
+      (projectParent !== undefined && !isObservationProjectParent(projectParent)) ||
       !/^[A-Za-z0-9_-]{1,64}$/.test(sourceId) ||
       !/^[A-Za-z0-9_-]{1,64}$/.test(profileId) ||
       !Number.isSafeInteger(observedAt)
@@ -245,6 +254,7 @@ export class SessionObservations {
       sequence: nextSequence,
       observedAt,
       host,
+      ...(projectParent !== undefined ? { projectParent } : {}),
       ...(summary ? { summary } : {}),
     };
 

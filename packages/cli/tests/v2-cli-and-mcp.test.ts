@@ -139,7 +139,7 @@ describe("统一 CLI 配对、Hook 上报与单 MCP 桥集成", () => {
       JSON.stringify({ type: "agent-turn-complete", "thread-id": "notify-1", cwd: "C:/src/notify" }),
     ], { env: { ...process.env, MANEKI_TOKEN_FILE: "" } });
     expect(runtime.observations.snapshot().flatMap((source) => source.sessions)).toContainEqual(
-      expect.objectContaining({ sessionId: "notify-1", phase: "completed" }),
+      expect.objectContaining({ sessionId: "notify-1", phase: "completed", projectParent: "src" }),
     );
 
     // 3. 一条命令配对 bot 给 Orca bot / MCP 宿主使用
@@ -187,6 +187,7 @@ describe("统一 CLI 配对、Hook 上报与单 MCP 桥集成", () => {
       expect.objectContaining({ host: "claude-code", projectName: "claude" }),
       expect.objectContaining({ host: "codex", projectName: "codex" }),
     ]));
+    expect(briefing.waiting.every((row) => !Object.hasOwn(row, "projectParent"))).toBe(true);
 
     const remindCall = await mcpClient.callTool({
       name: "maneki_remind_recurring",

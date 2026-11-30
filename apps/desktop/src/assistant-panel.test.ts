@@ -108,6 +108,32 @@ it("同宿主同名项目显示不同会话短标识，复制保留完整会话 
   } finally { panel.dispose(); }
 });
 
+it("同名项目优先显示父目录，同一父目录仍显示会话 ID", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  const sessions = [
+    ["same-dir-11111111", "同名", "work"],
+    ["same-dir-22222222", "同名", "work"],
+    ["other-dir-33333333", "同名", "实验"],
+    ["legacy-id-44444444", "同名", undefined],
+    ["different-55555555", "独立项目", "work"],
+  ].map(([sessionId, projectName, projectParent], index) => ({
+    sessionId, projectName, projectParent, phase: "working", observedAt: 1000 - index,
+  }));
+  call.mockResolvedValue({ ...snapshot, observations: [{ host: "dsh", connected: true, sessions }] });
+  const { host, panel } = setup();
+  try {
+    await panel.open();
+    const cards = host.all().filter((node) => node.dataset.phase);
+    expect(cards.map((card) => card.children[1]?.textContent))
+      .toEqual(["work/同名", "work/同名", "实验/同名", "同名", "独立项目"]);
+    expect(cards.map((card) => card.children.find((node) => node.textContent.startsWith("会话 "))?.textContent))
+      .toEqual(["会话 …11111111", "会话 …22222222", undefined, "会话 …44444444", undefined]);
+    cards[2]!.children.find((node) => node.textContent === "复制定位信息")!.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("dsh / 实验/同名 / other-dir-33333333"));
+  } finally { panel.dispose(); }
+});
+
 it("设置页只显示外部授权并可撤销对应客户端", async () => {
   local.mockImplementation(async (_token, path) => path === "/clients" ? {
     clients: [

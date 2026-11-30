@@ -28,6 +28,20 @@ it("A 等待与 B 完成分别保留，完整 ID 和项目目录名可定位", (
   expect(source.sessions[0]!.projectName).toBe("project-A");
 });
 
+it("父目录提示只进入看板快照，两种上报都拒绝完整路径和控制字符", () => {
+  const { feed, publish } = setup();
+  const event = { host: "codex", sessionId: "session-A", projectName: "app", phase: "waiting_input" };
+  for (const projectParent of ["C:/private", "folder\\app", "../parent", "..", "line\nbreak", " ", "a".repeat(65)]) {
+    expect(() => feed.reportEvent("owner", { ...event, projectParent })).toThrow("observation_report_invalid");
+    expect(() => feed.report("owner", { ...report(), sessions: [{ ...rows()[0]!, projectParent }] })).toThrow("observation_report_invalid");
+  }
+  feed.reportEvent("owner", { ...event, projectParent: "work" });
+  feed.report("other", { ...report(), sessions: [{ ...rows()[0]!, projectParent: "实验" }] });
+  expect(feed.snapshot().flatMap((source) => source.sessions.map((row) => row.projectParent))).toEqual(["work", "实验"]);
+  expect(feed.briefing().waiting.every((row) => !Object.hasOwn(row, "projectParent"))).toBe(true);
+  expect(JSON.stringify(publish.mock.calls)).not.toContain("projectParent");
+});
+
 it("失联保留最后事实，重复报告不续租，新报告可恢复", () => {
   const { feed, advance } = setup();
   feed.report("owner", report());

@@ -13,9 +13,30 @@ export const observationHostLabel: Record<ObservationHost, string> = {
 export const sessionPhases = ["thinking", "working", "waiting_input", "completed", "failed", "cancelled"] as const;
 export type SessionPhase = typeof sessionPhases[number];
 
+export const MAX_PROJECT_PARENT_LENGTH = 64;
+
+export function isObservationProjectParent(value: string): boolean {
+  return value.length > 0 && value.length <= MAX_PROJECT_PARENT_LENGTH && value === value.trim() &&
+    value !== "." && value !== ".." && !/[\\/:\x00-\x1f\x7f-\x9f]/.test(value);
+}
+
+/** 只提取项目的直接父目录名，排除 Windows 盘符及 UNC 共享根。 */
+export function observationProjectParent(cwd: unknown): string | undefined {
+  if (typeof cwd !== "string") return undefined;
+  const path = cwd.trim();
+  const rootParts = /^[a-z]:[\\/]/i.test(path) ? 1 : /^[\\/]{2}/.test(path) ? 2 : path.startsWith("/") ? 0 : undefined;
+  if (rootParts === undefined) return undefined;
+  const parts = path.split(/[\\/]+/).filter(Boolean);
+  if (parts.length < rootParts + 2 || parts[0] === "?" ||
+      parts.some((part) => part === "." || part === "..")) return undefined;
+  const parent = parts.at(-2)!.trim();
+  return isObservationProjectParent(parent) ? parent : undefined;
+}
+
 export interface ObservedSession {
   sessionId: string;
   projectName: string;
+  projectParent?: string;
   phase: SessionPhase;
   sequence: number;
   observedAt: number;
@@ -39,6 +60,7 @@ export interface SessionObservationEventInput {
   sourceId?: string;
   sessionId: string;
   projectName: string;
+  projectParent?: string;
   phase: SessionPhase;
   summary?: string;
   observedAt?: number;

@@ -433,13 +433,18 @@ export function createAssistantPanel(
       card.dataset.phase = source.connected ? session.phase : "offline";
       const hostName = observationHostLabel[host];
       const phase = sessionPhaseText[session.phase];
-      card.append(el("small", hostName), el("strong", session.projectName || t.unknownProject),
-        el("p", source.connected ? phase : `${t.offline} · ${phase}`));
       const sameName = visible.filter((other) => other.host === host &&
         other.session.projectName === session.projectName && other.session.sessionId !== session.sessionId);
-      if (sameName.length) {
+      const projectName = session.projectName || t.unknownProject;
+      const projectLabel = sameName.length && session.projectParent
+        ? `${session.projectParent}/${projectName}`
+        : projectName;
+      card.append(el("small", hostName), el("strong", projectLabel),
+        el("p", source.connected ? phase : `${t.offline} · ${phase}`));
+      const sameLocation = sameName.filter((other) => other.session.projectParent === session.projectParent);
+      if (sameLocation.length || (sameName.length && !session.projectParent)) {
         const suffix = session.sessionId.slice(-8);
-        const uniqueSuffix = sameName.every((other) => other.session.sessionId.slice(-8) !== suffix);
+        const uniqueSuffix = sameLocation.every((other) => other.session.sessionId.slice(-8) !== suffix);
         const label = session.sessionId.length > 8 && uniqueSuffix ? `…${suffix}` : session.sessionId;
         const identifier = el("small", `${t.sessionIdentifier} ${label}`);
         identifier.title = session.sessionId;
@@ -449,7 +454,8 @@ export function createAssistantPanel(
       const meta = el("small", new Date(session.observedAt).toLocaleString("zh-CN"));
       meta.title = session.sessionId;
       const copy = button(t.copyLocation, () => void perform(async () => {
-        await navigator.clipboard.writeText(`${hostName} / ${session.projectName} / ${session.sessionId}`)
+        const location = sameName.length && session.projectParent ? projectLabel : session.projectName;
+        await navigator.clipboard.writeText(`${hostName} / ${location} / ${session.sessionId}`)
           .catch(() => { throw new AssistantClientError("observation_copy_failed"); });
         notice.textContent = t.locationCopied;
       }));

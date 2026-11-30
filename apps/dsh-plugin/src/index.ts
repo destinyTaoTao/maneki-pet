@@ -3,7 +3,7 @@ import { readFileSync, statSync } from "node:fs";
 import { win32 } from "node:path";
 
 import { DshSessionObserver, type DshSessionEvent } from "@maneki-pet/adapter-dsh";
-import type { ObservedSession, PetState } from "@maneki-pet/core";
+import { observationProjectParent, type ObservedSession, type PetState } from "@maneki-pet/core";
 import { controlAssistant, type ControlAction } from "./assistant-control.js";
 
 interface DshLifecycle {
@@ -80,6 +80,7 @@ export async function apply(ctx: DshPluginContext, config: Config = {}): Promise
   let reportSequence = 0;
   let truncated = false;
   let observationsSupported: boolean | undefined;
+  let projectParentsSupported = true;
   let pulse: PetState = "idle";
   let pulseTimer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
@@ -94,7 +95,8 @@ export async function apply(ctx: DshPluginContext, config: Config = {}): Promise
   };
 
   const postObservations = async (connected: boolean, signal: AbortSignal): Promise<void> => {
-    const response = await fetch(observationEndpoint, {
+    const rows = [...sessions.values()];
+    const sendSnapshot = (snapshot: ObservedSession[]) => fetch(observationEndpoint, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
@@ -104,18 +106,28 @@ export async function apply(ctx: DshPluginContext, config: Config = {}): Promise
         profileId,
         connected,
         truncated,
-        sessions: [...sessions.values()],
+        sessions: snapshot,
       }),
       signal,
       redirect: "error",
     });
+    const withoutParents = () => rows.map(({ projectParent: _, ...row }) => row);
+    const includeParents = projectParentsSupported && rows.some((row) => row.projectParent !== undefined);
+    const response = await sendSnapshot(projectParentsSupported ? rows : withoutParents());
     await response.body?.cancel();
-    if (response.status === 404) {
+    let status = response.status;
+    if (status === 400 && includeParents) {
+      const fallback = await sendSnapshot(withoutParents());
+      await fallback.body?.cancel();
+      status = fallback.status;
+      if (status === 202) projectParentsSupported = false;
+    }
+    if (status === 404) {
       if (observationsSupported !== false) console.error("[maneki] 当前 Runtime 尚不支持逐会话进度，请更新 Runtime 和桌面；状态表情继续联动");
       observationsSupported = false;
       return;
     }
-    if (response.status !== 202) throw new Error("session observations unavailable");
+    if (status !== 202) throw new Error("session observations unavailable");
     observationsSupported = true;
   };
 
@@ -188,9 +200,11 @@ export async function apply(ctx: DshPluginContext, config: Config = {}): Promise
       sessions.delete(settled.sessionId);
     }
 
+    const projectParent = observationProjectParent(session.header?.cwd);
     sessions.set(update.sessionId, {
       sessionId: update.sessionId,
       projectName: projects.get(update.sessionId) ?? "",
+      ...(projectParent ? { projectParent } : {}),
       phase: update.phase,
       sequence: update.sequence,
       observedAt: update.observedAt,
