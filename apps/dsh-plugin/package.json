@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "engines": {
-    "dsh": "0.2.1-rc.5 || 0.2.2-rc.1",
+    "dsh": "0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.5",
     "node": ">=22"
   },
   "exports": {
