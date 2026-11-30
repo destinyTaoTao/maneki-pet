@@ -4,7 +4,7 @@ Maneki 在 Windows 10/11 x64 上使用 WebView2。安装器提供桌宠与本机
 
 1. 升级前，通过旧版托盘退出助理，确认后台停止，再备份 `%APPDATA%\com.manekipet.desktop\runtime`。备份包含本机凭证。安装器会拒绝覆盖仍在运行的版本。
 2. 运行本包内的安装器。桌宠与 Runtime 随安装器一起升级。安装器按当前用户安装，系统安全提示由用户处理。
-3. 打开小招，试输入「待办：买牛奶」或「半小时后提醒我休息」。关闭桌宠视图后，后台继续调度已保存的提醒。
+3. 打开小招，从托盘进入守夜看板。按下文接入一个宿主，再让它跑一次任务，查看会话状态是否出现。
 
 ## Claude Code、Codex 与本机 Bot
 
@@ -17,7 +17,7 @@ $sidecar = Join-Path $install 'maneki-runtime.exe'
 $cli = Join-Path $install 'resources\maneki-cli-bundle.mjs'
 ```
 
-按需接入其中一个宿主，或都接入。Claude Code 需要支持带 `args` 的命令 Hook。Codex 需要在 `/hooks` 中审阅并信任新增 Hook。
+按需接入其中一个宿主，或都接入。安装版使用 Claude Code 的 `args` 命令 Hook，已在 Claude Code `2.1.332` 验证。Codex 需要在 `/hooks` 中审阅并信任新增 Hook。
 
 ```powershell
 & $sidecar $cli setup claude-code
