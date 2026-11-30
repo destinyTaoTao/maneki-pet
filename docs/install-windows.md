@@ -27,6 +27,35 @@ Codex 需要在 `/hooks` 中审阅并信任新增或变更的 Hook。在命令�
 
 如果迁移安装目录，重新执行 `setup` 并更新 Bot 的 MCP 配置。Codex 接入会校验安装和凭证路径能否安全写入 Windows 命令行。卸载桌宠前，可用 `setup <宿主> --uninstall` 移除 Maneki 管理的 Hook。若 Codex 的其他 Hook 因位置变动需要重新信任，可在 `/hooks` 审阅。
 
+### 可选 · 降低 Codex 密集工具调用延迟
+
+已在 Codex `0.172.0` 验证。默认接入使用命令 Hook。支持 `mcp_tool` Hook 的版本可以把每次工具结束的上报交给已连接的 stdio MCP 进程。此选项为已连接的 Codex 会话增加一个常驻桥进程。
+
+Codex `0.172.0` 在启用 `memories.disable_on_external_context` 时，会把执行过 MCP Hook 的线程视为含外部上下文。依赖这项记忆策略时可保留命令 Hook。 [Codex 0.172.0 实现](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/core/src/hook_runtime.rs#L900-L920)
+
+打开小招，用下面的命令注册本机观察服务器。自定义安装时修改 `$manekiInstall`。配置中的 `MANEKI_TOKEN_FILE` 指向配对文件。
+
+先用 `codex mcp get maneki-watchdog` 核对名称。如果条目已经存在，先核对其命令、参数和凭证路径，保留已有条目并跳过下方的 `codex mcp add`。只有名称可用时才新建。
+
+```powershell
+$manekiInstall = Join-Path $env:LOCALAPPDATA 'Maneki'
+$watchdogCredential = Join-Path $env:APPDATA 'com.manekipet.desktop\runtime\clients\codex-watchdog.json'
+& "$manekiInstall\maneki.cmd" setup codex
+if ($LASTEXITCODE -ne 0) { throw 'Codex 接入失败' }
+codex mcp add maneki-watchdog --env "MANEKI_TOKEN_FILE=$watchdogCredential" -- "$manekiInstall\maneki-runtime.exe" "$manekiInstall\resources\maneki-cli-bundle.mjs" mcp --codex-hook
+if ($LASTEXITCODE -ne 0) { throw '观察 MCP 注册失败' }
+```
+
+在 Codex 的用户 `config.toml` 中，向刚生成的 `[mcp_servers.maneki-watchdog]` 表加入这行，确保模型的直接调用、工具发现和 Code Mode 均看不到该观察工具。
+
+```toml
+omit_tools_from = ["direct", "deferred", "code_mode"]
+```
+
+保存后执行 `& "$manekiInstall\maneki.cmd" setup codex --post-tool-use mcp`。
+
+重开 Codex，在 `/mcp` 核对 `maneki-watchdog` 已连接，在 `/hooks` 审阅并信任变更。若宿主不支持或服务器无法连接，可执行 `maneki.cmd setup codex --post-tool-use command`，重新信任后运行 `codex mcp remove maneki-watchdog`。手工删除该 MCP 配置前也应先切回命令 Hook。
+
 ## dsh 观察插件
 
 在受支持的 dsh 环境中，使用安装包附带的插件 tgz。将下列路径替换成实际文件，重启对应的 dsh profile。

@@ -10,6 +10,23 @@ import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from "@model
 import { observationHosts, sessionPhases, type ObservationHost, type SessionPhase } from "@maneki-pet/core";
 import { expressionStates, isExpressionState, type ManekiClient } from "@maneki-pet/sdk";
 import { createCliClient, safeError } from "./client.js";
+import { codexMcpHook, mapCodexHook, reportHookSession } from "./hooks.js";
+
+const codexHookTool: Tool = {
+  name: codexMcpHook.tool,
+  description: "仅供 Codex 生命周期 Hook 上报工具完成。",
+  inputSchema: {
+    type: "object",
+    properties: {
+      sessionId: { type: "string", pattern: "^[A-Za-z0-9_.:-]{1,160}$" },
+      cwd: { type: "string", maxLength: 4096 },
+      toolName: { type: "string", maxLength: 200 },
+      managedBy: { const: "maneki" },
+    },
+    required: ["sessionId", "cwd", "toolName", "managedBy"],
+    additionalProperties: false,
+  },
+};
 
 function toolsForScopes(scopes: readonly string[]): Tool[] {
   const has = (scope: string) => scopes.includes(scope) || scopes.includes("admin");
@@ -195,9 +212,11 @@ function toolsForScopes(scopes: readonly string[]): Tool[] {
   return list;
 }
 
-export function createUnifiedMcpServer(client: ManekiClient): Server {
-  const scopes = client.credential().scopes;
-  const tools = toolsForScopes(scopes);
+export function createUnifiedMcpServer(client: ManekiClient, codexHookOnly = false): Server {
+  const { name: clientName, scopes } = client.credential();
+  const tools = codexHookOnly
+    ? (clientName === "codex-watchdog" && scopes.length === 1 && scopes[0] === "observe" ? [codexHookTool] : [])
+    : toolsForScopes(scopes);
   const allowedNames = new Set(tools.map((t) => t.name));
   const server = new Server({ name: "maneki", version: "0.3.0" }, { capabilities: { tools: {} } });
 
@@ -213,6 +232,26 @@ export function createUnifiedMcpServer(client: ManekiClient): Server {
     try {
       let result: unknown;
       switch (name) {
+        case codexMcpHook.tool: {
+          const { sessionId, cwd, toolName, managedBy } = args;
+          if (Object.keys(args).length !== 4 || typeof sessionId !== "string" || !/^[A-Za-z0-9_.:-]{1,160}$/.test(sessionId) ||
+              typeof cwd !== "string" || cwd.length > 4096 ||
+              typeof toolName !== "string" || toolName.length > 200 || managedBy !== "maneki") {
+            throw new Error("无效 Codex Hook 参数");
+          }
+          const meta = params._meta;
+          // 子线程的 threadId 可与事件的根会话 ID 不同，模型工具调用还携带 sessionId 和 callId。
+          if (!meta || typeof meta.threadId !== "string" ||
+              !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(meta.threadId) ||
+              Object.hasOwn(meta, "sessionId") || Object.hasOwn(meta, "callId")) {
+            throw new Error("需要 Codex 生命周期 Hook 来源");
+          }
+          const event = mapCodexHook({ hook_event_name: "PostToolUse", session_id: sessionId, cwd, tool_name: toolName });
+          const deadline = AbortSignal.any([signal, AbortSignal.timeout(900)]);
+          if (event) await reportHookSession(client, event, cwd, deadline).catch(() => undefined);
+          result = {};
+          break;
+        }
         case "maneki_set_state": {
           if (!isExpressionState(args.state)) throw new Error("无效状态参数");
           result = { accepted: true, state: await client.setState(args.state, signal) };
@@ -345,8 +384,8 @@ export function createUnifiedMcpServer(client: ManekiClient): Server {
   return server;
 }
 
-export async function runMcpServer(): Promise<void> {
-  const client = createCliClient();
-  const server = createUnifiedMcpServer(client);
+export async function runMcpServer(codexHookOnly = false): Promise<void> {
+  const client = createCliClient(codexHookOnly ? { timeoutMs: 1_000 } : undefined);
+  const server = createUnifiedMcpServer(client, codexHookOnly);
   await server.connect(new StdioServerTransport());
 }

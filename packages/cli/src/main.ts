@@ -8,10 +8,10 @@ import { runHookCommand, runReportCommand } from "./hooks.js";
 
 const usage = `Maneki v2 CLI
 用法：
-  maneki setup <claude-code|codex> [--uninstall|--check]
+  maneki setup <claude-code|codex> [--uninstall|--check|--post-tool-use <command|mcp>]
   maneki pair <name> [--preset watchdog|bot|full | --scopes ...] [--config-dir <dir>] [--port <n>] [--mcp-config] [--unique-name]
   maneki revoke <name|clientId> [--config-dir <dir>] [--port <n>]
-  maneki mcp
+  maneki mcp [--codex-hook]
   maneki hook <claude-code|codex> [--token-file <path>]
   maneki report --host <host> --session <id> [--project <name>] --phase <phase> [--summary <text>]
   maneki state get | set <state> [--source-id <uuid>]
@@ -43,8 +43,11 @@ async function main(): Promise<void> {
       return runRevokeCommand(rest);
     }
     case "mcp": {
+      if (rest.length && (rest.length !== 1 || rest[0] !== "--codex-hook")) {
+        throw new Error("用法：maneki mcp [--codex-hook]");
+      }
       const { runMcpServer } = await import("./mcp.js");
-      return runMcpServer();
+      return runMcpServer(rest[0] === "--codex-hook");
     }
     case "hook":
       return runHookCommand(rest);

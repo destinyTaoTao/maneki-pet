@@ -106,7 +106,7 @@ describe("统一 CLI 配对、Hook 上报与单 MCP 桥集成", () => {
 
     // 1. 一条命令配对 watchdog 给 Hook 使用
     const pairWatch = await execFileAsync(process.execPath, [
-      CLI_BIN, "pair", "hooks-watcher", "--preset", "watchdog", "--config-dir", dir, "--port", String(runtime.port),
+      CLI_BIN, "pair", "codex-watchdog", "--preset", "watchdog", "--config-dir", dir, "--port", String(runtime.port),
     ]);
     const watchCred = JSON.parse(pairWatch.stdout) as { tokenFile: string; scopes: string[] };
     expect(watchCred.scopes).toEqual(["observe"]);
@@ -196,6 +196,37 @@ describe("统一 CLI 配对、Hook 上报与单 MCP 桥集成", () => {
     ]));
     expect(briefing.waiting.every((row) => !Object.hasOwn(row, "projectParent"))).toBe(true);
 
+    const hookBridge = new Client({ name: "test-codex-hook", version: "1.0.0" });
+    cleanups.push(() => hookBridge.close());
+    await hookBridge.connect(new StdioClientTransport({
+      command: process.execPath, args: [CLI_BIN, "mcp", "--codex-hook"],
+      env: { MANEKI_TOKEN_FILE: watchCred.tokenFile },
+    }));
+    const hookTools = await hookBridge.listTools();
+    expect(hookTools.tools.map((tool) => tool.name)).toEqual(["maneki_codex_tool_finished"]);
+    const hookArgs = { sessionId: "cx-1", toolName: "request_user_input", cwd: "C:/src/codex", managedBy: "maneki" };
+    const hookMeta = { threadId: "019d9000-0000-7000-8000-000000000001" };
+    const invalidCompletion = await hookBridge.callTool({
+      name: "maneki_codex_tool_finished", arguments: { ...hookArgs, tool_response: "fixture" }, _meta: hookMeta,
+    });
+    expect(invalidCompletion.isError).toBe(true);
+    for (const _meta of [undefined, { threadId: "invalid-thread" }, { ...hookMeta, sessionId: "model-session", callId: "tool-1" }]) {
+      const modelCompletion = await hookBridge.callTool({
+        name: "maneki_codex_tool_finished", arguments: hookArgs, ...(_meta ? { _meta } : {}),
+      });
+      expect(modelCompletion.isError).toBe(true);
+    }
+    expect(runtime.observations.snapshot().flatMap((source) => source.sessions)).toContainEqual(
+      expect.objectContaining({ sessionId: "cx-1", phase: "waiting_input" }),
+    );
+    const completion = await hookBridge.callTool({
+      name: "maneki_codex_tool_finished", arguments: hookArgs, _meta: hookMeta,
+    });
+    expect(completion.content).toEqual([{ type: "text", text: "{}" }]);
+    expect(runtime.observations.snapshot().flatMap((source) => source.sessions)).toContainEqual(
+      expect.objectContaining({ sessionId: "cx-1", phase: "working", projectName: "codex", projectParent: "src" }),
+    );
+
     const remindCall = await mcpClient.callTool({
       name: "maneki_remind_recurring",
       arguments: { cadence: "weekly", localTime: "09:00", daysOfWeek: [1, 3, 5], message: "站起来活动" },
@@ -257,8 +288,28 @@ it.each([
   expect((await run("--check")).stdout).toContain("7/7");
   await run();
   expect(readFileSync(settings, "utf8")).toBe(mixedConfig);
+  if (host === "codex") {
+    const customMcp = { type: "mcp_tool", server: "sample", tool: "example" };
+    mixed.hooks.PostToolUse[0].hooks.push(customMcp);
+    writeFileSync(settings, JSON.stringify(mixed));
+    await run("--post-tool-use", "mcp");
+    const fast = readFileSync(settings, "utf8");
+    const handlers = JSON.parse(fast).hooks.PostToolUse[0].hooks;
+    expect(handlers).toEqual([expect.objectContaining({
+      type: "mcp_tool", server: "maneki-watchdog", tool: "maneki_codex_tool_finished", timeout: 1,
+    }), customMcp]);
+    expect((await run("--check")).stdout).toContain("使用 maneki-watchdog MCP");
+    await run();
+    expect(readFileSync(settings, "utf8")).toBe(fast);
+    await run("--post-tool-use", "command");
+    expect(JSON.parse(readFileSync(settings, "utf8")).hooks.PostToolUse[0].hooks[0].type).toBe("command");
+    await run("--post-tool-use", "mcp");
+  }
   await run("--uninstall");
   expect(JSON.parse(readFileSync(settings, "utf8"))).toEqual({
-    ...existing, hooks: { ...existing.hooks, PreToolUse: [{ matcher: PreToolUse[0].matcher, ...custom }, custom] },
+    ...existing, hooks: {
+      ...existing.hooks, PreToolUse: [{ matcher: PreToolUse[0].matcher, ...custom }, custom],
+      ...(host === "codex" ? { PostToolUse: [{ hooks: [{ type: "mcp_tool", server: "sample", tool: "example" }] }] } : {}),
+    },
   });
 }, 15_000);

@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { clientCredential } from "@maneki-pet/runtime/client-management";
+import { codexMcpHook } from "./hooks.js";
 import { cliInvocation, isInstalledInvocation } from "./invocation.js";
 import { defaultConfigDir, defaultPort } from "./pair.js";
 
@@ -20,6 +21,13 @@ function object(value: unknown): JsonObject {
     throw new Error("Hook 配置必须是 JSON 对象");
   }
   return value as JsonObject;
+}
+
+function isManagedCodexMcpHook(handler: unknown): boolean {
+  const { type, server, tool, input } = object(handler);
+  return type === codexMcpHook.type && server === codexMcpHook.server && tool === codexMcpHook.tool &&
+    !!input && typeof input === "object" && Object.hasOwn(input, "managedBy") &&
+    (input as JsonObject).managedBy === codexMcpHook.input.managedBy;
 }
 
 function readConfig(path: string): Buffer | undefined {
@@ -48,10 +56,13 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
   const { values, positionals: [host, ...rest] } = parseArgs({
     args: argv,
     allowPositionals: true,
-    options: { uninstall: { type: "boolean" }, check: { type: "boolean" } },
+    options: { uninstall: { type: "boolean" }, check: { type: "boolean" }, "post-tool-use": { type: "string" } },
   });
-  if ((host !== "claude-code" && host !== "codex") || rest.length || (values.uninstall && values.check)) {
-    throw new Error("用法：maneki setup <claude-code|codex> [--uninstall|--check]");
+  const postToolMode = values["post-tool-use"];
+  if ((host !== "claude-code" && host !== "codex") || rest.length || (values.uninstall && values.check) ||
+      (postToolMode !== undefined && (host !== "codex" || values.uninstall || values.check ||
+        (postToolMode !== "command" && postToolMode !== "mcp")))) {
+    throw new Error("用法：maneki setup <claude-code|codex> [--uninstall|--check|--post-tool-use <command|mcp>]");
   }
 
   const path = hostConfig(host);
@@ -106,24 +117,34 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
   };
   let installedEvents = 0;
   let legacyPreToolUse = false;
+  let usesMcpPostTool = false;
   const cleaned = { ...hooks };
   for (const event of events) {
     const matcher = event === "PreToolUse" ? QUESTION_MATCHER[host] : undefined;
     const groups = Object.hasOwn(hooks, event) ? hooks[event] : [];
     if (!Array.isArray(groups)) throw new Error(`无法合并 ${event}，预期为数组`);
+    const isCodexPostTool = host === "codex" && event === "PostToolUse";
+    if (isCodexPostTool) {
+      usesMcpPostTool = postToolMode === "mcp" || (postToolMode === undefined && groups.some((group) => {
+        const handlers = object(group).hooks;
+        return Array.isArray(handlers) && handlers.some(isManagedCodexMcpHook);
+      }));
+    }
+    const eventReplacement = replacement && isCodexPostTool && usesMcpPostTool ? codexMcpHook : replacement;
     let configured = false;
     let replaced = false;
     const remaining = groups.flatMap((group) => {
       const entry = object(group);
       if (!Array.isArray(entry.hooks)) throw new Error(`无法合并 ${event}，缺少 hooks 数组`);
-      const owned = new Set(entry.hooks.filter(matches));
+      const owned = new Set(entry.hooks.filter((handler) => matches(handler) ||
+        (isCodexPostTool && isManagedCodexMcpHook(handler))));
       if (!owned.size) return [entry];
       const other = entry.hooks.filter((handler) => !owned.has(handler));
       const matcherChanged = matcher !== undefined && entry.matcher !== matcher;
       if (matcherChanged) legacyPreToolUse = true;
       else configured = true;
       // 混合组保留原匹配规则，Maneki 会单独添加带专用匹配规则的组。
-      if (!replacement || replaced || (matcherChanged && other.length)) {
+      if (!eventReplacement || replaced || (matcherChanged && other.length)) {
         return other.length ? [{ ...entry, hooks: other }] : [];
       }
       const handlers = entry.hooks.flatMap((handler) => {
@@ -131,18 +152,19 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
         // 原位更新，保留 Codex 对后续处理器的索引。
         if (replaced) return [];
         replaced = true;
-        return [replacement];
+        return [eventReplacement];
       });
       return [{ ...entry, ...(matcher ? { matcher } : {}), hooks: handlers }];
     });
     if (configured) installedEvents++;
-    if (replacement && !replaced) remaining.push({ ...(matcher ? { matcher } : {}), hooks: [replacement] });
+    if (eventReplacement && !replaced) remaining.push({ ...(matcher ? { matcher } : {}), hooks: [eventReplacement] });
     if (remaining.length) cleaned[event] = remaining;
     else delete cleaned[event];
   }
 
   if (values.check) {
     process.stdout.write(`${path}：已配置 ${installedEvents}/${events.length} 个 Maneki Hook。\n`);
+    if (usesMcpPostTool) process.stdout.write("Codex PostToolUse 使用 maneki-watchdog MCP。\n");
     if (legacyPreToolUse) process.stdout.write(`检测到旧版 Maneki PreToolUse，请重新执行 setup ${host}。\n`);
     if (installedEvents !== events.length || legacyPreToolUse) process.exitCode = 1;
     return;
@@ -182,4 +204,5 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
   process.stdout.write(values.uninstall ? `已移除 Maneki Hook：${path}\n` :
     `已配置：${path}\n在本次 setup 命令末尾加 --check 可核对配置。\n`);
   if (!values.uninstall && host === "codex") process.stdout.write("在 Codex /hooks 审阅并信任新增的 Hook。\n");
+  if (install && usesMcpPostTool) process.stdout.write("请确认 Codex 已连接 maneki-watchdog MCP，并在 Codex 配置中隐藏其模型工具。\n");
 }

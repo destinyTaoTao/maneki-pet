@@ -9,10 +9,17 @@ import {
   type SessionObservationEventInput,
   type SessionPhase,
 } from "@maneki-pet/core";
-import { ManekiClientError } from "@maneki-pet/sdk";
+import { ManekiClientError, type ManekiClient } from "@maneki-pet/sdk";
 import { createCliClient } from "./client.js";
 
 const HOOK_TIMEOUT_MS = 1_500;
+export const codexMcpHook = {
+  type: "mcp_tool",
+  server: "maneki-watchdog",
+  tool: "maneki_codex_tool_finished",
+  input: { sessionId: "${session_id}", cwd: "${cwd}", toolName: "${tool_name}", managedBy: "maneki" },
+  timeout: 1,
+} as const;
 
 async function readStdin(maxBytes = 32 * 1024): Promise<string> {
   if (process.stdin.isTTY) return "";
@@ -128,6 +135,25 @@ export function mapCodexHook(raw: Record<string, unknown>, now = Date.now()): Se
   };
 }
 
+export async function reportHookSession(
+  client: ManekiClient,
+  event: SessionObservationEventInput,
+  cwd: unknown,
+  signal?: AbortSignal,
+): Promise<void> {
+  const projectParent = observationProjectParent(cwd);
+  if (projectParent) {
+    try {
+      await client.reportSession({ ...event, projectParent }, signal);
+      return;
+    } catch (error) {
+      if (!(error instanceof ManekiClientError) || error.status !== 400) throw error;
+      // 旧 Runtime 严格拒绝未知字段，退回原始协议。
+    }
+  }
+  await client.reportSession(event, signal);
+}
+
 /**
  * Hook 入口：严格遵守短超时与静默降级（Runtime 离线或未配置时静默退出 0，绝不阻塞宿主）。
  */
@@ -158,18 +184,7 @@ export async function runHookCommand(argv: string[]): Promise<void> {
         : mapCodexHook(parsed as Record<string, unknown>);
     if (!event) return;
     const client = createCliClient({ tokenFile, timeoutMs: HOOK_TIMEOUT_MS });
-    const projectParent = observationProjectParent((parsed as Record<string, unknown>).cwd);
-    if (!projectParent) {
-      await client.reportSession(event);
-    } else {
-      try {
-        await client.reportSession({ ...event, projectParent });
-      } catch (error) {
-        if (!(error instanceof ManekiClientError) || error.status !== 400) throw error;
-        // 旧 Runtime 严格拒绝未知字段，退回原始协议。
-        await client.reportSession(event);
-      }
-    }
+    await reportHookSession(client, event, (parsed as Record<string, unknown>).cwd);
   } catch {
     // 静默降级，宿主继续原流程。
   } finally {
