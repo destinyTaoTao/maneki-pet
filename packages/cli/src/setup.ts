@@ -101,8 +101,11 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
     return prefix !== null && isInstalledInvocation(prefix[1]!, prefix[2]!);
   };
   let installedEvents = 0;
+  let obsoletePreToolUse = false;
+  const expectedEvents = host === "codex" ? events.length - 1 : events.length;
   const cleaned = { ...hooks };
   for (const event of events) {
+    const obsoleteEvent = host === "codex" && event === "PreToolUse";
     const groups = Object.hasOwn(hooks, event) ? hooks[event] : [];
     if (!Array.isArray(groups)) throw new Error(`无法合并 ${event}，预期为数组`);
     let managed = false;
@@ -113,7 +116,7 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
       const handlers = entry.hooks.flatMap((handler) => {
         if (!matches(handler)) return [handler];
         // 原位更新，保留 Codex 对后续处理器的索引。
-        const next = replacement && !managed ? [replacement] : [];
+        const next = replacement && !obsoleteEvent && !managed ? [replacement] : [];
         managed = true;
         changed = true;
         return next;
@@ -121,18 +124,20 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
       if (!changed) return [entry];
       return handlers.length ? [{ ...entry, hooks: handlers }] : [];
     });
-    if (managed) installedEvents++;
+    if (obsoleteEvent) obsoletePreToolUse = managed;
+    else if (managed) installedEvents++;
     else if (replacement) remaining.push({ hooks: [replacement] });
     if (remaining.length) cleaned[event] = remaining;
     else delete cleaned[event];
   }
 
   if (values.check) {
-    process.stdout.write(`${path}：已配置 ${installedEvents}/${events.length} 个 Maneki Hook。\n`);
-    if (installedEvents !== events.length) process.exitCode = 1;
+    process.stdout.write(`${path}：已配置 ${installedEvents}/${expectedEvents} 个 Maneki Hook。\n`);
+    if (obsoletePreToolUse) process.stdout.write("检测到旧版 Maneki PreToolUse，请重新执行 setup codex。\n");
+    if (installedEvents !== expectedEvents || obsoletePreToolUse) process.exitCode = 1;
     return;
   }
-  if (values.uninstall && !installedEvents) {
+  if (values.uninstall && !installedEvents && !obsoletePreToolUse) {
     process.stdout.write("当前没有 Maneki 管理的 Hook。\n");
     return;
   }

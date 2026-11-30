@@ -25,6 +25,8 @@ $cli = Join-Path $install 'resources\maneki-cli-bundle.mjs'
 & $sidecar $cli setup codex --check
 ```
 
+已接入旧版的 Codex 用户可重新执行 `setup codex`，移除旧版 Maneki 托管的前置工具 Hook。运行前会备份原配置。
+
 为本机 Bot 单独配对，输出可放入宿主的 stdio MCP 配置。请为不同 Bot 使用不同名称。
 
 ```powershell

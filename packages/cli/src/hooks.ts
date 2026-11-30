@@ -106,6 +106,7 @@ export function mapClaudeCodeHook(raw: Record<string, unknown>, now = Date.now()
 /** Codex 支持生命周期 Hook 输入及旧版回合完成 notify JSON。 */
 export function mapCodexHook(raw: Record<string, unknown>, now = Date.now()): SessionObservationEventInput | null {
   if (typeof raw.hook_event_name === "string") {
+    if (raw.hook_event_name === "PermissionRequest" && raw.permission_mode === "bypassPermissions") return null;
     return mapLifecycleHook("codex", raw, now);
   }
   if (raw.type !== "agent-turn-complete") return null;

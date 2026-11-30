@@ -60,6 +60,14 @@ describe("Hook 事件映射", () => {
       observedAt: 2000,
     });
   });
+
+  it("Codex 禁止审批时不把 PermissionRequest 映射为等待", () => {
+    const event = { hook_event_name: "PermissionRequest", session_id: "cx-fixture", cwd: "C:/fixture", tool_name: "mcp__fixture__ping" };
+    expect(mapCodexHook({ ...event, permission_mode: "bypassPermissions" })).toBeNull();
+    expect(mapCodexHook({ ...event, permission_mode: "default" })?.phase).toBe("waiting_input");
+    expect(mapCodexHook(event)?.phase).toBe("waiting_input");
+    expect(mapCodexHook({ ...event, hook_event_name: "PostToolUse", permission_mode: "default" })?.phase).toBe("working");
+  });
 });
 
 describe("统一 CLI 配对、Hook 上报与单 MCP 桥集成", () => {
@@ -192,8 +200,10 @@ it("setup 备份原始配置，重复安装幂等，卸载保留其他处理器"
   const configDir = join(dir, "runtime"), hostDir = join(dir, "host");
   mkdirSync(hostDir);
   const settings = join(hostDir, "hooks.json");
-  const existing = { description: "existing", hooks: { Stop: [{ hooks: [{ type: "command", command: "echo existing" }] }] } };
-  const original = JSON.stringify(existing);
+  const custom = { hooks: [{ type: "command", command: "echo existing" }] };
+  const existing = { description: "existing", hooks: { PreToolUse: [custom], Stop: [custom] } };
+  const legacy = { hooks: [{ type: "command", command: 'node "C:/old/cli.js" hook codex --token-file "C:/old/token.json" --maneki-managed' }] };
+  const original = JSON.stringify({ ...existing, hooks: { ...existing.hooks, PreToolUse: [custom, legacy] } });
   writeFileSync(settings, original);
   const runtime = await startRuntime({ configDir });
   cleanups.push(() => runtime.stop());
@@ -202,11 +212,12 @@ it("setup 备份原始配置，重复安装幂等，卸载保留其他处理器"
   });
   await run();
   const installed = readFileSync(settings, "utf8");
+  expect(JSON.parse(installed).hooks.PreToolUse).toEqual([custom]);
   expect(JSON.parse(installed).hooks.Stop).toHaveLength(2);
   expect(JSON.parse(installed).hooks.Stop[1].hooks[0].command).toContain(" --maneki-managed");
   const backup = readdirSync(hostDir).find((file) => file.endsWith(".bak"))!;
   expect(readFileSync(join(hostDir, backup), "utf8")).toBe(original);
-  await run("--check");
+  expect((await run("--check")).stdout).toContain("6/6");
   await run();
   expect(readFileSync(settings, "utf8")).toBe(installed);
   expect(readdirSync(hostDir).filter((file) => file.endsWith(".bak"))).toHaveLength(1);
