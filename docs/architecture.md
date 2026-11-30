@@ -5,7 +5,7 @@
 
 ## 1. 定位、范围与不变量
 
-**Maneki（小招）**是你本机所有 AI（**Claude Code / Codex / dsh / ZCode** 等本地 Coding Agent，以及 **Orca bot** 等本地 Personal Bot）的统一 **桌面化身、跨 Agent 守夜人与可靠本机闹钟**。
+**Maneki（小招）**首先是 Windows 上的跨 Agent 守夜人。它汇总 Claude Code、Codex、dsh、ZCode 等本地 Coding Agent 的会话状态，帮助用户及时发现等待并回到对应宿主处理。已配对的本机 Bot 也可通过同一桌宠表达、查简报与设提醒。个人待办和模板轻陪伴保留为辅助能力。
 
 | 能力域 | 职责 | 边界 |
 |---|---|---|
