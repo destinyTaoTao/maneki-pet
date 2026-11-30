@@ -68,6 +68,12 @@ describe("Hook 事件映射", () => {
     expect(mapCodexHook(event)?.phase).toBe("waiting_input");
     expect(mapCodexHook({ ...event, hook_event_name: "PostToolUse", permission_mode: "default" })?.phase).toBe("working");
   });
+
+  it("Codex 在真正回答原生提问前显示等待", () => {
+    const event = { session_id: "cx-question", cwd: "C:/fixture", tool_name: "request_user_input" };
+    expect(mapCodexHook({ ...event, hook_event_name: "PreToolUse" })?.phase).toBe("waiting_input");
+    expect(mapCodexHook({ ...event, hook_event_name: "PostToolUse" })?.phase).toBe("working");
+  });
 });
 
 describe("统一 CLI 配对、Hook 上报与单 MCP 桥集成", () => {
@@ -203,21 +209,25 @@ it("setup 备份原始配置，重复安装幂等，卸载保留其他处理器"
   const custom = { hooks: [{ type: "command", command: "echo existing" }] };
   const existing = { description: "existing", hooks: { PreToolUse: [custom], Stop: [custom] } };
   const legacy = { hooks: [{ type: "command", command: 'node "C:/old/cli.js" hook codex --token-file "C:/old/token.json" --maneki-managed' }] };
-  const original = JSON.stringify({ ...existing, hooks: { ...existing.hooks, PreToolUse: [custom, legacy] } });
+  const original = JSON.stringify({ ...existing, hooks: { ...existing.hooks, PreToolUse: [legacy, custom] } });
   writeFileSync(settings, original);
   const runtime = await startRuntime({ configDir });
   cleanups.push(() => runtime.stop());
   const run = (...args: string[]) => execFileAsync(process.execPath, [CLI_BIN, "setup", "codex", ...args], {
     env: { ...process.env, CODEX_HOME: hostDir, MANEKI_CONFIG_DIR: configDir, MANEKI_RUNTIME_PORT: String(runtime.port) },
   });
+  await expect(run("--check")).rejects.toMatchObject({ code: 1, stdout: expect.stringContaining("旧版") });
   await run();
   const installed = readFileSync(settings, "utf8");
-  expect(JSON.parse(installed).hooks.PreToolUse).toEqual([custom]);
+  const { PreToolUse } = JSON.parse(installed).hooks;
+  expect(PreToolUse).toHaveLength(2);
+  expect(PreToolUse[0].matcher).toBe("^(request_user_input|AskUserQuestion)$");
+  expect(PreToolUse[1]).toEqual(custom);
   expect(JSON.parse(installed).hooks.Stop).toHaveLength(2);
   expect(JSON.parse(installed).hooks.Stop[1].hooks[0].command).toContain(" --maneki-managed");
   const backup = readdirSync(hostDir).find((file) => file.endsWith(".bak"))!;
   expect(readFileSync(join(hostDir, backup), "utf8")).toBe(original);
-  expect((await run("--check")).stdout).toContain("6/6");
+  expect((await run("--check")).stdout).toContain("7/7");
   await run();
   expect(readFileSync(settings, "utf8")).toBe(installed);
   expect(readdirSync(hostDir).filter((file) => file.endsWith(".bak"))).toHaveLength(1);

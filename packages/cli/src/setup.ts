@@ -10,6 +10,7 @@ import { defaultConfigDir, defaultPort } from "./pair.js";
 type Host = "claude-code" | "codex";
 type JsonObject = Record<string, unknown>;
 const WINDOWS_CMD_ARGS = " /d /c call ";
+const CODEX_QUESTION_MATCHER = "^(request_user_input|AskUserQuestion)$";
 
 function object(value: unknown): JsonObject {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -101,43 +102,48 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
     return prefix !== null && isInstalledInvocation(prefix[1]!, prefix[2]!);
   };
   let installedEvents = 0;
-  let obsoletePreToolUse = false;
-  const expectedEvents = host === "codex" ? events.length - 1 : events.length;
+  let legacyPreToolUse = false;
   const cleaned = { ...hooks };
   for (const event of events) {
-    const obsoleteEvent = host === "codex" && event === "PreToolUse";
+    const matcher = host === "codex" && event === "PreToolUse" ? CODEX_QUESTION_MATCHER : undefined;
     const groups = Object.hasOwn(hooks, event) ? hooks[event] : [];
     if (!Array.isArray(groups)) throw new Error(`无法合并 ${event}，预期为数组`);
-    let managed = false;
+    let configured = false;
+    let replaced = false;
     const remaining = groups.flatMap((group) => {
       const entry = object(group);
       if (!Array.isArray(entry.hooks)) throw new Error(`无法合并 ${event}，缺少 hooks 数组`);
-      let changed = false;
+      const owned = new Set(entry.hooks.filter(matches));
+      if (!owned.size) return [entry];
+      const other = entry.hooks.filter((handler) => !owned.has(handler));
+      if (matcher && (entry.matcher !== matcher || other.length)) legacyPreToolUse = true;
+      else configured = true;
+      // 混合组保留原匹配规则，Maneki 会单独添加带专用匹配规则的组。
+      if (!replacement || replaced || (matcher && other.length)) {
+        return other.length ? [{ ...entry, hooks: other }] : [];
+      }
       const handlers = entry.hooks.flatMap((handler) => {
-        if (!matches(handler)) return [handler];
+        if (!owned.has(handler)) return [handler];
         // 原位更新，保留 Codex 对后续处理器的索引。
-        const next = replacement && !obsoleteEvent && !managed ? [replacement] : [];
-        managed = true;
-        changed = true;
-        return next;
+        if (replaced) return [];
+        replaced = true;
+        return [replacement];
       });
-      if (!changed) return [entry];
-      return handlers.length ? [{ ...entry, hooks: handlers }] : [];
+      return [{ ...entry, ...(matcher ? { matcher } : {}), hooks: handlers }];
     });
-    if (obsoleteEvent) obsoletePreToolUse = managed;
-    else if (managed) installedEvents++;
-    else if (replacement) remaining.push({ hooks: [replacement] });
+    if (configured) installedEvents++;
+    if (replacement && !replaced) remaining.push({ ...(matcher ? { matcher } : {}), hooks: [replacement] });
     if (remaining.length) cleaned[event] = remaining;
     else delete cleaned[event];
   }
 
   if (values.check) {
-    process.stdout.write(`${path}：已配置 ${installedEvents}/${expectedEvents} 个 Maneki Hook。\n`);
-    if (obsoletePreToolUse) process.stdout.write("检测到旧版 Maneki PreToolUse，请重新执行 setup codex。\n");
-    if (installedEvents !== expectedEvents || obsoletePreToolUse) process.exitCode = 1;
+    process.stdout.write(`${path}：已配置 ${installedEvents}/${events.length} 个 Maneki Hook。\n`);
+    if (legacyPreToolUse) process.stdout.write("检测到旧版 Maneki PreToolUse，请重新执行 setup codex。\n");
+    if (installedEvents !== events.length || legacyPreToolUse) process.exitCode = 1;
     return;
   }
-  if (values.uninstall && !installedEvents && !obsoletePreToolUse) {
+  if (values.uninstall && !installedEvents && !legacyPreToolUse) {
     process.stdout.write("当前没有 Maneki 管理的 Hook。\n");
     return;
   }

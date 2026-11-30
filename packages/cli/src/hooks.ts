@@ -61,7 +61,8 @@ function mapLifecycleHook(host: "claude-code" | "codex", raw: Record<string, unk
     case "PreToolUse":
     case "PostToolUse": {
       const toolName = cleanText(raw.tool_name);
-      phase = eventName === "PreToolUse" && toolName === "AskUserQuestion" ? "waiting_input" : "working";
+      const asksUser = toolName === "AskUserQuestion" || (host === "codex" && toolName === "request_user_input");
+      phase = eventName === "PreToolUse" && asksUser ? "waiting_input" : "working";
       summary = toolName ? `使用工具 ${toolName}` : "执行工具中";
       break;
     }

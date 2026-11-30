@@ -53,7 +53,8 @@ export async function provisionInstalledCli(install, config, env, run) {
     const installed = readFileSync(file, "utf8");
     assert.equal(JSON.parse(installed).hooks.Stop.length, 2);
     assert.deepEqual(JSON.parse(installed).hooks.Stop[1], original.hooks.Stop[0]);
-    assert.equal(Object.hasOwn(JSON.parse(installed).hooks, "PreToolUse"), host === "claude-code");
+    assert.equal(JSON.parse(installed).hooks.PreToolUse[0].matcher,
+      host === "codex" ? "^(request_user_input|AskUserQuestion)$" : undefined);
     assert(!installed.includes("old checkout"));
     await cli("setup", host);
     assert.equal(readFileSync(file, "utf8"), installed);

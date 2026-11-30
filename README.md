@@ -92,6 +92,7 @@ node $cli setup codex --check
 {
   "hooks": {
     "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "node C:/src/maneki-pet/packages/cli/dist/main.js hook codex --token-file C:/Users/you/AppData/Roaming/com.manekipet.desktop/runtime/clients/codex.json"}]}],
+    "PreToolUse": [{"matcher": "^(request_user_input|AskUserQuestion)$", "hooks": [{"type": "command", "command": "node C:/src/maneki-pet/packages/cli/dist/main.js hook codex --token-file C:/Users/you/AppData/Roaming/com.manekipet.desktop/runtime/clients/codex.json"}]}],
     "PermissionRequest": [{"hooks": [{"type": "command", "command": "node C:/src/maneki-pet/packages/cli/dist/main.js hook codex --token-file C:/Users/you/AppData/Roaming/com.manekipet.desktop/runtime/clients/codex.json"}]}],
     "PostToolUse": [{"hooks": [{"type": "command", "command": "node C:/src/maneki-pet/packages/cli/dist/main.js hook codex --token-file C:/Users/you/AppData/Roaming/com.manekipet.desktop/runtime/clients/codex.json"}]}],
     "Stop": [{"hooks": [{"type": "command", "command": "node C:/src/maneki-pet/packages/cli/dist/main.js hook codex --token-file C:/Users/you/AppData/Roaming/com.manekipet.desktop/runtime/clients/codex.json"}]}],
