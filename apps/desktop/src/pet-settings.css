@@ -34,6 +34,10 @@
   background: var(--scene);
   color: var(--ink);
 }
+/* 让小幅肖像与衣服保持明暗分离，配饰的暖色在背景中有呼应。 */
+:root:is([data-pet-theme="white"], [data-pet-theme="black"]) .wardrobe-scene {
+  background: linear-gradient(110deg, var(--scene) 42%, color-mix(in srgb, var(--scene) 78%, var(--light)));
+}
 .wardrobe-scene > div:first-child { min-width: 0; }
 .wardrobe-scene span { color: var(--ink); font-size: 12px; }
 .wardrobe-scene strong {
