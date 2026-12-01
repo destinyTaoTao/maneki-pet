@@ -56,7 +56,8 @@ export async function verifyInstalledDsh({ meta, lab, appdata, evidence, cdp, un
             const bubble = 'document.querySelector(".status-bubble[data-visible=true] button")';
             if (quiet) {
               assert.equal(await cdp.evaluate(`Boolean(${bubble}?.textContent.includes("watchdog-quiet"))`), false);
-              await cdp.evaluate('document.querySelector(".settings-button").click()');
+              await cdp.evaluate('document.querySelector(".pet-button").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }))');
+              await cdp.evaluate('document.querySelector(".quick-watch").click()');
             } else {
               const frame = await cdp.evaluate("window.frameResult");
               assert.ok(!frame.error, frame.error);

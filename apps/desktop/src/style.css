@@ -1,6 +1,64 @@
+/* 气泡、快捷菜单和助手沿用当前形象的配色，其他动作包使用默认配色。 */
+:root {
+  --ink: #263851;
+  --muted: #51647d;
+  --accent: #324c75;
+  --on-accent: #fff;
+  --focus: #366abc;
+  --paper: #f7f9fd;
+  --field: #fff;
+  --tonal: #e5edf8;
+  --rule: #c7d2e0;
+  --scene: #cbd9ef;
+  --light: #ffedbd;
+  --warning: #87481c;
+}
+:root[data-pet-theme="orange"] {
+  --ink: #3c2b23;
+  --muted: #735c4e;
+  --accent: #914527;
+  --focus: #a4471d;
+  --paper: #fff9f1;
+  --field: #fffdf8;
+  --tonal: #f7e6d4;
+  --rule: #dfcbbb;
+  --scene: #f3cfac;
+  --light: #fff0cc;
+  --warning: #884019;
+}
+:root[data-pet-theme="white"] {
+  --ink: #263e40;
+  --muted: #50696b;
+  --accent: #336664;
+  --focus: #226e72;
+  --paper: #f6faf8;
+  --field: #fdfffe;
+  --tonal: #dcece6;
+  --rule: #bfd2cc;
+  --scene: #c6dfd7;
+  --light: #88ada4;
+  --warning: #814920;
+}
+:root[data-pet-theme="black"] {
+  --ink: #f3ecf3;
+  --muted: #c0b7c9;
+  --accent: #dbbde5;
+  --on-accent: #32283a;
+  --focus: #f0c4ee;
+  --paper: #29252e;
+  --field: #332f39;
+  --tonal: #413849;
+  --rule: #584f60;
+  --scene: #453b50;
+  --light: #c2aecb;
+  --warning: #f3c094;
+}
+
+:root[data-pet-theme="black"] :is(.assistant-panel, .pet-quick-menu, .status-bubble) { color-scheme: dark; }
+
 :root {
   font-family: "Microsoft YaHei UI", system-ui, sans-serif;
-  color: #342d2a;
+  color: var(--ink);
   background: transparent;
   user-select: none;
 }
@@ -33,11 +91,6 @@ body,
   padding-left: 32px;
 }
 
-#app[data-assistant-open="true"] .pet-controls {
-  opacity: 0;
-  pointer-events: none;
-}
-
 #app[data-assistant-open="true"] .status-bubble {
   left: 144px;
 }
@@ -58,7 +111,7 @@ body,
 }
 
 .pet-button:focus { outline: none; }
-.pet-button:focus-visible { filter: drop-shadow(0 0 4px #e79b55); }
+.pet-button:focus-visible { filter: drop-shadow(0 0 2px var(--focus)); }
 
 .player-root,
 .pet-media,
@@ -91,9 +144,9 @@ body,
   width: max-content;
   max-width: 260px;
   padding: 8px 12px;
-  border: 1px solid rgb(113 85 58 / 18%);
+  border: 1px solid var(--rule);
   border-radius: 14px;
-  background: rgb(255 252 244 / 94%);
+  background: var(--paper);
   box-shadow: 0 5px 20px rgb(63 45 26 / 12%);
   font-size: 12px;
   line-height: 1.5;
@@ -107,40 +160,6 @@ body,
   opacity: 1;
 }
 
-.pet-controls {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-shrink: 0;
-  width: 260px;
-  max-width: 100%;
-  height: 44px;
-  margin-top: 8px;
-  padding: 5px;
-  border: 1px solid rgb(255 255 255 / 90%);
-  border-radius: 24px;
-  background: rgb(255 249 239 / 96%);
-  box-shadow: 0 4px 16px rgb(66 42 22 / 16%), inset 0 0 0 1px rgb(132 90 48 / 8%);
-  opacity: 0;
-  transform: translateY(4px);
-  pointer-events: none;
-  transition: opacity 160ms ease, transform 160ms ease;
-}
-
-#app[data-controls-visible="true"]:not([data-assistant-open="true"]) .pet-controls { opacity: 1; transform: none; pointer-events: auto; }
-.draft-input { display: flex; align-items: center; flex: 1; min-width: 0; gap: 3px; margin: 0; padding: 0 7px 0 9px; height: 32px; border-radius: 18px; background: #fffdf8; box-shadow: inset 0 0 0 1px #ecdfce; }
-.draft-input:focus-within { box-shadow: inset 0 0 0 1.5px #d88a45; }
-.draft-input input { width: 100%; min-width: 0; padding: 0; border: 0; outline: none; background: transparent; color: #514033; font: inherit; font-size: 11px; user-select: text; }
-.draft-input input::placeholder { color: #9c8d7d; }
-.draft-note { flex-shrink: 0; color: #a4998d; font-size: 9px; }
-.control-button { display: grid; place-items: center; flex-shrink: 0; width: 32px; height: 32px; padding: 7px; border: 0; border-radius: 50%; background: transparent; color: #926746; cursor: pointer; transition: background 120ms ease, color 120ms ease; }
-.control-button svg { width: 18px; height: 18px; }
-.control-button:hover { background: #f3e5d1; color: #a95d29; }
-.control-button:focus-visible { outline: 2px solid #d88a45; outline-offset: 1px; }
-.control-button[aria-disabled="true"] { color: #b6a795; cursor: not-allowed; }
-.settings-button[aria-expanded="true"] { background: #f0ddc3; color: #9f5723; }
-.settings-button[aria-expanded="true"] svg { transform: rotate(180deg); }
-
 .settings-panel {
   position: absolute;
   left: 50%;
@@ -152,9 +171,9 @@ body,
   max-height: calc(100% - 82px);
   overflow-y: auto;
   padding: 14px;
-  border: 1px solid rgb(113 85 58 / 18%);
+  border: 1px solid var(--rule);
   border-radius: 16px;
-  background: rgb(255 251 244 / 98%);
+  background: var(--paper);
   box-shadow: 0 8px 28px rgb(63 45 26 / 18%);
   font-size: 12px;
 }
@@ -171,14 +190,14 @@ body,
 .settings-panel select {
   width: 100%;
   padding: 5px;
-  border: 1px solid #d8cbbd;
+  border: 1px solid var(--rule);
   border-radius: 7px;
-  color: #342d2a;
-  background: #fffdf8;
+  color: var(--ink);
+  background: var(--field);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pet-controls, .control-button, .status-bubble { transition: none; }
+  .status-bubble { transition: none; }
 }
 
 .status-bubble[data-visible="true"][data-interactive="true"] { pointer-events: auto; }
@@ -188,7 +207,7 @@ body,
   box-sizing: border-box;
   width: 246px;
   padding: 10px 14px;
-  color: #312e2a;
+  color: var(--ink);
   text-align: left;
 }
 .status-bubble .waiting-action, .status-bubble .waiting-others {
@@ -204,7 +223,7 @@ body,
 .waiting-action { width: 100%; }
 .waiting-action small {
   display: block;
-  color: #62564b;
+  color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -222,17 +241,11 @@ body,
   display: inline-block;
   padding: 4px 10px;
   border-radius: 6px;
-  background: #26395f;
-  color: white;
+  background: var(--accent);
+  color: var(--on-accent);
 }
-.status-bubble .waiting-others { display: block; padding: 4px 0 0; color: #525e70; }
-.status-bubble button:focus-visible { outline: 2px solid #3571be; outline-offset: 2px; }
+.status-bubble .waiting-others { display: block; padding: 4px 0 0; color: var(--muted); }
+.status-bubble button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
-/* 气泡出现时给两行摘要留出空间，保留宠物轮廓与底部控件。 */
-#app:not([data-assistant-open="true"]):has(.waiting-action) .pet-button {
-  width: 192px;
-  height: 192px;
-}
-
-.status-bubble .waiting-action:is(:hover, :focus-visible) span { background: #3e5379; }
+.status-bubble .waiting-action:is(:hover, :focus-visible) span { background: color-mix(in srgb, var(--accent) 88%, var(--ink)); }
 .status-bubble .waiting-others:is(:hover, :focus-visible) { text-decoration: underline; }

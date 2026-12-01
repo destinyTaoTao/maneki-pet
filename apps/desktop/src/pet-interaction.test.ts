@@ -27,7 +27,7 @@ describe("pet interaction native bridge", () => {
   let unavailable: ReturnType<typeof vi.fn>;
   let unsubscribes: Array<ReturnType<typeof vi.fn>>;
   let controls: HTMLElement[];
-  const attach = (): Promise<() => void> => attachPetInteraction(pet as unknown as HTMLElement, () => controls, vi.fn(), vi.fn(), unavailable);
+  const attach = (): Promise<() => void> => attachPetInteraction(pet as unknown as HTMLElement, () => controls, vi.fn(), unavailable);
   const pointer = (type: string, pointerId: number): void => {
     const event = new Event(type);
     Object.defineProperties(event, { target: { value: pet }, button: { value: 0 }, pointerId: { value: pointerId } });

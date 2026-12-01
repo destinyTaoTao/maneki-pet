@@ -783,6 +783,11 @@ export function createAssistantPanel(
   host.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat) return;
     const target = event.target;
+    if (target === command.input) {
+      event.preventDefault();
+      onClose();
+      return;
+    }
     if (!(target instanceof HTMLElement) || target.closest("input:not([type=checkbox]), textarea, select, [contenteditable=true]")) return;
     event.preventDefault();
     const details = target.closest<HTMLDetailsElement>("details[open]");
@@ -1001,7 +1006,7 @@ export function createAssistantPanel(
       await returnToCodex(target.sessionId);
       return true;
     },
-    async open(draft?: string, target: Tab = "sessions", waiting?: WaitingTarget, message?: string): Promise<void> {
+    async open(target: Tab | "command" = "sessions", waiting?: WaitingTarget, message?: string): Promise<void> {
       selectedWait = waiting;
       otherSessions = undefined;
       focusRequested = undefined;
@@ -1012,12 +1017,10 @@ export function createAssistantPanel(
         if (!host.hidden) renderSessions();
       }).catch(() => undefined);
       appearance.hidden = false;
-      selectTab(target);
+      selectTab(target === "command" ? "sessions" : target);
       if (target === "settings") selectCategory("home");
-      if (draft) {
-        command.input.value = draft;
-        command.input.focus();
-      } else close.focus();
+      if (target === "command") command.input.focus();
+      else close.focus();
       await perform(async () => {
         await connect(true);
         if (waiting && selectedWait === waiting && !host.hidden && tab === "sessions") {
@@ -1025,7 +1028,6 @@ export function createAssistantPanel(
         }
         await refreshVisible();
         if (message && !host.hidden && selectedWait === waiting) notice.textContent = message;
-        if (draft?.trim() && !host.hidden) commandForm.requestSubmit();
       });
     },
     async reuse(): Promise<void> {

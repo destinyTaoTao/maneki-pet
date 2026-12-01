@@ -13,7 +13,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { createAssistantPanel } from "./assistant-panel.js";
-import { createPetWardrobe } from "./pet-wardrobe.js";
+import { createPetWardrobe, petVariantForPack } from "./pet-wardrobe.js";
 import { assistantText } from "./assistant-text.js";
 import { AssistantClientError } from "./assistant-client.js";
 import { PetPlayer } from "./player.js";
@@ -38,6 +38,8 @@ if (!app) throw new Error("App root missing");
 const petButton = document.createElement("button");
 petButton.className = "pet-button";
 petButton.type = "button";
+petButton.setAttribute("aria-description", uiText.petMenuHint);
+petButton.setAttribute("aria-keyshortcuts", "Shift+F10");
 petButton.setAttribute("aria-label", uiText.petAction);
 const playerRoot = document.createElement("div");
 playerRoot.className = "player-root";
@@ -53,47 +55,6 @@ const status = document.createElement("div");
 status.className = "status-bubble";
 status.setAttribute("role", "status");
 status.textContent = uiText.loading;
-
-function controlIcon(path: string): SVGSVGElement {
-  const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  icon.setAttribute("viewBox", "0 0 24 24");
-  icon.setAttribute("fill", "none");
-  icon.setAttribute("stroke", "currentColor");
-  icon.setAttribute("stroke-width", "1.8");
-  icon.setAttribute("stroke-linecap", "round");
-  icon.setAttribute("stroke-linejoin", "round");
-  icon.setAttribute("aria-hidden", "true");
-  const line = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  line.setAttribute("d", path);
-  icon.append(line);
-  return icon;
-}
-
-const controls = document.createElement("div");
-controls.className = "pet-controls";
-controls.setAttribute("aria-label", uiText.petControls);
-const textForm = document.createElement("form");
-textForm.className = "draft-input";
-const messageInput = document.createElement("input");
-messageInput.type = "text";
-messageInput.maxLength = 512;
-messageInput.autocomplete = "off";
-messageInput.placeholder = uiText.messagePlaceholder;
-messageInput.setAttribute("aria-label", uiText.messageInput);
-messageInput.title = assistantText.openAssistant;
-const draftNote = document.createElement("span");
-draftNote.className = "draft-note";
-draftNote.textContent = assistantText.shortcut;
-textForm.append(messageInput, draftNote);
-const settingsButton = document.createElement("button");
-settingsButton.className = "control-button settings-button";
-settingsButton.type = "button";
-settingsButton.setAttribute("aria-label", uiText.settings);
-settingsButton.setAttribute("aria-expanded", "false");
-settingsButton.setAttribute("aria-controls", "watchdog-panel");
-settingsButton.title = uiText.settings;
-settingsButton.append(controlIcon("m6 9 6 6 6-6"));
-controls.append(textForm, settingsButton);
 
 const panel = document.createElement("section");
 panel.className = "settings-panel";
@@ -145,7 +106,7 @@ const motionTitle = document.createElement("legend");
 motionTitle.textContent = uiText.tryMotion;
 motion.append(motionTitle, stateLabel, actionLabel, playActionButton);
 panel.append(wardrobe.root, motion);
-app.append(status, petButton, controls, panel);
+app.append(status, petButton, panel);
 const assistantHost=document.createElement("section");
 assistantHost.className="assistant-panel";
 assistantHost.id="watchdog-panel";
@@ -153,12 +114,12 @@ assistantHost.hidden=true;
 assistantHost.setAttribute("aria-label",assistantText.title);
 app.append(assistantHost);
 const quickMenu=document.createElement("aside");
+quickMenu.id = "pet-quick-menu";
+petButton.setAttribute("aria-controls", quickMenu.id);
+petButton.setAttribute("aria-expanded", "false");
 quickMenu.className="pet-quick-menu";
 quickMenu.hidden=true;
 quickMenu.setAttribute("aria-label",uiText.quickSettings);
-const quickCaption=document.createElement("span");
-quickCaption.className="quick-caption";
-quickCaption.textContent=uiText.quickSettings;
 const quickDndLabel=document.createElement("label");
 quickDndLabel.className="quick-dnd";
 quickDndLabel.append(document.createTextNode(uiText.dndLabel));
@@ -168,8 +129,10 @@ quickDnd.className="quick-switch";
 quickDnd.disabled=true;
 quickDndLabel.append(quickDnd);
 const quickWatch=Object.assign(document.createElement("button"),{type:"button",textContent:assistantText.sessions});
+quickWatch.className = "quick-watch";
 const quickAll=Object.assign(document.createElement("button"),{type:"button",textContent:uiText.quickAll,className:"quick-all"});
-quickMenu.append(quickCaption,quickDndLabel,quickWatch,quickAll);
+const quickCommand = Object.assign(document.createElement("button"), { type: "button", textContent: uiText.quickCommand });
+quickMenu.append(quickCommand,quickWatch,quickDndLabel,quickAll);
 app.append(quickMenu);
 let runtimeToken: string | undefined;
 let runtimeDnd = true;
@@ -194,16 +157,16 @@ async function refreshCompanionVisibility():Promise<boolean> {
 const setQuickOpen = (open: boolean): void => {
   quickMenu.hidden = !open;
   companionPresence?.setBusy("panel", open || !assistantHost.hidden);
-  if (open) quickAll.focus();
+  petButton.setAttribute("aria-expanded", String(open));
+  if (open) quickCommand.focus();
 };
 const assistantPanel=createAssistantPanel(assistantHost,()=>{
   assistantPanel.close();
   companionPresence?.setBusy("panel",false);
   setQuickOpen(false);
   app.dataset.assistantOpen="false";
-  settingsButton.setAttribute("aria-expanded","false");
-  for(const node of [status,petButton,controls,panel])node.inert=false;
-  settingsButton.focus();
+  for(const node of [status,petButton,panel])node.inert=false;
+  petButton.focus();
   if(isTauriRuntime())void invoke("assistant_view",{open:false}).catch(()=>showBubble(uiText.interactionUnavailable));
 },showBubble,panel,{
   say: sayCompanion,
@@ -214,8 +177,8 @@ const assistantPanel=createAssistantPanel(assistantHost,()=>{
     else companionClient?.onEvent(event);
   },
 }, runtimeInfo);
-type AssistantTarget = "sessions" | "agenda" | "settings";
-async function openAssistant(draft?: string, target: AssistantTarget = "sessions", waiting?: WaitingTarget, message?: string): Promise<void> {
+type AssistantTarget = "sessions" | "agenda" | "settings" | "command";
+async function openAssistant(target: AssistantTarget = "sessions", waiting?: WaitingTarget, message?: string): Promise<void> {
   setQuickOpen(false);
   if (isTauriRuntime()) {
     await runtimeClient.ensureRuntime().catch(() => false);
@@ -224,9 +187,8 @@ async function openAssistant(draft?: string, target: AssistantTarget = "sessions
   companionPresence?.setBusy("panel", true);
   app!.dataset.assistantOpen = "true";
   status.inert = true;
-  controls.inert = true;
-  settingsButton.setAttribute("aria-expanded", "true");
-  await assistantPanel.open(draft, target, waiting, message);
+  if (runtimeToken) void refreshRuntimePanel(runtimeToken);
+  await assistantPanel.open(target, waiting, message);
 }
 quickDnd.addEventListener("change",()=>{
   const enabled=quickDnd.checked;
@@ -245,8 +207,9 @@ quickDnd.addEventListener("change",()=>{
     }finally{quickDnd.disabled=false;}
   })();
 });
+quickCommand.addEventListener("click", () => void openAssistant("command").catch(() => showBubble(uiText.runtimeUnavailable)));
 quickWatch.addEventListener("click",()=>void openAssistant().catch(()=>showBubble(uiText.runtimeUnavailable)));
-quickAll.addEventListener("click",()=>void openAssistant(undefined,"settings").catch(()=>showBubble(uiText.runtimeUnavailable)));
+quickAll.addEventListener("click",()=>void openAssistant("settings").catch(()=>showBubble(uiText.runtimeUnavailable)));
 document.addEventListener("pointerdown",(event)=>{
   if(quickMenu.hidden||!(event.target instanceof Node))return;
   if(!quickMenu.contains(event.target)&&!petButton.contains(event.target))setQuickOpen(false);
@@ -347,41 +310,20 @@ companionSay.addEventListener("click", () => {
   petButton.focus();
   void sayCompanion().catch(() => showFeedback(assistantText.companionUnavailable));
 });
-quickMenu.insertBefore(companionSay, quickAll);
+quickMenu.insertBefore(companionSay, quickDndLabel);
 const packs = new Map<string, ValidatedPetPack>();
 const dragHandle = isTauriRuntime() ? attachWindowDrag(petButton) : undefined;
 
-let hovered = false;
-let hideControlsTimer: number | undefined;
-let showControlsTimer: number | undefined;
-let forceControls = false;
-const refreshControls = (): void => {
-  clearTimeout(hideControlsTimer);
-  const active = document.activeElement;
-  const editing = document.hasFocus() && (active === messageInput || (active instanceof HTMLElement && app.contains(active) && active.matches(":focus-visible")));
-  if (hovered || editing || !panel.hidden || forceControls) app.dataset.controlsVisible = "true";
-  else hideControlsTimer = window.setTimeout(() => { app.dataset.controlsVisible = "false"; }, 1000);
+const showQuickMenu = (): void => {
+  if (assistantHost.hidden) setQuickOpen(true);
 };
-const showControls = (): void => {
-  clearTimeout(showControlsTimer);
-  forceControls = true;
-  refreshControls();
-  showControlsTimer = window.setTimeout(() => { forceControls = false; refreshControls(); }, 2000);
-};
-let nativeHover = isTauriRuntime();
-const observeDomHover = (): void => {
-  if (nativeHover) return;
-  hovered = petButton.matches(":hover") || controls.matches(":hover") || (!panel.hidden && panel.matches(":hover"));
-  refreshControls();
-};
-for (const element of [petButton, controls, panel]) {
-  element.addEventListener("pointerenter", observeDomHover);
-  element.addEventListener("pointerleave", observeDomHover);
-}
-app.addEventListener("focusin", refreshControls);
-app.addEventListener("focusout", () => queueMicrotask(refreshControls));
-window.addEventListener("focus", refreshControls);
-window.addEventListener("blur", () => { setQuickOpen(false); refreshControls(); });
+window.addEventListener("blur", () => setQuickOpen(false));
+petButton.addEventListener("keydown", (event) => {
+  if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+    event.preventDefault();
+    showQuickMenu();
+  }
+});
 app.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing && !event.repeat) {
     if (!assistantHost.hidden) return;
@@ -397,15 +339,12 @@ app.addEventListener("keydown", (event) => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   }
 });
-textForm.addEventListener("submit", (event) => {event.preventDefault();void openAssistant(messageInput.value).then(()=>{messageInput.value="";}).catch(()=>showBubble(uiText.runtimeUnavailable));});
 if (isTauriRuntime()) {
   let pageClosed = false;
   let stopInteraction: (() => void) | undefined;
   window.addEventListener("pagehide", () => {
     pageClosed = true;
     stopInteraction?.();
-    clearTimeout(hideControlsTimer);
-    clearTimeout(showControlsTimer);
     dragHandle?.detach();
   }, { once: true });
   void attachPetInteraction(petButton, () => {
@@ -416,29 +355,19 @@ if (isTauriRuntime()) {
       if (status.dataset.interactive === "true") regions.push(status);
       return regions;
     }
-    const regions:HTMLElement[] = app.dataset.controlsVisible === "true" ? [controls] : [];
+    const regions: HTMLElement[] = [];
     if (!quickMenu.hidden) regions.push(quickMenu);
     if(status.dataset.interactive === "true") regions.push(status);
     return regions;
-  },
-    (hover) => {
-      nativeHover = !hover.unavailable;
-      const next = hover.overPet || hover.overControls;
-      if (hovered !== next) {
-        hovered = next;
-        refreshControls();
-      }
-    }, showControls, () => { nativeHover = false; showBubble(uiText.interactionUnavailable); showControls(); },
-  ).then((stop) => { if (pageClosed) stop(); else stopInteraction = stop; }).catch(() => { nativeHover = false; showControls(); showBubble(uiText.interactionUnavailable); });
+  }, showQuickMenu, () => showBubble(uiText.interactionUnavailable))
+    .then((stop) => { if (pageClosed) stop(); else stopInteraction = stop; })
+    .catch(() => showBubble(uiText.interactionUnavailable));
 }
 
-settingsButton.addEventListener("click", () => {
-  void openAssistant().catch(()=>showBubble(uiText.runtimeUnavailable));
-});
 petButton.addEventListener("contextmenu", (event) => {
   event.preventDefault();
   if (assistantHost.hidden) setQuickOpen(quickMenu.hidden);
-  else void openAssistant(undefined, "settings").catch(() => showBubble(uiText.runtimeUnavailable));
+  else void openAssistant("settings").catch(() => showBubble(uiText.runtimeUnavailable));
 });
 petButton.addEventListener("click", () => {
   if (dragHandle?.consumeRecentDrag()) return;
@@ -474,6 +403,7 @@ function applyPack(id: string): void {
   const pack = packs.get(id);
   if (!pack) return;
   selectedPack = id;
+  document.documentElement.dataset.petTheme = petVariantForPack(id);
   player.loadPack(pack.pack, id);
   assistantPanel.setPetAppearance(id);
   wardrobe.select(id, pack.pack.name);
@@ -635,7 +565,7 @@ const waitingNotices = new WaitingNotices((event, count) => {
   const source = [observationHostLabel[host as ObservationHost], projectName].join(" · ");
   const text = typeof summary === "string" && summary.trim() ? summary : uiText.waitingFallback(projectName);
   const openBoard = (selected?: WaitingTarget, message?: string) =>
-    openAssistant(undefined, "sessions", selected, message).catch(() => showBubble(uiText.runtimeUnavailable));
+    openAssistant("sessions", selected, message).catch(() => showBubble(uiText.runtimeUnavailable));
   const shown = companionBubble?.showWaiting(event.eventId, text, {
     source,
     label: direct ? uiText.answerInCodex : target ? uiText.viewWaiting : uiText.openWatchdog,
@@ -746,9 +676,6 @@ async function connectRuntime(): Promise<void> {
     runtimeStateLine.textContent = uiText.dndSyncFailure;
   });
   await refreshRuntimePanel(token);
-  settingsButton.addEventListener("click", () => {
-    void refreshRuntimePanel(token);
-  });
   let stateRevision = 0;
   const applyExpressionState = (state: unknown): void => {
     if (typeof state === "string" && petStates.includes(state as PetState)) {

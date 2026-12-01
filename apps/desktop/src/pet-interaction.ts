@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { MASK_SIZE, containRect, packAlphaMask, type InteractionRect } from "./interaction-mask.js";
 
-interface Hover { overPet: boolean; overControls: boolean; unavailable: boolean }
+interface RegionStatus { unavailable: boolean }
 
 function rectOf(element: HTMLElement): InteractionRect {
   const rect = element.getBoundingClientRect();
@@ -19,7 +19,6 @@ function rectOf(element: HTMLElement): InteractionRect {
 export async function attachPetInteraction(
   pet: HTMLElement,
   controls: () => HTMLElement[],
-  onHover: (hover: Hover) => void,
   onShow: () => void,
   onUnavailable: () => void,
 ): Promise<() => void> {
@@ -99,8 +98,7 @@ export async function attachPetInteraction(
     pressedPointer = undefined;
     update();
   };
-  const stopHover = await listen<Hover>("maneki://pointer-region", (event) => {
-    onHover(event.payload);
+  const stopHover = await listen<RegionStatus>("maneki://pointer-region", (event) => {
     if (event.payload.unavailable) unavailable();
   });
   let stopShow: () => void;

@@ -7,8 +7,6 @@ export const assistantText = {
   companionSnoozedUntil: "暂停至",
 
   sessions: "守夜",
-  openAssistant: "打开小招助手",
-  shortcut: "↵",
   deadlinePrefix: "截止",
   linkPrefix: "关联",
   missingTodo: "已删除待办",

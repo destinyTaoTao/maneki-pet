@@ -210,7 +210,7 @@ it("设置页只显示外部授权并可撤销对应客户端", async () => {
   } : { revoked: "external" });
   const { host, panel } = setup();
   try {
-    await panel.open(undefined, "settings");
+    await panel.open("settings");
     expect(local).not.toHaveBeenCalledWith("local-token", "/clients");
     host.all().find(node => node.textContent === "高级设置")!.dispatchEvent(new Event("click"));
     host.all().find(node => node.textContent === "连接")!.dispatchEvent(new Event("click"));
@@ -241,7 +241,7 @@ it("设置页按用户点击配置指定宿主并复制命名 Bot 的 MCP 配置
   const find = (label: string) => host.all().find((node) => node.textContent === label)!;
   const click = (label: string) => find(label).dispatchEvent(new Event("click"));
   try {
-    await panel.open(undefined, "settings");
+    await panel.open("settings");
     expect(invokeNative).not.toHaveBeenCalledWith("setup_watchdog", expect.anything());
     const section = (name: string) => host.all().find(node => node.className === name)!;
     expect(section("pet-preferences").hidden).toBe(false);
@@ -310,11 +310,28 @@ it("独立展示宿主的读取错误、部分配置和丢弃原因", async () =
   } finally { panel.dispose(); }
 });
 
+it("从快捷菜单进入时聚焦输入，收起后再开仍保留未提交的草稿", async () => {
+  const { panel } = setup();
+  try {
+    await panel.open("command");
+    const input = document.activeElement as HTMLInputElement;
+    expect(input.placeholder).toBe("哪个会话在等我");
+    input.value = "明天提醒我";
+    panel.close();
+    await panel.open("command");
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("明天提醒我");
+    expect(call.mock.calls.some(([, path]) => path === "/chat")).toBe(false);
+  } finally { panel.dispose(); }
+});
+
 it("快捷指令展示实际回复并刷新待办与提醒", async () => {
   call.mockImplementation(async (_token, path) => path === "/chat" ? { reply: { text: "已记录待办" } } : snapshot);
   const { host, panel } = setup();
   try {
-    await panel.open("待办：买牛奶");
+    await panel.open("command");
+    (document.activeElement as HTMLInputElement).value = "待办：买牛奶";
+    host.all().find((node) => node.className === "assistant-command")!.requestSubmit();
     await vi.waitFor(() => expect(host.all().some((node) => node.textContent === "已记录待办")).toBe(true));
     expect(call).toHaveBeenCalledWith("local-token", "/chat", expect.objectContaining({ text: "待办：买牛奶", requestId: expect.any(String) }));
   } finally { panel.dispose(); }
@@ -330,7 +347,7 @@ it("气泡定位精确到来源，过期待答不再跳转，同名会话仍可�
   invokeNative.mockImplementation(async command => command === "can_return_to_codex");
   const { host, panel } = setup();
   try {
-    await panel.open(undefined, "sessions", target);
+    await panel.open("sessions", target);
     const first = host.all().find(node => node.dataset.phase)!;
     expect(first.dataset.selected).toBe("true");
     expect(first.all().find(node => node.className === "session-primary")).toBe(document.activeElement);
@@ -340,7 +357,7 @@ it("气泡定位精确到来源，过期待答不再跳转，同名会话仍可�
     waiting = false;
     expect(await panel.returnIfWaiting(target)).toBe(false);
     expect(invokeNative.mock.calls.filter(([command]) => command === "return_to_codex")).toHaveLength(1);
-    await panel.open(undefined, "sessions", target);
+    await panel.open("sessions", target);
     expect(host.all().some(node => node.textContent.includes("已无这条待答"))).toBe(true);
     expect(host.all().some(node => node.dataset.selected === "true")).toBe(false);
   } finally { panel.dispose(); }
