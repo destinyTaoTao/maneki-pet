@@ -277,7 +277,11 @@ const player = new PetPlayer(playerRoot, () => {
 window.addEventListener("pagehide", () => player.dispose(), { once: true });
 companionBubble=new CompanionBubble({
   render:(value)=>{
-    status.replaceChildren();status.dataset.visible=value?"true":"false";status.inert=!assistantHost.hidden&&!value?.utterance;
+    const waitingHadFocus = status.contains(document.activeElement) && !!status.querySelector(".waiting-action");
+    status.replaceChildren();
+    if (waitingHadFocus && assistantHost.hidden) petButton.focus({ preventScroll: true });
+    queueMicrotask(syncWaitingReading);
+    status.dataset.visible=value?"true":"false";status.inert=!assistantHost.hidden&&!value?.utterance;
     companionPresence?.setBusy("important",value?.mode==="important" || value?.mode==="external");
     if(!value){delete status.dataset.interactive;return;}
     const text=document.createElement("span");text.textContent=value.text;status.append(text);
@@ -290,6 +294,7 @@ companionBubble=new CompanionBubble({
       source.textContent = value.waiting.source;
       const question = document.createElement("strong");
       question.textContent = value.text;
+      question.title = value.text;
       const label = document.createElement("span");
       label.textContent = value.waiting.label;
       action.append(source, question, label);
@@ -378,10 +383,15 @@ app.addEventListener("focusout", () => queueMicrotask(refreshControls));
 window.addEventListener("focus", refreshControls);
 window.addEventListener("blur", () => { setQuickOpen(false); refreshControls(); });
 app.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") {
+  if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing && !event.repeat) {
+    if (!assistantHost.hidden) return;
     if (!quickMenu.hidden) {
       setQuickOpen(false);
       petButton.focus();
+      return;
+    }
+    if (status.querySelector(".waiting-action") && (status.matches(":hover") || status.contains(document.activeElement))) {
+      companionBubble?.dropWaiting();
       return;
     }
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
@@ -653,6 +663,17 @@ const waitingNotices = new WaitingNotices((event, count) => {
   return Boolean(shown);
 }, (eventId) => companionBubble?.dismiss(eventId));
 
+// 指针和键盘共享阅读状态；任一方式仍在阅读时，保持当前按钮的会话目标。
+function syncWaitingReading(): void {
+  const reading = !document.hidden && !!status.querySelector(".waiting-action") &&
+    (status.matches(":hover") || (document.hasFocus() && status.contains(document.activeElement)));
+  companionBubble?.setWaitingReading(reading);
+  waitingNotices.setReading(reading);
+}
+for (const event of ["pointerenter", "pointerleave", "focusin"]) status.addEventListener(event, syncWaitingReading);
+status.addEventListener("focusout", () => queueMicrotask(syncWaitingReading));
+for (const event of ["blur", "focus"]) window.addEventListener(event, syncWaitingReading);
+document.addEventListener("visibilitychange", syncWaitingReading);
 window.addEventListener("pagehide", () => waitingNotices.clear(), { once: true });
 
 function setRuntimeDnd(enabled: boolean): void {

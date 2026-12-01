@@ -487,8 +487,16 @@ export function createAssistantPanel(
       const projectLabel = sameName.length && session.projectParent
         ? `${session.projectParent}/${projectName}`
         : projectName;
-      card.append(el("small", hostName), el("strong", projectLabel),
-        el("p", source.connected ? phase : `${t.offline} · ${phase}`));
+      const project = el("strong", projectLabel);
+      const hostLabel = el("small", hostName);
+      hostLabel.className = "session-host";
+      project.className = "session-project";
+      card.append(hostLabel, project);
+      if (session.summary) {
+        const question = el("p", session.summary);
+        question.className = "session-summary";
+        card.append(question);
+      }
       const sameLocation = sameName.filter((other) => other.session.projectParent === session.projectParent);
       if (sameLocation.length || (sameName.length && !session.projectParent)) {
         const suffix = session.sessionId.slice(-8);
@@ -501,7 +509,10 @@ export function createAssistantPanel(
       const ambiguousId = sameLocation.some((other) => other.session.sessionId === session.sessionId);
       const origin = ambiguousId ? [source.profileId, source.clientId, source.sourceId].join(" / ") : "";
       if (origin) card.append(el("small", origin));
-      if (session.summary) card.append(el("p", session.summary));
+      const context = el("div");
+      context.className = "session-context";
+      const state = el("span", source.connected ? phase : [t.offline, phase].join(" · "));
+      context.append(state);
       const meta = el("small", new Date(session.observedAt).toLocaleString("zh-CN"));
       meta.title = session.sessionId;
       const copy = button(t.copyLocation, () => void perform(async () => {
@@ -551,7 +562,8 @@ export function createAssistantPanel(
       const dismiss = observationButton(t.dismissObservation, "dismiss");
       more.append(dismiss);
       actions.append(more);
-      card.append(meta, actions);
+      context.append(meta);
+      card.append(context, actions);
       sessionControls.set(key, { primary, ack, more, copy, dismiss });
       if (otherSessions && session !== selected) otherSessions.append(card);
       else view.append(card);
@@ -767,6 +779,19 @@ export function createAssistantPanel(
     section.setAttribute("aria-label", label);
     choice.setAttribute("aria-controls", section.id);
     return choice;
+  });
+  host.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat) return;
+    const target = event.target;
+    if (!(target instanceof HTMLElement) || target.closest("input:not([type=checkbox]), textarea, select, [contenteditable=true]")) return;
+    event.preventDefault();
+    const details = target.closest<HTMLDetailsElement>("details[open]");
+    if (details) {
+      details.open = false;
+      details.querySelector("summary")?.focus();
+    } else if (tab === "settings" && preferences.hidden) {
+      back.click();
+    } else onClose();
   });
   categories.append(...categoryButtons);
   settings.append(preferences, back, categories, ...sections.map(({ section }) => section));

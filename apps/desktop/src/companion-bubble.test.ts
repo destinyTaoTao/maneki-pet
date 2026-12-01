@@ -28,3 +28,25 @@ it("外部气泡按指定时长展示，系统提醒优先", () => {
   expect(render.mock.lastCall?.[0]).toBeNull();
   bubble.dispose();
 });
+
+it("阅读待答时暂停收起，移开后恢复；提醒抢占时仍按自己的时限收起", () => {
+  vi.useFakeTimers();
+  const render = vi.fn();
+  const bubble = new CompanionBubble({ render, playAction: vi.fn(), restoreLatest: vi.fn() });
+  const waiting = { source: "Codex", label: "去回应", activate: vi.fn(), others: undefined };
+  bubble.showWaiting("first", "选哪个方案？", waiting);
+  vi.advanceTimersByTime(5500);
+  bubble.setWaitingReading(true);
+  vi.advanceTimersByTime(8000);
+  expect(render.mock.lastCall?.[0]?.utteranceId).toBe("first");
+  bubble.setWaitingReading(false);
+  vi.advanceTimersByTime(6000);
+  expect(render.mock.lastCall?.[0]).toBeNull();
+  bubble.showWaiting("next", "还需要确认吗？", waiting);
+  bubble.setWaitingReading(true);
+  bubble.showImportant("alarm", "到点提醒");
+  bubble.setWaitingReading(false);
+  vi.advanceTimersByTime(4000);
+  expect(render.mock.lastCall?.[0]).toBeNull();
+  bubble.dispose();
+});

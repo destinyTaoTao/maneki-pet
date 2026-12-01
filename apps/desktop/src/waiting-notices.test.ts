@@ -44,3 +44,21 @@ it("旧等待事件缺少数量和标识时仍可打开看板", () => {
   notices.receive(legacy);
   expect(show).toHaveBeenCalledWith(legacy, 1);
 });
+
+it("正在读的气泡不会换成另一个会话；移开后仅展示仍有效的新等待", () => {
+  vi.useFakeTimers();
+  const show = vi.fn(() => true), dismiss = vi.fn();
+  const notices = new WaitingNotices(show, dismiss);
+  notices.receive(event("A", 1));
+  notices.receive(event("B", 2));
+  notices.setReading(true);
+  notices.receive(event("C", 3));
+  notices.receive(event("C", 2, true));
+  vi.advanceTimersByTime(9000);
+  expect(show).toHaveBeenCalledTimes(1);
+  notices.receive(event("A", 1, true));
+  expect(dismiss).toHaveBeenCalledWith("notice-A");
+  notices.setReading(false);
+  vi.advanceTimersByTime(901);
+  expect(show).toHaveBeenLastCalledWith(event("B", 2), 1);
+});

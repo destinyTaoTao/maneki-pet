@@ -212,7 +212,6 @@
 }
 .assistant-command input { width: 100%; }
 .assistant-panel h2 { font-size: 15px; }
-.assistant-panel article[data-phase] > small:first-child { display: block; }
 .assistant-panel article[data-phase="waiting_input"] { border-inline-start: 3px solid #b54f26; }
 .assistant-panel article[data-phase="offline"] { color: #6b5d52; }
 
@@ -366,3 +365,34 @@
   border-color: var(--rule);
   color: var(--muted);
 }
+
+/* 项目和宿主同属来源；问题正文与操作自然接续。 */
+.assistant-panel article[data-phase] > .session-host,
+.assistant-panel article[data-phase] > .session-project {
+  display: inline;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.session-project::before { content: " · "; }
+.assistant-panel article:not(:has(.session-summary)) > .session-project {
+  color: var(--ink);
+  font-size: 14px;
+}
+.assistant-panel article > .session-summary {
+  margin: 4px 0;
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.session-context {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.session-context small { color: inherit; font: inherit; }
+[data-phase="waiting_input"] .session-context > span { color: #91461f; }

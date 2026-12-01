@@ -7,6 +7,7 @@ export class WaitingNotices {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private lastShown = -Infinity;
   private count = 0;
+  private reading = false;
 
   constructor(
     private readonly show: (event: RuntimeEvent, count: number) => boolean,
@@ -34,7 +35,20 @@ export class WaitingNotices {
     const key = typeof waitingId === "string" ? waitingId : event.eventId;
     this.pending.delete(key);
     this.pending.set(key, event);
-    if (this.timer !== undefined) return;
+    this.schedule();
+  }
+
+  setReading(reading: boolean): void {
+    if (this.reading === reading) return;
+    this.reading = reading;
+    if (reading) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+    } else this.schedule();
+  }
+
+  private schedule(): void {
+    if (this.reading || !this.pending.size || this.timer !== undefined) return;
     const delay = 900 - (performance.now() - this.lastShown);
     if (delay > 0) this.timer = setTimeout(() => this.flush(), delay);
     else this.flush();
@@ -44,6 +58,7 @@ export class WaitingNotices {
     clearTimeout(this.timer);
     this.timer = undefined;
     this.pending.clear();
+    this.reading = false;
     if (this.displayed) this.dismiss(this.displayed.eventId);
     this.displayed = undefined;
     this.lastShown = -Infinity;

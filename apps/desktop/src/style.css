@@ -233,3 +233,6 @@ body,
   width: 192px;
   height: 192px;
 }
+
+.status-bubble .waiting-action:is(:hover, :focus-visible) span { background: #3e5379; }
+.status-bubble .waiting-others:is(:hover, :focus-visible) { text-decoration: underline; }
