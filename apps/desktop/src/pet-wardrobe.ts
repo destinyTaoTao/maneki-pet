@@ -1,6 +1,7 @@
 import { uiText } from "./ui-text.js";
 
-export function petVariantForPack(packId: string): "orange" | "white" | "black" | "custom" {
+export function petVariantForPack(packId: string): "orange" | "white" | "black" | "cloud-kitten" | "custom" {
+  if (packId === "cloud-kitten") return "cloud-kitten";
   if (packId === "xiaozhao-default") return "orange";
   if (packId === "xiaozhao-white") return "white";
   if (packId === "xiaozhao-black") return "black";

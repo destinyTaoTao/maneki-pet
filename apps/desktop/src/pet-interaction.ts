@@ -57,6 +57,7 @@ export async function attachPetInteraction(
       const video = pet.querySelector("video");
       const strip = pet.querySelector<HTMLImageElement>(".sprite-strip");
       const image = pet.querySelector<HTMLImageElement>("img.pet-media");
+      const still = pet.querySelector<HTMLCanvasElement>("canvas.pet-media");
       if (video && video.readyState >= 2) {
         const fit = containRect(MASK_SIZE, MASK_SIZE, video.videoWidth, video.videoHeight);
         context.drawImage(video, fit.left, fit.top, fit.width, fit.height);
@@ -69,6 +70,9 @@ export async function attachPetInteraction(
       } else if (image?.complete && image.naturalWidth > 0) {
         const fit = containRect(MASK_SIZE, MASK_SIZE, image.naturalWidth, image.naturalHeight);
         context.drawImage(image, fit.left, fit.top, fit.width, fit.height);
+      } else if (still) {
+        const fit = containRect(MASK_SIZE, MASK_SIZE, still.width, still.height);
+        context.drawImage(still, fit.left, fit.top, fit.width, fit.height);
       }
       const mask = packAlphaMask(context.getImageData(0, 0, MASK_SIZE, MASK_SIZE).data);
       const payload = JSON.stringify({ pet: { ...rectOf(pet), radius: 0 }, mask, controls: controls().map(rectOf), pressed: pressedPointer !== undefined });

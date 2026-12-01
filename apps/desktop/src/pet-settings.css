@@ -102,6 +102,7 @@
 }
 .wardrobe-choices [data-variant="orange"] { --swatch: #edab68; }
 .wardrobe-choices [data-variant="white"] { --swatch: #f6f2e8; }
+.wardrobe-choices [data-variant="cloud-kitten"] { --swatch: #acd4c6; }
 .wardrobe-choices [data-variant="black"] { --swatch: #47475b; }
 .assistant-settings .wardrobe-choices button[aria-pressed="true"] {
   border-color: #425b87;

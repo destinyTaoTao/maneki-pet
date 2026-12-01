@@ -52,6 +52,7 @@ export class PetPlayer {
 
   loadPack(pack: PetPack, packId: string): void {
     this.cancelCurrent();
+    this.holdVideoFrame();
     this.releaseVideo();
     this.cache.clear();
     this.pack = pack;
@@ -129,8 +130,8 @@ export class PetPlayer {
     if (source.renderer === "video-alpha") {
       this.renderVideo(playback, path, retry);
     } else {
+      this.holdVideoFrame();
       this.releaseVideo();
-      this.showPlaceholder();
       this.renderSpritesheet(playback, path, source, retry);
     }
   }
@@ -138,8 +139,8 @@ export class PetPlayer {
   private renderVideo(playback: Playback, path: string, retry: () => void): void {
     const video = this.video;
     if (this.videoPath !== path) {
+      this.holdVideoFrame();
       this.releaseVideo();
-      this.showPlaceholder();
       this.videoPath = path;
     }
     let settled = false;
@@ -152,6 +153,7 @@ export class PetPlayer {
     const fail = () => {
       if (settled) return;
       settled = true;
+      this.holdVideoFrame();
       this.releaseVideo();
       this.cache.clear();
       retry();
@@ -238,7 +240,8 @@ export class PetPlayer {
       window.clearInterval(interval);
       strip.onload = null;
       strip.onerror = null;
-      strip.removeAttribute("src");
+      // 已显示的帧保留到新媒体就绪；替换 DOM 后随旧节点一起释放。
+      if (frameWindow.parentElement !== this.container) strip.removeAttribute("src");
     };
     void this.resolveAssetUrl(path).then(
       (url) => {
@@ -263,6 +266,27 @@ export class PetPlayer {
     this.video.pause();
     this.video.removeAttribute("src");
     this.video.load();
+  }
+
+  private holdVideoFrame(): void {
+    const video = this.video;
+    if (video.parentElement !== this.container || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+    // 只在切换片段时复制当前显示尺寸的一帧，继续复用唯一的视频解码器。
+    const scale = Math.min(1, 384 / Math.max(video.videoWidth, video.videoHeight));
+    const still = document.createElement("canvas");
+    still.className = "pet-media";
+    still.width = Math.max(1, Math.round(video.videoWidth * scale));
+    still.height = Math.max(1, Math.round(video.videoHeight * scale));
+    const context = still.getContext("2d");
+    if (!context) return;
+    try {
+      context.drawImage(video, 0, 0, still.width, still.height);
+    } catch (error) {
+      // 解码器已丢弃当前帧时仍继续加载下一段。
+      if (error instanceof DOMException && error.name === "InvalidStateError") return;
+      throw error;
+    }
+    this.container.replaceChildren(still);
   }
 
   private showPlaceholder(): void {

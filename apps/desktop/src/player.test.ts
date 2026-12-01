@@ -52,6 +52,7 @@ it("缺省状态的包回退 idle 后，完整包仍恢复最近状态且已过�
 function setupVideo() {
   vi.useFakeTimers();
   const video = {
+    parentElement: null as HTMLElement | null,
     onloadedmetadata: null as (() => void) | null,
     src: "", currentSrc: "", readyState: 0, videoWidth: 384, videoHeight: 384,
     canPlayType: () => "probably",
@@ -59,21 +60,47 @@ function setupVideo() {
     removeAttribute: vi.fn(() => { video.src = ""; }),
     pause: vi.fn(), load: vi.fn(), play: vi.fn(async () => {}),
   };
-  vi.stubGlobal("document", { createElement: (tag: string) => tag === "video" ? video : {} });
+  const still = { getContext: () => ({ drawImage: vi.fn() }) };
+  vi.stubGlobal("document", { createElement: (tag: string) => tag === "video" ? video : tag === "canvas" ? still : {} });
   vi.stubGlobal("window", { setTimeout, clearTimeout });
   vi.spyOn(media, "readMedia").mockResolvedValue(new ArrayBuffer(8));
   vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:fixture");
   vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
   const onFallback = vi.fn(), onRestricted = vi.fn(), onRecovered = vi.fn();
-  const player = new PetPlayer({ replaceChildren: vi.fn() } as unknown as HTMLElement, onFallback, onRestricted, onRecovered);
+  const container = { replaceChildren: vi.fn((child?: unknown) => {
+    video.parentElement = child === video ? container as unknown as HTMLElement : null;
+  }) };
+  const player = new PetPlayer(container as unknown as HTMLElement, onFallback, onRestricted, onRecovered);
   const videoPack: PetPack = {
     ...pack,
-    clips: { idle: { sources: [{ renderer: "video-alpha", mimeType: "video/webm", path: "assets/idle.webm" }] } },
+    clips: {
+      idle: { sources: [{ renderer: "video-alpha", mimeType: "video/webm", path: "assets/idle.webm" }] },
+      wave: { sources: [{ renderer: "video-alpha", mimeType: "video/webm", path: "assets/wave.webm" }] },
+    },
     states: { idle: pack.states.idle },
   };
   player.loadPack(videoPack, "fixture");
-  return { player, video, onFallback, onRestricted, onRecovered };
+  return { player, video, onFallback, onRestricted, onRecovered, container, still };
 }
+
+it("动作切换时保留上一帧直到下一段能够播放", async () => {
+  const { player, video, container, still } = setupVideo();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    video.currentSrc = video.src;
+    video.readyState = 4;
+    video.onloadedmetadata?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(container.replaceChildren).toHaveBeenLastCalledWith(video);
+    player.playAction("wave");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(container.replaceChildren).toHaveBeenLastCalledWith(still);
+    video.currentSrc = video.src;
+    video.onloadedmetadata?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(container.replaceChildren).toHaveBeenLastCalledWith(video);
+  } finally { player.dispose(); }
+});
 
 it.each(["未收到元数据", "播放启动迟到"])("视频启动超时（%s）时释放解码器并回退到安全形象", async (stage) => {
   const { player, video, onFallback, onRestricted, onRecovered } = setupVideo();
