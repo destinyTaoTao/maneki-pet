@@ -35,7 +35,7 @@ Claude Code 完成回合后的空闲消息不会触发招手。若怀疑漏报�
 
 ### 可选 · 降低 Codex 密集工具调用延迟
 
-已在 Codex `0.172.0` 验证。默认接入使用命令 Hook。支持 `mcp_tool` Hook 的版本可以把每次工具结束的上报交给已连接的 stdio MCP 进程。此选项为已连接的 Codex 会话增加一个常驻桥进程。
+已在 Codex `0.172.0` 验证。默认接入使用命令 Hook。支持 `mcp_tool` Hook 的版本可以把每次工具结束的上报交给已连接的 stdio MCP 进程。此选项为已连接的 Codex 会话增加一个常驻桥进程。Windows 隔离安装版的单次采样中，0、1、3 条桥连接时，小招相关进程合计约 257、286、345 MiB。并行使用多个会话且需要满足 300 MiB 预算时，请保留默认命令模式。
 
 Codex `0.172.0` 在启用 `memories.disable_on_external_context` 时，会把执行过 MCP Hook 的线程视为含外部上下文。依赖这项记忆策略时可保留命令 Hook。 [Codex 0.172.0 实现](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/core/src/hook_runtime.rs#L900-L920)
 
