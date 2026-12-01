@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { pnpmInvocation } from "./lib/pnpm-invocation.mjs";
 import { provisionInstalledCli } from "./fixtures/windows-installed-cli.mjs";
+import { checkUninstallPreservesForeignStartup } from "./fixtures/windows-startup-entry.mjs";
 
 const exec = promisify(execFile),
   repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -119,7 +120,7 @@ async function main() {
     }, "test Runtime shutdown");
     const database = digest(join(config, "runtime.db"));
     // close-view 的 IPC 应答可能早于 WebView 释放句柄；32 表示安装器未改文件。
-    await waitFor(async () => {
+    const uninstallOnceReleased = () => waitFor(async () => {
       try {
         await run(
           join(meta.install, "uninstall.exe"),
@@ -133,6 +134,7 @@ async function main() {
         return false;
       }
     }, "test view file handles released before uninstall");
+    await checkUninstallPreservesForeignStartup(meta, run, uninstallOnceReleased);
     assert(!existsSync(join(meta.install, meta.binary)));
     assert(!existsSync(join(meta.install, "maneki-runtime.exe")));
     assert(!existsSync(join(meta.install, "maneki.cmd")));
@@ -142,6 +144,7 @@ async function main() {
     );
     assert.equal(digest(join(config, "runtime.db")), database);
     meta.evidence.uninstallRetainsDatabase = true;
+    meta.evidence.uninstallPreservesForeignStartup = true;
     meta.evidence.nativeWindowManual =
       "see audit; no permission prompts automated";
     writeFileSync(marker, JSON.stringify(meta, null, 2));
@@ -149,7 +152,7 @@ async function main() {
       join(lab, "evidence.json"),
       JSON.stringify(meta.evidence, null, 2),
     );
-    console.log(`PASS: isolated uninstall preserved data; evidence ${lab}`);
+    console.log(`PASS: isolated uninstall preserved data and foreign startup entry; evidence ${lab}`);
     return;
   }
   assert(["prepare", "repeat"].includes(mode));
