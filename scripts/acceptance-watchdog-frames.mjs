@@ -1,0 +1,281 @@
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir, release, cpus } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
+import { createManekiClient } from "../packages/sdk/dist/index.js";
+
+// 用法：prepare --headless 后运行本脚本，最后由 acceptance:windows finish 卸载。
+const read = (path) => JSON.parse(readFileSync(path, "utf8"));
+const meta = read(process.env.MANEKI_WINDOWS_ACCEPTANCE_RECORD ?? new URL("../dist/acceptance-current.json", import.meta.url));
+assert.equal(process.platform, "win32");
+const lab = realpathSync(meta.lab);
+assert.equal(dirname(lab), realpathSync(tmpdir()));
+assert.match(basename(lab), /^maneki-install-acceptance-[A-Za-z0-9]{6}$/);
+assert.match(meta.binary, /^maneki-acceptance-[0-9a-f]{8}\.exe$/);
+const executable = join(realpathSync(meta.install), meta.binary);
+assert.equal(realpathSync(meta.install), join(lab, "安装 目录"));
+const appdata = realpathSync(meta.appdata);
+assert.equal(dirname(appdata), lab);
+assert.match(basename(appdata), /^appdata(?:-repeat-[0-9a-f]{8})?$/);
+assert.equal(realpathSync(read(join(appdata, "com.manekipet.desktop/installation.json")).executable), realpathSync(executable));
+const clients = join(appdata, "com.manekipet.desktop/runtime/clients");
+const clientFor = (name) => createManekiClient({ tokenFile: join(clients, name + ".json"), baseUrl: "http://127.0.0.1:18100", timeoutMs: 3000 });
+const observer = clientFor("codex-watchdog");
+const session = { host: "codex", sessionId: "acceptance-frame-timing", projectName: "frame-timing" };
+const sdkCycles = 24;
+const hookCycles = 12;
+const result = { release: meta.evidence.release, os: release(), cpu: cpus()[0].model,
+  sampleCountPlanned: 2 * (sdkCycles + hookCycles), samples: [] };
+const evidence = mkdtempSync(join(lab, "frame-timing-"));
+
+async function until(check, label, timeoutMs = 15000) {
+  const end = Date.now() + timeoutMs;
+  let last;
+  while (Date.now() < end) {
+    try { const value = await check(); if (value) return value; } catch (error) { last = error; }
+    await delay(100);
+  }
+  throw new Error(label + " timed out", { cause: last });
+}
+
+async function debugPort() {
+  const server = createServer();
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const { port } = server.address();
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+// DevTools 仅限验收壳的临时 WebView 配置。仅读取收到的 Runtime 广播，票据和凭证不会进入证据。
+async function connect(port) {
+  const page = await until(async () => {
+    const response = await fetch("http://127.0.0.1:" + port + "/json/list", { signal: AbortSignal.timeout(800) });
+    return (await response.json()).find((item) => item.type === "page" && new URL(item.url).hostname === "tauri.localhost");
+  }, "installed WebView");
+  const url = new URL(page.webSocketDebuggerUrl);
+  assert.equal(url.host, "127.0.0.1:" + port);
+  const socket = new WebSocket(url);
+  await once(socket, "open", { signal: AbortSignal.timeout(3000) });
+  const requests = new Map();
+  const events = [];
+  let nextId = 0;
+  socket.addEventListener("message", ({ data }) => {
+    const msg = JSON.parse(data);
+    if (msg.method === "Network.webSocketFrameReceived") {
+      if (msg.params.response.opcode !== 1) return;
+      const frame = JSON.parse(msg.params.response.payloadData);
+      if (frame.type === "event") {
+        const { kind, payload } = frame.event;
+        if (kind === "expression.state") events.push({ kind, state: payload.state });
+        if (kind === "observations.waiting") events.push({ kind, sessionId: payload.sessionId });
+      }
+    }
+    requests.get(msg.id)?.(msg);
+  });
+  async function send(method, params) {
+    const id = ++nextId;
+    try {
+      return await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("Timed out: " + method)), 8000);
+        requests.set(id, (msg) => {
+          clearTimeout(timer);
+          if (msg.error) reject(new Error(msg.error.message));
+          else resolve(msg.result);
+        });
+        socket.send(JSON.stringify({ id, method, params }));
+      });
+    } finally { requests.delete(id); }
+  }
+  async function evaluate(expression) {
+    const reply = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    if (reply.exceptionDetails) throw new Error(reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text);
+    return reply.result.value;
+  }
+  await send("Network.enable", {});
+  return { socket, evaluate, events };
+}
+
+// 该函数在验收 WebView 内运行。保留新 URL 对应的实际 Blob，首帧回调记时后再校验内容。
+function installFrameProbe() {
+  const blobs = new Map();
+  const create = URL.createObjectURL.bind(URL);
+  const revoke = URL.revokeObjectURL.bind(URL);
+  URL.createObjectURL = (blob) => {
+    const url = create(blob);
+    blobs.set(url, blob);
+    return url;
+  };
+  URL.revokeObjectURL = (url) => { blobs.delete(url); revoke(url); };
+  window.armFrame = (expectedHash) => {
+    const video = document.querySelector(".player-root video");
+    if (!video?.currentSrc || document.visibilityState !== "visible") throw new Error("Visible baseline video required");
+    const previous = video.currentSrc;
+    window.frameResult = new Promise((done) => {
+      let handle;
+      function stop() {
+        video.removeEventListener("loadeddata", loaded);
+        if (handle !== undefined) video.cancelVideoFrameCallback(handle);
+      }
+      const timer = setTimeout(() => {
+        stop();
+        done({ error: "No visible first frame of expected clip within 4 s" });
+      }, 4000);
+      function loaded() {
+        const url = video.currentSrc;
+        const blob = blobs.get(url);
+        if (url === previous || !blob) return;
+        if (handle !== undefined) video.cancelVideoFrameCallback(handle);
+        // 上个源的回调即使延迟到换源后送达，也不属于这个 loadeddata 注册的新回调。
+        handle = video.requestVideoFrameCallback(function frame(now, metadata) {
+          if (video.currentSrc !== url) return;
+          if (!video.isConnected || !video.checkVisibility() || document.visibilityState !== "visible" || video.readyState < 2) {
+            handle = video.requestVideoFrameCallback(frame);
+            return;
+          }
+          const receivedAt = Date.now();
+          const expectedDisplayAt = receivedAt + Math.max(0, metadata.expectedDisplayTime - performance.now());
+          const stamp = { receivedAt, expectedDisplayAt, mediaTime: metadata.mediaTime, presentedFrames: metadata.presentedFrames };
+          void blob.arrayBuffer().then((bytes) => crypto.subtle.digest("SHA-256", bytes)).then((bytes) => {
+            const hash = [...new Uint8Array(bytes)].map((value) => value.toString(16).padStart(2, "0")).join("");
+            if (hash !== expectedHash) return;
+            clearTimeout(timer);
+            stop();
+            done({ ...stamp, hash });
+          }).catch((error) => {
+            clearTimeout(timer);
+            stop();
+            done({ error: error.message });
+          });
+        });
+      }
+      video.addEventListener("loadeddata", loaded);
+    });
+  };
+}
+
+async function clearSetupSessions() {
+  // prepare 上报的隔离 Hook 等待会优先于 working。使用原客户端关闭这些已知的测试会话。
+  const { waiting } = await clientFor("acceptance-installed-bot").getBriefing();
+  for (const row of waiting) {
+    const setup = /^(codex|codex-powershell|claude-code)-(before|after)$/.test(row.sessionId);
+    assert.ok(setup || row.sessionId === session.sessionId, "Unexpected waiting session in acceptance profile");
+    assert.ok(["claude-code", "codex"].includes(row.host));
+    await clientFor(row.host + "-watchdog").reportSession({
+      host: row.host, sessionId: row.sessionId, projectName: row.projectName, phase: "cancelled",
+    });
+  }
+}
+
+async function configureHook(env) {
+  const runtime = join(meta.install, "maneki-runtime.exe");
+  const bundle = join(meta.install, "resources/maneki-cli-bundle.mjs");
+  const hookEnv = { ...env, CLAUDE_CONFIG_DIR: join(evidence, "claude"), MANEKI_TOKEN_FILE: "", MANEKI_CONFIG_DIR: join(appdata, "com.manekipet.desktop/runtime") };
+  await promisify(execFile)(runtime, [bundle, "setup", "claude-code"], { env: hookEnv, windowsHide: true, timeout: 5000 });
+  const { hooks } = read(join(hookEnv.CLAUDE_CONFIG_DIR, "settings.json"));
+  const handlers = {};
+  for (const event of ["PermissionRequest", "PostToolUse"]) {
+    const handler = hooks[event][0].hooks[0];
+    assert.equal(realpathSync(handler.command), realpathSync(runtime));
+    assert.equal(realpathSync(handler.args[0]), realpathSync(bundle));
+    assert.deepEqual(handler.args.slice(1, 4), ["hook", "claude-code", "--token-file"]);
+    assert.equal(realpathSync(handler.args[4]), realpathSync(join(clients, "claude-code-watchdog.json")));
+    assert.deepEqual(handler.args.slice(5), ["--maneki-managed"]);
+    handlers[event] = handler;
+  }
+  return (phase) => {
+    const event = phase === "waiting_input" ? "PermissionRequest" : "PostToolUse";
+    const payload = JSON.stringify({ hook_event_name: event, cwd: evidence, session_id: session.sessionId, tool_name: "Read" });
+    const { command, args } = handlers[event];
+    return new Promise((resolve, reject) => {
+      const child = execFile(command, args, { env: hookEnv, cwd: evidence, windowsHide: true, timeout: 3000 }, (error, stdout, stderr) => {
+        if (error || stdout || stderr) reject(error ?? new Error("Unexpected installed Hook output"));
+        else resolve();
+      });
+      child.stdin.on("error", reject);
+      child.stdin.end(payload);
+    });
+  };
+}
+
+async function measure(cdp, clips, path, cycles, report) {
+  for (let index = 0; index < 2 * cycles; index++) {
+    const clip = index % 2 === 0 ? "working" : "wave";
+    const phase = clip === "working" ? "working" : "waiting_input";
+    // 两次 waiting 通知间隔超过产品的 900 ms 合并窗口。
+    if (clip === "wave") await delay(1000);
+    const sample = { index: index + 1, path, clip, phase };
+    result.samples.push(sample);
+    await cdp.evaluate("window.armFrame(" + JSON.stringify(clips[clip]) + ")");
+    const cursor = cdp.events.length;
+    sample.startUtcMs = Date.now();
+    await report(phase);
+    const frame = await cdp.evaluate("window.frameResult");
+    assert.ok(!frame.error, frame.error);
+    sample.frame = frame;
+    sample.elapsedMs = Math.ceil(frame.expectedDisplayAt - sample.startUtcMs);
+    assert.ok(sample.elapsedMs >= 0 && frame.receivedAt >= sample.startUtcMs, "Frame predates observation");
+    const events = cdp.events.slice(cursor);
+    assert.ok(events.some((event) => event.kind === "expression.state" && event.state === phase), "Missing WebView WS state event");
+    if (clip === "wave") assert.ok(events.some((event) => event.kind === "observations.waiting" && event.sessionId === session.sessionId), "Missing WebView WS waiting event");
+  }
+  const timing = {};
+  for (const clip of ["working", "wave", "all"]) {
+    const sorted = result.samples.filter((s) => s.path === path && (clip === "all" || s.clip === clip)).map((s) => s.elapsedMs).sort((a, b) => a - b);
+    timing[clip] = { count: sorted.length, minMs: sorted[0], maxMs: sorted.at(-1), p95Ms: sorted[Math.ceil(0.95 * sorted.length) - 1] };
+  }
+  return timing;
+}
+
+let app, cdp, env;
+try {
+  await clearSetupSessions();
+  await observer.reportSession({ ...session, phase: "thinking" });
+  const port = await debugPort();
+  env = {
+    ...process.env, APPDATA: appdata, LOCALAPPDATA: evidence,
+    WEBVIEW2_USER_DATA_FOLDER: join(evidence, "webview"),
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-address=127.0.0.1 --remote-debugging-port=" + port,
+  };
+  app = spawn(executable, [], { stdio: "ignore", windowsHide: true, env });
+  await once(app, "spawn");
+  cdp = await connect(port);
+  await until(() => cdp.evaluate('document.querySelector(".player-root video")?.readyState >= 2 && document.querySelector("#pet-settings label select")?.value === "thinking"'), "baseline video and subscribed thinking state");
+  const manifest = await cdp.evaluate('fetch("/packs/xiaozhao-default/assets.manifest.json").then((response) => response.json())');
+  const clips = Object.fromEntries(["wave", "working"].map((id) =>
+    [id, manifest.files.find((asset) => asset.path === "assets/" + id + ".webm").sha256]));
+  await cdp.evaluate("(" + installFrameProbe.toString() + ")()");
+  result.timing = {};
+  result.timing.sdk = await measure(cdp, clips, "sdk", sdkCycles, async (phase) => {
+    const row = await observer.reportSession({ ...session, phase });
+    assert.equal(row.phase, phase);
+  });
+  await clientFor("claude-code-watchdog").reportSession({ ...session, host: "claude-code", phase: "thinking" });
+  await observer.reportSession({ ...session, phase: "cancelled" });
+  await until(() => cdp.evaluate('document.querySelector(".player-root video")?.readyState >= 2 && document.querySelector("#pet-settings label select")?.value === "thinking"'), "Claude Hook baseline");
+  result.timing.claudeHook = await measure(cdp, clips, "claudeHook", hookCycles, await configureHook(env));
+  console.log(JSON.stringify(result.timing, null, 2));
+  assert.ok(Object.values(result.timing.sdk).every((group) => group.p95Ms < 300), "Event to frame p95 must be below 300 ms");
+  result.passed = true;
+} catch (error) {
+  result.passed = false;
+  result.error = error.message;
+  throw error;
+} finally {
+  writeFileSync(join(evidence, "frames.json"), JSON.stringify(result, null, 2));
+  console.log("Frame evidence:", join(evidence, "frames.json"));
+  cdp?.socket.close();
+  if (app?.pid && app.exitCode === null && app.signalCode === null) {
+    try {
+      await promisify(execFile)(executable, ["--close-view"], { env, windowsHide: true, timeout: 5000 });
+      await until(() => app.exitCode !== null || app.signalCode !== null, "close acceptance view", 5000);
+    } finally {
+      if (app.exitCode === null && app.signalCode === null) app.kill();
+    }
+  }
+}
