@@ -98,7 +98,7 @@ Runtime 在内存中维护按 `clientId + sourceId` 隔离的会话观察表，�
   - `thinking` 和 `working` 保留 30 分钟，`waiting_input` 保留 8 小时，终态保留 10 分钟。事件来源只要还有有效会话就在线。
   - 新观测更新阶段；较旧事件不得覆盖新阶段。聚合状态控制持续动画。
   - 等待身份默认由已鉴权的客户端、来源、宿主和会话 ID 组成。仅 Claude Code、Codex、dsh 的规范 UUID 会话可以在同一客户端、profile 和宿主内跨来源合并。聚合优先采用在线来源的最新观测，同一逻辑会话在看板、简报和等待计数中各占一项。项目显示名拒绝路径分隔符及控制字符。
-  - 新等待在勿扰关闭时向桌面发送 observations.waiting，携带 waitingId（供桌面作等值比较的标识）、clientId、sourceId、host、projectName、sessionId、可选 summary 与当前 waitingCount。等待结束、失效或用户标为已看见时，桌面收到 observations.waiting_cleared（同一 waitingId）并撤下对应提示。两类等待消息使用同一授权边界。
+  - 新等待在勿扰关闭时向桌面发送 observations.waiting，携带 waitingId（供桌面作等值比较的标识）、clientId、sourceId、host、projectName、sessionId、可选 summary 与当前 waitingCount。等待结束、失效或用户标为已看见时，桌面收到 observations.waiting_cleared（同一 waitingId 和最新 waitingCount）并撤下对应提示。两类等待消息使用同一授权边界。
   - 桌面使用 desktop 权限向 /v1/observations/ack 提交 clientId / sourceId / host / sessionId / sequence，标为已看见。已看见保持宿主的等待状态，看板显示 acknowledged，简报仍计入。宿主恢复后的新等待可再次招手。既有 /v1/observations/dismiss 保留隐藏语义。操作应拒绝过时的选择。
 
 ### 4.2 全量快照上报（`POST /v1/observations/sessions`，需 `observe`）
@@ -106,6 +106,8 @@ Runtime 在内存中维护按 `clientId + sourceId` 隔离的会话观察表，�
 保留给 **dsh 插件**等常驻心跳型宿主：沿用 `{ host?, sourceId, reportSequence, profileId, connected, truncated, sessions }` 格式（`host` 缺省 `"dsh"`），15 秒心跳租约、严格单调序号与 64 来源 / 每来源 64 会话上限不变。
 
 快照中的会话可带同样的 `projectParent`。当旧 Runtime 拒绝包含此字段的上报时，内置 Hook 和 dsh 插件会用原有字段重试。支持该字段的 Runtime 在快照成功响应中返回 `X-Maneki-Project-Parent: 1`，已降级的 dsh 在 Runtime 升级并重新接收快照后恢复父目录上报。看板仅在有同宿主同名会话时显示 `父目录/项目名`，同一父目录下的多个会话仍显示短 ID。
+
+Windows 看板仅对 Codex 规范 UUID 会话提供用户点击的精确返回。原生层校验标识并绑定已注册的官方 Codex 包族及固定线程 URI 格式。打开成功仅表示 Windows 接受交接，不能证明宿主已展示会话。缺少能力或标识时仍可复制定位。
 
 ### 4.3 跨 Agent 开工简报（`GET /v1/briefing`，需 `briefing`）
 
