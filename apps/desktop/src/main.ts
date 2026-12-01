@@ -18,6 +18,7 @@ import { AssistantClientError } from "./assistant-client.js";
 import { PetPlayer } from "./player.js";
 import { CompanionClient } from "./companion-client.js";
 import { bindCompanionInputFocus, CompanionPresence } from "./companion-presence.js";
+import { WaitingNotices } from "./waiting-notices.js";
 import { CompanionBubble } from "./companion-bubble.js";
 import { BoundedReadError, MEDIA_READ_TIMEOUT_MS, readBounded, readMedia } from "./bounded-fetch.js";
 import { imageDimensions, MediaBudgetError, withinPixelBudget } from "./media-budget.js";
@@ -163,9 +164,7 @@ quickMenu.append(quickCaption,quickDndLabel,quickWatch,quickAll);
 assistantHost.append(quickMenu);
 let runtimeToken: string | undefined;
 let runtimeDnd = true;
-let pendingWaiting: runtimeClient.RuntimeEvent | undefined;
-let waitingTimer: ReturnType<typeof setTimeout> | undefined;
-let lastWaitingAt = -Infinity;
+
 let latestExpression: PetState = "idle";
 let companionClient:CompanionClient|undefined;
 let companionPresence:CompanionPresence|undefined;
@@ -622,46 +621,26 @@ function showFeedback(text:string):void {
   if(companionBubble){companionBubble.showFeedback(crypto.randomUUID(),text);return;}
   showBubble(text);
 }
-function clearWaitingNotice(): void {
-  clearTimeout(waitingTimer);
-  waitingTimer = undefined;
-  pendingWaiting = undefined;
-  companionBubble?.dropWaiting();
-}
+const waitingNotices = new WaitingNotices((event, count) => {
+  if (runtimeDnd || count < 1) return false;
+  const { host, projectName } = event.payload;
+  if (!observationHosts.includes(host as ObservationHost) || typeof projectName !== "string") return false;
+  const text = uiText.sessionWaiting(observationHostLabel[host as ObservationHost], projectName,
+    count > 1 ? uiText.waitingCount(count) : "");
+  const shown = companionBubble?.showWaiting(event.eventId, text, () => {
+    companionBubble?.dismiss(event.eventId);
+    void openAssistant(undefined, "sessions").catch(() => showBubble(uiText.runtimeUnavailable));
+  });
+  if (shown) player.playAction("wave");
+  return Boolean(shown);
+}, (eventId) => companionBubble?.dismiss(eventId));
 
-function queueWaitingNotice(event: runtimeClient.RuntimeEvent): void {
-  if (runtimeDnd) return;
-  pendingWaiting = event;
-  if (waitingTimer !== undefined) return;
-  const show = () => {
-    waitingTimer = undefined;
-    const latest = pendingWaiting;
-    pendingWaiting = undefined;
-    if (!latest || runtimeDnd) return;
-    const { host, projectName, waitingCount } = latest.payload;
-    if (!observationHosts.includes(host as ObservationHost) || typeof projectName !== "string" ||
-      typeof waitingCount !== "number" || !Number.isSafeInteger(waitingCount) || waitingCount < 1) return;
-    const origin = observationHostLabel[host as ObservationHost];
-    const count = waitingCount > 1 ? uiText.waitingCount(waitingCount) : "";
-    const text = uiText.sessionWaiting(origin, projectName, count);
-    if (companionBubble?.showWaiting(latest.eventId, text, () => {
-      companionBubble?.dismiss(latest.eventId);
-      void openAssistant(undefined, "sessions").catch(() => showBubble(uiText.runtimeUnavailable));
-    })) {
-      lastWaitingAt = performance.now();
-      player.playAction("wave");
-    }
-  };
-  const delay = 900 - (performance.now() - lastWaitingAt);
-  if (delay > 0) waitingTimer = setTimeout(show, delay);
-  else show();
-}
-window.addEventListener("pagehide", clearWaitingNotice, { once: true });
+window.addEventListener("pagehide", () => waitingNotices.clear(), { once: true });
 
 function setRuntimeDnd(enabled: boolean): void {
   runtimeDnd = enabled;
   if (enabled) {
-    clearWaitingNotice();
+    waitingNotices.clear();
     companionBubble?.dropAutomatic();
     companionBubble?.dropExternal();
   }
@@ -751,8 +730,8 @@ async function connectRuntime(): Promise<void> {
         applyExpressionState(event.payload.state);
         return;
       }
-      if (event.kind === "observations.waiting") {
-        queueWaitingNotice(event);
+      if (event.kind === "observations.waiting" || event.kind === "observations.waiting_cleared") {
+        if (!runtimeDnd) waitingNotices.receive(event);
         return;
       }
       if (event.kind === "expression.say") {
@@ -790,6 +769,7 @@ async function connectRuntime(): Promise<void> {
     (connected) => {
       runtimeStateLine.textContent = connected ? uiText.runtimeConnected : uiText.runtimeDisconnected;
       stateRevision += 1;
+      if (!connected) waitingNotices.clear();
       if (connected) {
         const revision = stateRevision;
         void runtimeClient.getExpressionState(token).then((state) => {

@@ -2,6 +2,7 @@ mod assistant_control;
 mod autostart;
 mod desktop_credential;
 mod interaction;
+mod session_return;
 mod companion_power;
 mod ui_text;
 
@@ -332,6 +333,8 @@ pub fn run() {
             autostart::set_autostart,
             assistant_control::setup_watchdog,
             assistant_control::bot_mcp_config,
+            session_return::can_return_to_codex,
+            session_return::return_to_codex,
             runtime_info,
             companion_window_visible,
             companion_power::companion_power_generation,

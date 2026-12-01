@@ -6,6 +6,7 @@ import {
 import { assistantText as t } from "./assistant-text.js";
 import * as runtime from "./runtime-client.js";
 import { isTauriRuntime } from "./window-drag.js";
+import { canReturnToCodex, isCodexSession, returnToCodex } from "./session-return.js";
 import { observationHostLabel, sessionPhaseText } from "@maneki-pet/core";
 import "./assistant.css";
 
@@ -74,6 +75,7 @@ export function createAssistantPanel(
   let refreshing: Promise<void> | undefined;
   let refreshingAgain = false;
   let clientsGeneration = 0;
+  let codexReturnAvailable = false;
   let companionAvailability: string | null = null;
 
   const header = el("header");
@@ -434,8 +436,8 @@ export function createAssistantPanel(
       card.dataset.phase = source.connected ? session.phase : "offline";
       const hostName = observationHostLabel[host];
       const phase = sessionPhaseText[session.phase];
-      const sameName = visible.filter((other) => other.host === host &&
-        other.session.projectName === session.projectName && other.session.sessionId !== session.sessionId);
+      const sameName = rows.filter((other) => other.host === host &&
+        other.session.projectName === session.projectName && other.session !== session);
       const projectName = session.projectName || t.unknownProject;
       const projectLabel = sameName.length && session.projectParent
         ? `${session.projectParent}/${projectName}`
@@ -451,27 +453,44 @@ export function createAssistantPanel(
         identifier.title = session.sessionId;
         card.append(identifier);
       }
+      const ambiguousId = sameLocation.some((other) => other.session.sessionId === session.sessionId);
+      const origin = ambiguousId ? [source.profileId, source.clientId, source.sourceId].join(" / ") : "";
+      if (origin) card.append(el("small", origin));
       if (session.summary) card.append(el("p", session.summary));
       const meta = el("small", new Date(session.observedAt).toLocaleString("zh-CN"));
       meta.title = session.sessionId;
       const copy = button(t.copyLocation, () => void perform(async () => {
         const location = sameName.length && session.projectParent ? projectLabel : session.projectName;
-        await navigator.clipboard.writeText(`${hostName} / ${location} / ${session.sessionId}`)
+        await navigator.clipboard.writeText([hostName, location, session.sessionId, origin].filter(Boolean).join(" / "))
           .catch(() => { throw new AssistantClientError("observation_copy_failed"); });
         notice.textContent = t.locationCopied;
       }));
-      const dismiss = button(t.dismissObservation, () => {
-        dismiss.disabled = true;
-        void perform(async () => {
-          try {
-            await localCall(token!, "/observations/dismiss", {
-              clientId: source.clientId, sourceId: source.sourceId, host,
-              sessionId: session.sessionId, sequence: session.sequence,
-            });
-          } finally { await refresh(); }
-        }).finally(() => { dismiss.disabled = false; });
-      });
-      card.append(meta, copy, dismiss);
+      function observationButton(label: string, action: "ack" | "dismiss") {
+        const control = button(label, () => {
+          control.disabled = true;
+          void perform(async () => {
+            try {
+              await localCall(token!, `/observations/${action}`, {
+                clientId: source.clientId, sourceId: source.sourceId, host,
+                sessionId: session.sessionId, sequence: session.sequence,
+                ...(session.selectionId ? { selectionId: session.selectionId } : {}),
+              });
+            } finally { await refresh(); }
+          }).finally(() => { control.disabled = false; });
+        });
+        return control;
+      }
+      card.append(meta, copy);
+      if (codexReturnAvailable && isCodexSession(host, session.sessionId)) {
+        card.append(button(t.returnToCodex, () => void perform(async () => {
+          try { await returnToCodex(session.sessionId); }
+          catch { throw new AssistantClientError("session_return_failed"); }
+        })));
+      }
+      if (source.connected && session.phase === "waiting_input" && session.selectionId) {
+        card.append(session.acknowledged ? el("small", t.acknowledgedWait) : observationButton(t.acknowledgeWait, "ack"));
+      }
+      card.append(observationButton(t.dismissObservation, "dismiss"));
       view.append(card);
     }
     if (!rows.length) view.append(el("p", t.noSessions));
@@ -734,6 +753,11 @@ export function createAssistantPanel(
     },
     async open(draft?: string, target: Tab = "sessions"): Promise<void> {
       host.hidden = false;
+      void canReturnToCodex().then((available) => {
+        if (disposed || codexReturnAvailable === available) return;
+        codexReturnAvailable = available;
+        if (!host.hidden) renderSessions();
+      }).catch(() => undefined);
       appearance.hidden = false;
       selectTab(target);
       if (draft) {

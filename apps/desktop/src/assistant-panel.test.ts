@@ -58,6 +58,32 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("已看见保留宿主等待，复制相同局部 ID 时包含来源", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  const session = { sessionId: "1", phase: "waiting_input", projectName: "repo", observedAt: 42, sequence: 3, selectionId: "fixture-epoch" };
+  const observations = ["alpha", "beta"].map((sourceId) => ({
+    host: "custom", clientId: "client", sourceId, profileId: "profile", connected: true, sessions: [session],
+  }));
+  let seen = false;
+  call.mockImplementation(async () => ({ ...snapshot, observations: observations.map((source) => ({
+    ...source, sessions: [{ ...session, acknowledged: seen && source.sourceId === "alpha" }],
+  })) }));
+  local.mockImplementation(async (_token, path) => { if (path === "/observations/ack") seen = true; });
+  const { host, panel } = setup();
+  const cards = () => host.all().filter((node) => node.dataset.phase === "waiting_input");
+  try {
+    await panel.open();
+    cards()[0]!.children.find((node) => node.textContent === "我看到了")!.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(cards()[0]!.children.some((node) => node.textContent.includes("宿主仍在等待"))).toBe(true));
+    expect(local).toHaveBeenCalledWith("local-token", "/observations/ack",
+      { clientId: "client", sourceId: "alpha", host: "custom", sessionId: "1", sequence: 3, selectionId: "fixture-epoch" });
+    expect(cards()).toHaveLength(2);
+    cards()[1]!.children.find((node) => node.textContent === "复制定位信息")!.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("外部来源 / repo / 1 / profile / client / beta"));
+  } finally { panel.dispose(); }
+});
+
 it("只在用户打开面板时授予首次个人数据权限", async () => {
   credential.mockRejectedValueOnce(new AssistantClientError("assistant_credential_pairing_required"));
   const { panel } = setup();
@@ -84,6 +110,26 @@ it("把等待中的宿主置顶并按纯文本显示摘要", async () => {
     const cards = host.all().filter((node) => node.dataset.phase);
     expect(cards.map((card) => card.children[0]?.textContent)).toEqual(["Codex", "dsh"]);
     expect(cards[0]?.children.some((node) => node.textContent === "<img>")).toBe(true);
+  } finally { panel.dispose(); }
+});
+
+it("只有可定位的 Codex 卡片在点击后交给宿主，保留等待状态", async () => {
+  const id = "019deabc-0000-7000-abcd-000000000000";
+  const sessions = (sessionId: string) => [{ sessionId, projectName: "project", phase: "waiting_input", observedAt: 123 }];
+  call.mockResolvedValue({ ...snapshot, observations: [
+    { host: "codex", connected: true, sessions: [...sessions(id), ...sessions("local-1")] },
+    { host: "custom", connected: true, sessions: sessions(id) },
+  ] });
+  invokeNative.mockImplementation(async (command) => command === "can_return_to_codex");
+  const { host, panel } = setup();
+  try {
+    await panel.open();
+    const links = host.all().filter((node) => node.textContent === "回到 Codex 会话");
+    expect(links).toHaveLength(1);
+    expect(invokeNative).not.toHaveBeenCalledWith("return_to_codex", expect.anything());
+    links[0]!.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(invokeNative).toHaveBeenCalledWith("return_to_codex", { sessionId: id }));
+    expect(local).not.toHaveBeenCalledWith("local-token", "/observations/ack", expect.anything());
   } finally { panel.dispose(); }
 });
 

@@ -1,0 +1,38 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { WaitingNotices } from "./waiting-notices.js";
+
+afterEach(() => vi.useRealTimers());
+const event = (key: string, count: number, cleared = false) => ({
+  kind: cleared ? "observations.waiting_cleared" : "observations.waiting",
+  eventId: "notice-" + key, occurredAt: "", payload: { waitingId: key, waitingCount: count },
+});
+
+it("撤回已解决的等待，并保留同一合并窗口内仍在等待的来源", () => {
+  vi.useFakeTimers();
+  const show = vi.fn(() => true), dismiss = vi.fn();
+  const notices = new WaitingNotices(show, dismiss);
+  notices.receive(event("A", 1));
+  notices.receive(event("B", 2));
+  notices.receive(event("C", 3));
+  notices.receive(event("C", 2, true));
+  expect(dismiss).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(901);
+  expect(show.mock.calls).toHaveLength(2);
+  expect(show).toHaveBeenLastCalledWith(event("B", 2), 2);
+  notices.receive(event("A", 1, true));
+  expect(dismiss).not.toHaveBeenCalled();
+  notices.receive(event("B", 0, true));
+  expect(dismiss).toHaveBeenCalledExactlyOnceWith("notice-B");
+});
+
+it("断线或开启勿扰清除已展示与延时提示", () => {
+  vi.useFakeTimers();
+  const show = vi.fn(() => true), dismiss = vi.fn();
+  const notices = new WaitingNotices(show, dismiss);
+  notices.receive(event("A", 1));
+  notices.receive(event("B", 2));
+  notices.clear();
+  vi.advanceTimersByTime(901);
+  expect(show).toHaveBeenCalledTimes(1);
+  expect(dismiss).toHaveBeenCalledExactlyOnceWith("notice-A");
+});
