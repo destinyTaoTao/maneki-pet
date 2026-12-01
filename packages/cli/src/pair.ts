@@ -1,4 +1,3 @@
-import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
 import {
@@ -12,14 +11,7 @@ import {
   type ExternalScope,
 } from "@maneki-pet/runtime/client-management";
 import { cliInvocation } from "./invocation.js";
-
-export function defaultConfigDir(): string {
-  if (process.env.MANEKI_CONFIG_DIR) return process.env.MANEKI_CONFIG_DIR;
-  if (process.platform === "win32" && process.env.APPDATA) {
-    return join(process.env.APPDATA, "com.manekipet.desktop", "runtime");
-  }
-  return join(homedir(), ".maneki-pet", "runtime");
-}
+import { defaultConfigDir } from "./client.js";
 
 export function defaultPort(): number {
   const fromEnv = process.env.MANEKI_RUNTIME_PORT;

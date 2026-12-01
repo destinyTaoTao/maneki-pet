@@ -3,12 +3,13 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { startRuntime } from "@maneki-pet/runtime";
 import { clientCredential } from "@maneki-pet/runtime/client-management";
-import { mapClaudeCodeHook, mapCodexHook } from "../src/hooks.js";
+import { ManekiClientError } from "@maneki-pet/sdk";
+import { mapClaudeCodeHook, mapCodexHook, reportHookSession } from "../src/hooks.js";
 
 const execFileAsync = promisify(execFile);
 const CLI_BIN = resolve(import.meta.dirname, "../dist/main.js");
@@ -24,11 +25,29 @@ afterEach(async () => {
 describe("Hook 事件映射", () => {
   it("Claude Code 仅接受等待通知且不转发通知正文", () => {
     const raw = { hook_event_name: "Notification", session_id: "s1", message: "private" };
-    expect(mapClaudeCodeHook({ ...raw, notification_type: "auth_success" })).toBeNull();
-    for (const notification_type of ["permission_prompt", "idle_prompt", "elicitation_dialog", undefined]) {
+    for (const notification_type of ["idle_prompt", "auth_success", undefined, null, ["permission_prompt"]]) {
+      expect(mapClaudeCodeHook({ ...raw, notification_type })).toBeNull();
+    }
+    for (const notification_type of ["permission_prompt", "elicitation_dialog", "elicitation_url_dialog"]) {
       expect(mapClaudeCodeHook({ ...raw, notification_type })).toMatchObject({ phase: "waiting_input", summary: "等待你关注" });
     }
     expect(mapCodexHook(raw)).toBeNull();
+  });
+  it("Claude 正常结束、失败和关闭会话分别上报固定的终态摘要", () => {
+    const raw = { session_id: "s-1", last_assistant_message: "PRIVATE", error_details: "PRIVATE" };
+    expect(mapClaudeCodeHook({ ...raw, hook_event_name: "Stop" })).toMatchObject({ phase: "completed", summary: "本轮任务已完成" });
+    expect(mapClaudeCodeHook({ ...raw, hook_event_name: "StopFailure" })).toMatchObject({ phase: "failed", summary: "本轮任务失败" });
+    expect(mapClaudeCodeHook({ ...raw, hook_event_name: "SessionEnd" })).toMatchObject({ phase: "cancelled", summary: "会话已结束", eventKind: "session_ended" });
+    expect(mapCodexHook({ ...raw, hook_event_name: "SessionEnd" })?.phase).toBe("completed");
+    expect(mapCodexHook({ ...raw, hook_event_name: "StopFailure" })).toBeNull();
+  });
+  it("旧 Runtime 拒绝扩展字段时，用同一会话重发基础关停事件", async () => {
+    const event = mapClaudeCodeHook({ hook_event_name: "SessionEnd", session_id: "fixture", cwd: "/" })!;
+    const reportSession = vi.fn().mockRejectedValueOnce(new ManekiClientError("unknown field", 400)).mockResolvedValue({});
+    await reportHookSession({ reportSession }, event, "/");
+    expect(reportSession).toHaveBeenCalledTimes(2);
+    const { eventKind: _, ...legacy } = event;
+    expect(reportSession.mock.calls.map(([body]) => body)).toEqual([event, legacy]);
   });
   it("正确映射 Claude Code 与 Codex 生命周期事件", () => {
     const waiting = mapClaudeCodeHook({
@@ -85,12 +104,57 @@ describe("Hook 事件映射", () => {
 });
 
 describe("统一 CLI 配对、Hook 上报与单 MCP 桥集成", () => {
-  it("Runtime 离线时 maneki hook 静默退出 0，绝不阻塞宿主", async () => {
+  it("缺少凭证时 maneki hook 静默退出 0", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "maneki-hook-no-credential-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
     const { stdout, stderr } = await execFileAsync(process.execPath, [CLI_BIN, "hook", "codex", JSON.stringify({ type: "agent-turn-complete" })], {
-      env: { ...process.env, MANEKI_TOKEN_FILE: "" },
+      env: { ...process.env, MANEKI_TOKEN_FILE: "", MANEKI_CONFIG_DIR: dir },
     });
     expect(stdout).toBe("");
     expect(stderr).toBe("");
+    expect(readdirSync(join(dir, "hook-diagnostics", "codex"))).toEqual(["missing_credential"]);
+  });
+
+  it("大 Hook 的元数据可以在正文后；超限整条丢弃，在本机核对原因", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "maneki-hook-input-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const runtime = await startRuntime({ configDir: dir, port: 0, notifier: { notify: async () => ({ status: "accepted" }) } });
+    cleanups.push(() => runtime.stop());
+    const env = { ...process.env, MANEKI_RUNTIME_PORT: String(runtime.port), MANEKI_CONFIG_DIR: dir, CLAUDE_CONFIG_DIR: join(dir, "host") };
+    await execFileAsync(process.execPath, [CLI_BIN, "setup", "claude-code"], { env });
+    const tokenFile = join(dir, "clients", "claude-code-watchdog.json");
+    const send = (input: string) => new Promise<void>((resolveHook, rejectHook) => {
+      const child = execFile(process.execPath, [CLI_BIN, "hook", "claude-code", "--token-file", tokenFile], { env, timeout: 3000 },
+        (error, stdout, stderr) => {
+          if (error || stdout || stderr) rejectHook(error ?? new Error("Hook 未静默退出"));
+          else resolveHook();
+        });
+      child.stdin!.on("error", (error: NodeJS.ErrnoException) => { if (error.code !== "EPIPE") rejectHook(error); });
+      child.stdin!.end(input);
+    });
+    const raw = { hook_event_name: "PostToolUse", session_id: "large", cwd: "C:/projects/fixture", tool_name: "Read" };
+    const secret = "PRIVATE_FIXTURE".repeat(4096);
+    const snapshot = () => runtime.observations.snapshot().flatMap((source) => source.sessions);
+    await send(JSON.stringify({ tool_response: { text: secret }, ...raw }));
+    expect(snapshot()).toContainEqual(expect.objectContaining({ sessionId: "large", phase: "working", summary: "使用工具 Read" }));
+    await send(JSON.stringify({ ...raw, hook_event_name: "Stop", last_assistant_message: secret }).padEnd(1024 * 1024, " "));
+    await send(JSON.stringify({ ...raw, hook_event_name: "Notification", notification_type: "idle_prompt" }));
+    expect(snapshot()).toContainEqual(expect.objectContaining({ sessionId: "large", phase: "completed" }));
+    expect(JSON.stringify(snapshot())).not.toContain("PRIVATE_FIXTURE");
+
+    // 输入有效且可解析的前缀已经包含全部字段，填充空白后才越过上限。
+    const prefix = JSON.stringify({ ...raw, session_id: "oversize", tool_response: secret });
+    await send(prefix.padEnd(1024 * 1024 + 1, " "));
+    expect(snapshot().some((session) => session.sessionId === "oversize")).toBe(false);
+    const diagnostic = join(dir, "hook-diagnostics", "claude-code");
+    expect(readdirSync(diagnostic)).toEqual(["input_too_large"]);
+    expect(readFileSync(join(diagnostic, "input_too_large"))).toHaveLength(0);
+    const check = await execFileAsync(process.execPath, [CLI_BIN, "setup", "claude-code", "--check"], { env });
+    expect(check.stdout).toContain("input_too_large");
+    expect(check.stdout).not.toContain("PRIVATE_FIXTURE");
+    await runtime.stop();
+    await send(JSON.stringify(raw));
+    expect(readFileSync(join(diagnostic, "report_failed"))).toHaveLength(0);
   });
 
   it("一条命令配对后，统一 MCP 桥按 scope 暴露工具并打通全链路", async () => {
@@ -121,7 +185,7 @@ describe("统一 CLI 配对、Hook 上报与单 MCP 桥集成", () => {
     const reportHook = (host: string, payload: Record<string, unknown>) =>
       new Promise<void>((resolveHook, rejectHook) => {
         const child = execFile(process.execPath, [CLI_BIN, "hook", host, "--token-file", watchCred.tokenFile], {
-          env: { ...process.env, MANEKI_TOKEN_FILE: "unused-inherited-credential.json" },
+          env: { ...process.env, MANEKI_CONFIG_DIR: dir, MANEKI_TOKEN_FILE: "unused-inherited-credential.json" },
           timeout: 3000,
         }, (error) => error ? rejectHook(error) : resolveHook());
         child.stdin!.end(JSON.stringify(payload));
@@ -138,7 +202,7 @@ describe("统一 CLI 配对、Hook 上报与单 MCP 桥集成", () => {
     await execFileAsync(process.execPath, [
       CLI_BIN, "hook", "codex", "--token-file", watchCred.tokenFile,
       JSON.stringify({ type: "agent-turn-complete", "thread-id": "notify-1", cwd: "C:/src/notify" }),
-    ], { env: { ...process.env, MANEKI_TOKEN_FILE: "" } });
+    ], { env: { ...process.env, MANEKI_CONFIG_DIR: dir, MANEKI_TOKEN_FILE: "" } });
     expect(runtime.observations.snapshot().flatMap((source) => source.sessions)).toContainEqual(
       expect.objectContaining({ sessionId: "notify-1", phase: "completed", projectParent: "src" }),
     );
@@ -276,7 +340,8 @@ it.each([
   expect(JSON.parse(installed).hooks.Stop[1].hooks[0].command).toContain(" --maneki-managed");
   const backup = readdirSync(hostDir).find((file) => file.endsWith(".bak"))!;
   expect(readFileSync(join(hostDir, backup), "utf8")).toBe(original);
-  expect((await run("--check")).stdout).toContain("7/7");
+  const coverage = host === "claude-code" ? "8/8" : "7/7";
+  expect((await run("--check")).stdout).toContain(coverage);
   await run();
   expect(readFileSync(settings, "utf8")).toBe(installed);
   expect(readdirSync(hostDir).filter((file) => file.endsWith(".bak"))).toHaveLength(1);
@@ -285,7 +350,7 @@ it.each([
   mixed.hooks.PreToolUse[0].hooks.push(custom.hooks[0]);
   const mixedConfig = JSON.stringify(mixed, null, 2) + "\n";
   writeFileSync(settings, mixedConfig);
-  expect((await run("--check")).stdout).toContain("7/7");
+  expect((await run("--check")).stdout).toContain(coverage);
   await run();
   expect(readFileSync(settings, "utf8")).toBe(mixedConfig);
   if (host === "codex") {

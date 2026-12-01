@@ -1,4 +1,14 @@
 import { createManekiClient, ManekiClientError, type ManekiClient } from "@maneki-pet/sdk";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+export function defaultConfigDir(): string {
+  if (process.env.MANEKI_CONFIG_DIR) return process.env.MANEKI_CONFIG_DIR;
+  if (process.platform === "win32" && process.env.APPDATA) {
+    return join(process.env.APPDATA, "com.manekipet.desktop", "runtime");
+  }
+  return join(homedir(), ".maneki-pet", "runtime");
+}
 
 export function safeError(error: unknown): string {
   if (error instanceof ManekiClientError) return error.message;

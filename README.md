@@ -67,17 +67,21 @@ node $cli setup codex --check
 
 ### Claude Code 手动配置
 
-运行 `node $cli pair claude-code --preset watchdog`。将以下配置合入本机的 `~/.claude/settings.json`，将 CLI 与配对输出的 `tokenFile` 替换为实际路径。Hook 读取宿主标准输入中的事件。`Notification` 只上报等待类通知。已使用 `setup` 的用户可跳过手动配置。
+运行 `node $cli pair claude-code --preset watchdog`。将以下配置合入本机的 `~/.claude/settings.json`，将 CLI 与配对输出的 `tokenFile` 替换为实际路径。已使用 `setup` 的用户可跳过手动配置，旧配置重新执行 `setup claude-code` 即可补上 `StopFailure`。
+
+当 Claude 请求权限、调用 `AskUserQuestion` 或打开 MCP 输入对话框时，小招显示等待。`Stop` 表示本轮完成，后续空闲通知保持原状态。`StopFailure` 表示本轮失败，关闭会话会清除尚未结束的活动状态。Hook 从标准输入接收最多 1 MiB 的 JSON，只上报会话、项目、阶段等元数据。超限整条丢弃，可用 `setup claude-code --check` 查看最近一次丢弃的时间和原因。 [Claude Code Hooks 参考](https://code.claude.com/docs/en/hooks)
 
 ```json
 {
   "hooks": {
     "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "node C:/src/maneki-pet/packages/cli/dist/main.js hook claude-code --token-file C:/Users/you/AppData/Roaming/com.manekipet.desktop/runtime/clients/claude-code.json"}]}],
-    "PreToolUse": [{"hooks": [{"type": "command", "command": "node C:/src/maneki-pet/packages/cli/dist/main.js hook claude-code --token-file C:/Users/you/AppData/Roaming/com.manekipet.desktop/runtime/clients/claude-code.json"}]}],
+    "PreToolUse": [{"matcher": "^AskUserQuestion$", "hooks": [{"type": "command", "command": "node C:/src/maneki-pet/packages/cli/dist/main.js hook claude-code --token-file C:/Users/you/AppData/Roaming/com.manekipet.desktop/runtime/clients/claude-code.json"}]}],
     "PermissionRequest": [{"hooks": [{"type": "command", "command": "node C:/src/maneki-pet/packages/cli/dist/main.js hook claude-code --token-file C:/Users/you/AppData/Roaming/com.manekipet.desktop/runtime/clients/claude-code.json"}]}],
     "PostToolUse": [{"hooks": [{"type": "command", "command": "node C:/src/maneki-pet/packages/cli/dist/main.js hook claude-code --token-file C:/Users/you/AppData/Roaming/com.manekipet.desktop/runtime/clients/claude-code.json"}]}],
     "Notification": [{"hooks": [{"type": "command", "command": "node C:/src/maneki-pet/packages/cli/dist/main.js hook claude-code --token-file C:/Users/you/AppData/Roaming/com.manekipet.desktop/runtime/clients/claude-code.json"}]}],
-    "Stop": [{"hooks": [{"type": "command", "command": "node C:/src/maneki-pet/packages/cli/dist/main.js hook claude-code --token-file C:/Users/you/AppData/Roaming/com.manekipet.desktop/runtime/clients/claude-code.json"}]}]
+    "Stop": [{"hooks": [{"type": "command", "command": "node C:/src/maneki-pet/packages/cli/dist/main.js hook claude-code --token-file C:/Users/you/AppData/Roaming/com.manekipet.desktop/runtime/clients/claude-code.json"}]}],
+    "StopFailure": [{"hooks": [{"type": "command", "command": "node C:/src/maneki-pet/packages/cli/dist/main.js hook claude-code --token-file C:/Users/you/AppData/Roaming/com.manekipet.desktop/runtime/clients/claude-code.json"}]}],
+    "SessionEnd": [{"hooks": [{"type": "command", "command": "node C:/src/maneki-pet/packages/cli/dist/main.js hook claude-code --token-file C:/Users/you/AppData/Roaming/com.manekipet.desktop/runtime/clients/claude-code.json"}]}]
   }
 }
 ```

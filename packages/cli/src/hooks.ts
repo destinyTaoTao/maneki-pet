@@ -11,8 +11,10 @@ import {
 } from "@maneki-pet/core";
 import { ManekiClientError, type ManekiClient } from "@maneki-pet/sdk";
 import { createCliClient } from "./client.js";
+import { recordHookDrop } from "./hook-diagnostics.js";
 
 const HOOK_TIMEOUT_MS = 1_500;
+const HOOK_MAX_BYTES = 1024 * 1024;
 export const codexMcpHook = {
   type: "mcp_tool",
   server: "maneki-watchdog",
@@ -21,14 +23,15 @@ export const codexMcpHook = {
   timeout: 1,
 } as const;
 
-async function readStdin(maxBytes = 32 * 1024): Promise<string> {
+/** null 表示整条输入超限；任何前缀都不能作为完整事件解析。 */
+async function readStdin(): Promise<string | null> {
   if (process.stdin.isTTY) return "";
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of process.stdin) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.length;
-    if (total > maxBytes) break;
+    if (total > HOOK_MAX_BYTES) return null;
     chunks.push(buf);
   }
   return Buffer.concat(chunks).toString("utf8").trim();
@@ -85,8 +88,8 @@ function mapLifecycleHook(host: "claude-code" | "codex", raw: Record<string, unk
       summary = cleanText(raw.tool_name) ? `等待确认 ${cleanText(raw.tool_name)}` : "等待权限确认";
       break;
     case "Notification": {
-      if (host !== "claude-code" || (raw.notification_type !== undefined &&
-        !["permission_prompt", "idle_prompt", "elicitation_dialog"].includes(String(raw.notification_type)))) return null;
+      if (host !== "claude-code" || typeof raw.notification_type !== "string" ||
+        !["permission_prompt", "elicitation_dialog", "elicitation_url_dialog"].includes(raw.notification_type)) return null;
       phase = "waiting_input";
       summary = "等待你关注";
       break;
@@ -96,9 +99,17 @@ function mapLifecycleHook(host: "claude-code" | "codex", raw: Record<string, unk
       summary = "本轮已中断";
       break;
     case "Stop":
-    case "SessionEnd":
       phase = "completed";
-      summary = eventName === "SessionEnd" ? "会话已结束" : "本轮任务已完成";
+      summary = "本轮任务已完成";
+      break;
+    case "StopFailure":
+      if (host !== "claude-code") return null;
+      phase = "failed";
+      summary = "本轮任务失败";
+      break;
+    case "SessionEnd":
+      phase = host === "claude-code" ? "cancelled" : "completed";
+      summary = "会话已结束";
       break;
     default:
       return null;
@@ -109,6 +120,7 @@ function mapLifecycleHook(host: "claude-code" | "codex", raw: Record<string, unk
     sessionId: safeSessionId(raw.session_id, host),
     projectName: projectFromCwd(raw.cwd),
     phase,
+    ...(host === "claude-code" && eventName === "SessionEnd" ? { eventKind: "session_ended" as const } : {}),
     ...(summary ? { summary } : {}),
     observedAt: now,
   };
@@ -136,19 +148,22 @@ export function mapCodexHook(raw: Record<string, unknown>, now = Date.now()): Se
 }
 
 export async function reportHookSession(
-  client: ManekiClient,
+  client: Pick<ManekiClient, "reportSession">,
   event: SessionObservationEventInput,
   cwd: unknown,
   signal?: AbortSignal,
 ): Promise<void> {
   const projectParent = observationProjectParent(cwd);
-  if (projectParent) {
+  if (projectParent || event.eventKind) {
     try {
-      await client.reportSession({ ...event, projectParent }, signal);
+      await client.reportSession({ ...event, ...(projectParent ? { projectParent } : {}) }, signal);
       return;
     } catch (error) {
       if (!(error instanceof ManekiClientError) || error.status !== 400) throw error;
-      // 旧 Runtime 严格拒绝未知字段，退回原始协议。
+      // 旧 Runtime 严格拒绝未知字段，仅再发送一次基础事件。
+      const { eventKind: _kind, projectParent: _parent, ...legacy } = event;
+      await client.reportSession(legacy, signal);
+      return;
     }
   }
   await client.reportSession(event, signal);
@@ -166,6 +181,7 @@ export async function runHookCommand(argv: string[]): Promise<void> {
   }
   // 与传输超时独立，覆盖未结束的 stdin 以及本地凭证读取。
   const deadline = setTimeout(() => process.exit(0), HOOK_TIMEOUT_MS);
+  let failure: "invalid_input" | "report_failed" = "invalid_input";
   try {
     const { values, positionals } = parseArgs({
       args: argv.slice(1),
@@ -173,20 +189,34 @@ export async function runHookCommand(argv: string[]): Promise<void> {
       options: { "token-file": { type: "string" }, "maneki-managed": { type: "boolean" } },
     });
     const tokenFile = values["token-file"] ?? process.env.MANEKI_TOKEN_FILE;
-    if (!tokenFile || positionals.length > (target === "codex" ? 1 : 0)) return;
+    if (!tokenFile) {
+      await recordHookDrop(target, "missing_credential");
+      return;
+    }
+    if (positionals.length > (target === "codex" ? 1 : 0)) {
+      await recordHookDrop(target, "invalid_input");
+      return;
+    }
     const rawText = positionals[0] ?? await readStdin();
-    if (!rawText) return;
+    if (rawText === null || (positionals.length && Buffer.byteLength(rawText) > HOOK_MAX_BYTES)) {
+      await recordHookDrop(target, "input_too_large");
+      return;
+    }
     const parsed = JSON.parse(rawText) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      await recordHookDrop(target, "invalid_input");
+      return;
+    }
     const event =
       target === "claude-code"
         ? mapClaudeCodeHook(parsed as Record<string, unknown>)
         : mapCodexHook(parsed as Record<string, unknown>);
     if (!event) return;
+    failure = "report_failed";
     const client = createCliClient({ tokenFile, timeoutMs: HOOK_TIMEOUT_MS });
     await reportHookSession(client, event, (parsed as Record<string, unknown>).cwd);
   } catch {
-    // 静默降级，宿主继续原流程。
+    await recordHookDrop(target, failure);
   } finally {
     clearTimeout(deadline);
   }

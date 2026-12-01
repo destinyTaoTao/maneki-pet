@@ -6,7 +6,9 @@ import { parseArgs } from "node:util";
 import { clientCredential } from "@maneki-pet/runtime/client-management";
 import { codexMcpHook } from "./hooks.js";
 import { cliInvocation, isInstalledInvocation } from "./invocation.js";
-import { defaultConfigDir, defaultPort } from "./pair.js";
+import { defaultConfigDir } from "./client.js";
+import { latestHookDrop } from "./hook-diagnostics.js";
+import { defaultPort } from "./pair.js";
 
 type Host = "claude-code" | "codex";
 type JsonObject = Record<string, unknown>;
@@ -70,7 +72,7 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
   const config = original ? object(JSON.parse(original.toString("utf8").replace(/^﻿/, ""))) : {};
   const hooks = Object.hasOwn(config, "hooks") ? object(config.hooks) : {};
   const events = ["UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "Stop", "SessionEnd",
-    host === "claude-code" ? "Notification" : "Interrupt"];
+    ...(host === "claude-code" ? ["Notification", "StopFailure"] : ["Interrupt"])];
 
   const install = !values.check && !values.uninstall;
   const configDir = defaultConfigDir();
@@ -164,6 +166,8 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
 
   if (values.check) {
     process.stdout.write(`${path}：已配置 ${installedEvents}/${events.length} 个 Maneki Hook。\n`);
+    const diagnostic = await latestHookDrop(host);
+    if (diagnostic) process.stdout.write(`${diagnostic}\n`);
     if (usesMcpPostTool) process.stdout.write("Codex PostToolUse 使用 maneki-watchdog MCP。\n");
     if (legacyPreToolUse) process.stdout.write(`检测到旧版 Maneki PreToolUse，请重新执行 setup ${host}。\n`);
     if (installedEvents !== events.length || legacyPreToolUse) process.exitCode = 1;
