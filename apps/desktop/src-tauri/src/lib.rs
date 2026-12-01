@@ -332,6 +332,8 @@ pub fn run() {
             autostart::autostart_enabled,
             autostart::set_autostart,
             assistant_control::setup_watchdog,
+            assistant_control::watchdog_status,
+            assistant_control::uninstall_watchdog,
             assistant_control::bot_mcp_config,
             session_return::can_return_to_codex,
             session_return::return_to_codex,

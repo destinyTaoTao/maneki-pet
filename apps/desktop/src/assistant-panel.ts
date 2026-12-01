@@ -13,6 +13,14 @@ import "./assistant.css";
 import "./pet-settings.css";
 
 type Tab = "sessions" | "agenda" | "settings";
+interface WatchdogStatus {
+  configured: boolean;
+  installedEvents: number;
+  totalEvents: number;
+  legacyPreToolUse: boolean;
+  mode: "command" | "mcp" | null;
+  lastDrop: { at: string; reason: keyof typeof t.dropReasons } | null;
+}
 interface CompanionDisplay {
   onEvent(event: runtime.RuntimeEvent): void;
   onReady(ready: runtime.WsReady): void;
@@ -78,6 +86,7 @@ export function createAssistantPanel(
   const heading = el("strong", t.title);
   const close = button(t.close, onClose);
   header.append(heading, button(t.reload, () => void perform(async () => {
+    if (tab === "settings" && !connections.hidden) void refreshWatchdogs();
     await connect(true);
     await refreshVisible();
   })), close);
@@ -112,7 +121,7 @@ export function createAssistantPanel(
     content.scrollTop = 0;
     for (const [key, view] of views) view.hidden = key !== name;
     for (const [key, tabButton] of tabButtons) tabButton.setAttribute("aria-pressed", String(key === name));
-
+    if (name === "settings" && !connections.hidden) void refreshWatchdogs();
   }
 
   const commandForm = el("form");
@@ -422,8 +431,8 @@ export function createAssistantPanel(
     if (!rows.length) {
       view.append(el("p", snapshot ? t.noSessions : t.loading));
       if (snapshot && isTauriRuntime()) view.append(button(t.openConnections, () => {
-        selectTab("settings");
         selectCategory("connections");
+        selectTab("settings");
         if (token) void perform(refreshSettings);
       }));
     }
@@ -528,14 +537,57 @@ export function createAssistantPanel(
     invoke<T>(command, args).catch((error: unknown) => {
       throw new AssistantClientError(typeof error === "string" && Object.hasOwn(t.errors, error) ? error : "runtime_unavailable");
     });
-  const codexSetup = button(t.setupCodex, () => runOnboarding(async () => {
-    await onboarding("setup_watchdog", { host: "codex" });
-    return t.codexSetupDone;
-  }));
-  const claudeSetup = button(t.setupClaudeCode, () => runOnboarding(async () => {
-    await onboarding("setup_watchdog", { host: "claude-code" });
-    return t.claudeSetupDone;
-  }));
+  const watchdogs = (["codex", "claude-code"] as const).map((host) => {
+    const name = observationHostLabel[host];
+    const card = el("article");
+    const status = el("p", t.checkingHooks);
+    const diagnostic = el("small");
+    const installLabel = host === "codex" ? t.setupCodex : t.setupClaudeCode;
+    const setup = button(installLabel, () => runOnboarding(async () => {
+      await onboarding("setup_watchdog", { host });
+      return host === "codex" ? t.codexSetupDone : t.claudeSetupDone;
+    }));
+    const remove = button(t.removeHooks(name), () => runOnboarding(async () => {
+      await onboarding("uninstall_watchdog", { host });
+      return t.hooksRemoved;
+    }));
+    remove.hidden = true;
+    setup.disabled = true;
+    card.append(el("strong", name), status, diagnostic, setup, remove);
+    return { host, name, card, status, diagnostic, setup, remove, installLabel, readable: false };
+  });
+  let watchdogRead = 0;
+  async function refreshWatchdogs(): Promise<void> {
+    if (integrations.hidden) return;
+    const generation = ++watchdogRead;
+    await Promise.all(watchdogs.map(async (row) => {
+      row.readable = false;
+      row.setup.disabled = row.remove.disabled = true;
+      row.status.textContent = t.checkingHooks;
+      row.diagnostic.textContent = "";
+      try {
+        const state = await onboarding<WatchdogStatus>("watchdog_status", { host: row.host });
+        if (generation !== watchdogRead || disposed) return;
+        const managed = state.installedEvents > 0 || state.legacyPreToolUse;
+        row.status.textContent = [
+          managed ? t.hookCount(state.configured, state.installedEvents, state.totalEvents) : t.noHooks,
+          state.mode && (state.mode === "mcp" ? t.mcpMode : t.commandMode),
+          state.legacyPreToolUse && t.legacyHooks,
+        ].filter(Boolean).join(" · ");
+        if (state.lastDrop) {
+          row.diagnostic.textContent = `${t.lastHookDrop} ${new Date(state.lastDrop.at).toLocaleString("zh-CN")} · ${t.dropReasons[state.lastDrop.reason]}`;
+        }
+        row.setup.textContent = managed ? t.updateHooks(row.name) : row.installLabel;
+        row.remove.hidden = !managed;
+        row.readable = true;
+      } catch (error) {
+        if (generation !== watchdogRead || disposed) return;
+        row.status.textContent = (error instanceof AssistantClientError && t.errors[error.code]) || t.errors.watchdog_status_failed!;
+        row.remove.hidden = true;
+      }
+      row.setup.disabled = row.remove.disabled = onboardingPending || !row.readable;
+    }));
+  }
   const botLabel = el("label", t.botName);
   const botName = el("input");
   botName.type = "text";
@@ -555,7 +607,7 @@ export function createAssistantPanel(
     }
     return t.botConfigCopied;
   }));
-  const integrationControls = [codexSetup, claudeSetup, botName, copyBot];
+  const integrationControls = [botName, copyBot, ...watchdogs.flatMap(({ setup, remove }) => [setup, remove])];
   let onboardingPending = false;
   function runOnboarding(action: () => Promise<string>): void {
     if (onboardingPending) return;
@@ -566,14 +618,15 @@ export function createAssistantPanel(
       try {
         notice.textContent = await action();
       } finally {
-        await refreshSettings().catch(() => undefined);
+        await Promise.all([refreshWatchdogs(), refreshSettings().catch(() => undefined)]);
       }
     }).finally(() => {
       onboardingPending = false;
       for (const control of integrationControls) control.disabled = false;
+      for (const row of watchdogs) row.setup.disabled = row.remove.disabled = !row.readable;
     });
   }
-  integrations.append(el("h2", t.integrations), el("p", t.integrationHint), codexSetup, claudeSetup, botLabel, copyBot);
+  integrations.append(el("h2", t.integrations), el("p", t.integrationHint), ...watchdogs.map(({ card }) => card), botLabel, copyBot);
   const partners = el("div");
   const appearanceBlock = el("section");
   appearanceBlock.className = "assistant-appearance";
@@ -608,6 +661,7 @@ export function createAssistantPanel(
       categoryButtons[index]!.setAttribute("aria-pressed", String(item.id === id));
     });
     content.scrollTop = 0;
+    if (id === "connections" && tab === "settings") void refreshWatchdogs();
   }
   const categoryButtons = sections.map(({ section, label, id }) => {
     const choice = button(label, () => selectCategory(id));

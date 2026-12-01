@@ -7,7 +7,7 @@ import { clientCredential } from "@maneki-pet/runtime/client-management";
 import { codexMcpHook } from "./hooks.js";
 import { cliInvocation, isInstalledInvocation } from "./invocation.js";
 import { defaultConfigDir } from "./client.js";
-import { latestHookDrop } from "./hook-diagnostics.js";
+import { dropReasons, latestHookDrop } from "./hook-diagnostics.js";
 import { defaultPort } from "./pair.js";
 
 type Host = "claude-code" | "codex";
@@ -58,13 +58,13 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
   const { values, positionals: [host, ...rest] } = parseArgs({
     args: argv,
     allowPositionals: true,
-    options: { uninstall: { type: "boolean" }, check: { type: "boolean" }, "post-tool-use": { type: "string" } },
+    options: { uninstall: { type: "boolean" }, check: { type: "boolean" }, json: { type: "boolean" }, "post-tool-use": { type: "string" } },
   });
   const postToolMode = values["post-tool-use"];
-  if ((host !== "claude-code" && host !== "codex") || rest.length || (values.uninstall && values.check) ||
+  if ((host !== "claude-code" && host !== "codex") || rest.length || (values.uninstall && values.check) || (values.json && !values.check) ||
       (postToolMode !== undefined && (host !== "codex" || values.uninstall || values.check ||
         (postToolMode !== "command" && postToolMode !== "mcp")))) {
-    throw new Error("用法：maneki setup <claude-code|codex> [--uninstall|--check|--post-tool-use <command|mcp>]");
+    throw new Error("用法：maneki setup <claude-code|codex> [--uninstall|--check [--json]|--post-tool-use <command|mcp>]");
   }
 
   const path = hostConfig(host);
@@ -120,6 +120,7 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
   let installedEvents = 0;
   let legacyPreToolUse = false;
   let usesMcpPostTool = false;
+  let mode: "command" | "mcp" | null = null;
   const cleaned = { ...hooks };
   for (const event of events) {
     const matcher = event === "PreToolUse" ? QUESTION_MATCHER[host] : undefined;
@@ -159,18 +160,27 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
       return [{ ...entry, ...(matcher ? { matcher } : {}), hooks: handlers }];
     });
     if (configured) installedEvents++;
+    if (event === "PostToolUse" && configured) mode = usesMcpPostTool ? "mcp" : "command";
     if (eventReplacement && !replaced) remaining.push({ ...(matcher ? { matcher } : {}), hooks: [eventReplacement] });
     if (remaining.length) cleaned[event] = remaining;
     else delete cleaned[event];
   }
 
   if (values.check) {
+    const configured = installedEvents === events.length && !legacyPreToolUse;
+    if (values.json) {
+      const lastDrop = await latestHookDrop(host);
+      process.stdout.write(JSON.stringify({ configured, installedEvents, totalEvents: events.length, legacyPreToolUse, mode, lastDrop }) + "\n");
+      return;
+    }
     process.stdout.write(`${path}：已配置 ${installedEvents}/${events.length} 个 Maneki Hook。\n`);
-    const diagnostic = await latestHookDrop(host);
-    if (diagnostic) process.stdout.write(`${diagnostic}\n`);
+    try {
+      const drop = await latestHookDrop(host);
+      if (drop) process.stdout.write(`最近一次丢弃（${drop.at}）：${dropReasons[drop.reason]}（${drop.reason}）。\n`);
+    } catch { process.stdout.write("无法读取 Hook 诊断。\n"); }
     if (usesMcpPostTool) process.stdout.write("Codex PostToolUse 使用 maneki-watchdog MCP。\n");
     if (legacyPreToolUse) process.stdout.write(`检测到旧版 Maneki PreToolUse，请重新执行 setup ${host}。\n`);
-    if (installedEvents !== events.length || legacyPreToolUse) process.exitCode = 1;
+    if (!configured) process.exitCode = 1;
     return;
   }
   if (values.uninstall && !installedEvents && !legacyPreToolUse) {

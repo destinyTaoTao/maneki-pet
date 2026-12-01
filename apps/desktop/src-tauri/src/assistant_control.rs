@@ -26,17 +26,41 @@ pub(crate) enum WatchdogHost {
     ClaudeCode,
 }
 
+impl WatchdogHost {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::ClaudeCode => "claude-code",
+        }
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn setup_watchdog(host: WatchdogHost) -> Result<(), String> {
-    let host = match host {
-        WatchdogHost::Codex => "codex",
-        WatchdogHost::ClaudeCode => "claude-code",
-    };
     tauri::async_runtime::spawn_blocking(move || {
-        installed_cli(&["setup", host], "watchdog_setup_failed").map(|_| ())
+        installed_cli(&["setup", host.as_str()], "watchdog_setup_failed").map(|_| ())
     })
     .await
     .map_err(|_| "watchdog_setup_failed".to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn watchdog_status(host: WatchdogHost) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let output = installed_cli(&["setup", host.as_str(), "--check", "--json"], "watchdog_status_failed")?;
+        serde_json::from_str(&output).map_err(|_| "watchdog_status_failed".to_string())
+    })
+    .await
+    .map_err(|_| "watchdog_status_failed".to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn uninstall_watchdog(host: WatchdogHost) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        installed_cli(&["setup", host.as_str(), "--uninstall"], "watchdog_uninstall_failed").map(|_| ())
+    })
+    .await
+    .map_err(|_| "watchdog_uninstall_failed".to_string())?
 }
 
 #[tauri::command]

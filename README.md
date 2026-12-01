@@ -6,7 +6,7 @@ Maneki（小招）是 Windows 本机的多 Agent 守夜人。接入 Claude Code�
 
 已配对的本机 Bot 也能共用小招的桌面形象，通过 MCP 显示气泡、播放动作、查简报或安排提醒。桌宠内还可管理个人待办与提醒。
 
-已有 Windows 安装包时，在小招的「设置与形象」中打开「连接」，接入 Codex、Claude Code 或复制 Bot MCP 配置。命令行备选入口见 [安装版接入指南](docs/install-windows.md)。
+已有 Windows 安装包时，从空守夜看板点击「前往接入宿主」，或打开「设置与形象 → 连接」。这里可查看 Codex、Claude Code 的 Hook 配置和最近丢弃原因，更新或移除托管 Hook，也可复制 Bot MCP 配置。命令行备选入口见 [安装版接入指南](docs/install-windows.md)。
 
 ## 从源码启动
 

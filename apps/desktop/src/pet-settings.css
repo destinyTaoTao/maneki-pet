@@ -167,6 +167,7 @@
 .companion-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
 .pet-preferences p:empty { display: none; }
 .pet-connections { overflow-wrap: anywhere; }
+.pet-connections article small:not(:empty) { display: block; margin-bottom: 6px; }
 .pet-connections p, .pet-preferences p { color: var(--muted); font-size: 13px; }
 .pet-connections h2 { margin: 18px 0 6px; }
 .pet-connections h2:first-child { margin-top: 0; }

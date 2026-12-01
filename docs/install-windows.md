@@ -17,7 +17,9 @@ Maneki 在 Windows 10/11 x64 上使用 WebView2。安装器提供桌宠与本机
 & "$env:LOCALAPPDATA\Maneki\maneki.cmd" setup claude-code
 ```
 
-Codex 需要在 `/hooks` 中审阅并信任新增或变更的 Hook。在命令末尾追加 `--check` 可核对配置。已接入旧版的用户可重新执行相应宿主的 `setup`，将 Maneki 托管的前置工具 Hook 收窄到提问。运行前会备份原配置。安装版的 `args` 命令 Hook 已在 Claude Code `2.1.332` 验证。
+「连接」显示每个宿主在本机已配置的 Hook 数量、工具完成上报模式和最近一次丢弃原因。部分配置或旧版配置可点击更新。「移除」只清除对应宿主的 Maneki 托管 Hook，保留配对凭证及其他 Hook。手工修改配置后可点「重新读取」。
+
+Codex 需要在 `/hooks` 中审阅并信任新增或变更的 Hook。在命令末尾追加 `--check` 可核对配置；脚本可用 `--check --json` 读取同一状态。已接入旧版的用户可重新执行相应宿主的 `setup`，将 Maneki 托管的前置工具 Hook 收窄到提问。运行前会备份原配置。安装版的 `args` 命令 Hook 已在 Claude Code `2.1.332` 验证。
 
 以下命令为本机 Bot 单独配对，并将 stdio MCP 配置复制到剪贴板。请为不同 Bot 使用不同名称。省略 `| Set-Clipboard` 可直接查看配置。
 

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { defaultConfigDir } from "./client.js";
 
 type HookHost = "claude-code" | "codex";
-const dropReasons = {
+export const dropReasons = {
   input_too_large: "输入超过 1 MiB",
   invalid_input: "输入格式无效",
   missing_credential: "未配置凭证路径",
@@ -28,15 +28,15 @@ export async function recordHookDrop(host: HookHost, reason: DropReason): Promis
   }
 }
 
-export async function latestHookDrop(host: HookHost): Promise<string | undefined> {
+export async function latestHookDrop(host: HookHost): Promise<{ reason: DropReason; at: string } | null> {
   let latest: { reason: DropReason; at: Date } | undefined;
   for (const reason of Object.keys(dropReasons) as DropReason[]) {
     try {
       const { mtime } = await stat(join(defaultConfigDir(), "hook-diagnostics", host, reason));
       if (!latest || mtime > latest.at) latest = { reason, at: mtime };
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return "无法读取 Hook 诊断。";
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
   }
-  return latest && `最近一次丢弃（${latest.at.toISOString()}）：${dropReasons[latest.reason]}（${latest.reason}）。`;
+  return latest ? { at: latest.at.toISOString(), reason: latest.reason } : null;
 }

@@ -152,6 +152,11 @@ describe("统一 CLI 配对、Hook 上报与单 MCP 桥集成", () => {
     const check = await execFileAsync(process.execPath, [CLI_BIN, "setup", "claude-code", "--check"], { env });
     expect(check.stdout).toContain("input_too_large");
     expect(check.stdout).not.toContain("PRIVATE_FIXTURE");
+    const json = await execFileAsync(process.execPath, [CLI_BIN, "setup", "claude-code", "--check", "--json"], { env });
+    expect(JSON.parse(json.stdout)).toEqual({
+      configured: true, installedEvents: 8, totalEvents: 8, legacyPreToolUse: false, mode: "command",
+      lastDrop: { at: expect.stringMatching(/^\d{4}-.+Z$/), reason: "input_too_large" },
+    });
     await runtime.stop();
     await send(JSON.stringify(raw));
     expect(readFileSync(join(diagnostic, "report_failed"))).toHaveLength(0);
@@ -330,6 +335,11 @@ it.each([
     env: { ...process.env, CODEX_HOME: hostDir, CLAUDE_CONFIG_DIR: hostDir, MANEKI_RUNTIME_PORT: String(runtime.port), MANEKI_CONFIG_DIR: configDir },
   });
   await expect(run("--check")).rejects.toMatchObject({ code: 1, stdout: expect.stringContaining("旧版") });
+  const status = async () => JSON.parse((await run("--check", "--json")).stdout);
+  const empty = { configured: false, installedEvents: 0, totalEvents: host === "codex" ? 7 : 8, legacyPreToolUse: false, mode: null, lastDrop: null };
+  expect(await status()).toEqual({ ...empty, legacyPreToolUse: true });
+  expect(readdirSync(hostDir)).toEqual([configName]);
+  expect(readFileSync(settings, "utf8")).toBe(original);
   await run();
   const installed = readFileSync(settings, "utf8");
   const { PreToolUse } = JSON.parse(installed).hooks;
@@ -364,6 +374,7 @@ it.each([
       type: "mcp_tool", server: "maneki-watchdog", tool: "maneki_codex_tool_finished", timeout: 1,
     }), customMcp]);
     expect((await run("--check")).stdout).toContain("使用 maneki-watchdog MCP");
+    expect(await status()).toMatchObject({ configured: true, mode: "mcp", installedEvents: 7 });
     await run();
     expect(readFileSync(settings, "utf8")).toBe(fast);
     await run("--post-tool-use", "command");
@@ -371,10 +382,15 @@ it.each([
     await run("--post-tool-use", "mcp");
   }
   await run("--uninstall");
+  expect(await status()).toEqual(empty);
   expect(JSON.parse(readFileSync(settings, "utf8"))).toEqual({
     ...existing, hooks: {
       ...existing.hooks, PreToolUse: [{ matcher: PreToolUse[0].matcher, ...custom }, custom],
       ...(host === "codex" ? { PostToolUse: [{ hooks: [{ type: "mcp_tool", server: "sample", tool: "example" }] }] } : {}),
     },
+  });
+  writeFileSync(settings, "{PRIVATE_HOST_CONTENT}");
+  await expect(run("--check", "--json")).rejects.toMatchObject({
+    code: 1, stdout: "", stderr: "无法读取宿主 Hook 配置或诊断。\n",
   });
 }, 15_000);

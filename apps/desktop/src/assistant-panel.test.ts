@@ -220,7 +220,17 @@ it("设置页按用户点击配置指定宿主并复制命名 Bot 的 MCP 配置
   const writeText = vi.fn().mockResolvedValue(undefined);
   vi.stubGlobal("navigator", { clipboard: { writeText } });
   const config = '{"command":"maneki-runtime.exe","args":["bundle.mjs","mcp"],"env":{"MANEKI_TOKEN_FILE":"fixture.json"}}';
-  invokeNative.mockImplementation(async (command) => command === "bot_mcp_config" ? config : undefined);
+  const empty = { configured: false, installedEvents: 0, totalEvents: 7, legacyPreToolUse: false, mode: null, lastDrop: null };
+  let codexInstalled = false;
+  invokeNative.mockImplementation(async (command, args) => {
+    if (command === "bot_mcp_config") return config;
+    if (command === "watchdog_status") {
+      if (args.host === "claude-code") return { ...empty, totalEvents: 8 };
+      return codexInstalled ? { ...empty, configured: true, installedEvents: 7, mode: "mcp" } : empty;
+    }
+    if (args?.host === "codex") codexInstalled = command === "setup_watchdog";
+    return undefined;
+  });
   const { host, panel } = setup();
   const find = (label: string) => host.all().find((node) => node.textContent === label)!;
   const click = (label: string) => find(label).dispatchEvent(new Event("click"));
@@ -230,16 +240,24 @@ it("设置页按用户点击配置指定宿主并复制命名 Bot 的 MCP 配置
     const sections = host.all().filter((node) =>
       ["assistant-appearance", "pet-preferences", "pet-connections"].includes(node.className));
     expect(sections.map((node) => node.hidden)).toEqual([false, true, true]);
+    expect(invokeNative).not.toHaveBeenCalledWith("watchdog_status", expect.anything());
     click("陪伴");
     expect(sections.map((node) => node.hidden)).toEqual([true, false, true]);
     click("连接");
     expect(sections.map((node) => node.hidden)).toEqual([true, true, false]);
+    await vi.waitFor(() => expect(find("接入 Codex")).toHaveProperty("disabled", false));
     click("接入 Codex");
     click("接入 Claude Code");
     await vi.waitFor(() => expect(host.all().some((node) => node.textContent.includes("/hooks"))).toBe(true));
     expect(invokeNative).toHaveBeenCalledWith("setup_watchdog", { host: "codex" });
     expect(invokeNative).not.toHaveBeenCalledWith("setup_watchdog", { host: "claude-code" });
     await vi.waitFor(() => expect(find("接入 Claude Code")).toHaveProperty("disabled", false));
+    expect(find("已配置 7/7 · MCP 模式")).toBeDefined();
+    expect(find("更新 Codex 配置")).toBeDefined();
+    click("移除 Codex 托管 Hook");
+    await vi.waitFor(() => expect(find("接入 Codex")).toHaveProperty("disabled", false));
+    expect(invokeNative).toHaveBeenCalledWith("uninstall_watchdog", { host: "codex" });
+    expect(find("移除 Codex 托管 Hook").hidden).toBe(true);
     click("接入 Claude Code");
     await vi.waitFor(() => expect(find("复制 Bot MCP 配置")).toHaveProperty("disabled", false));
     expect(invokeNative).toHaveBeenCalledWith("setup_watchdog", { host: "claude-code" });
@@ -254,6 +272,30 @@ it("设置页按用户点击配置指定宿主并复制命名 Bot 的 MCP 配置
     click("复制 Bot MCP 配置");
     await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(config));
     expect(invokeNative).toHaveBeenCalledWith("bot_mcp_config", { name: "local-bot" });
+  } finally { panel.dispose(); }
+});
+
+it("独立展示宿主的读取错误、部分配置和丢弃原因", async () => {
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+  invokeNative.mockImplementation(async (command, args) => {
+    if (command !== "watchdog_status") return;
+    if (args.host === "codex") throw "watchdog_status_failed";
+    return {
+      configured: false, installedEvents: 1, totalEvents: 8, legacyPreToolUse: true, mode: "command",
+      lastDrop: { at: "2026-01-01T00:00:00.000Z", reason: "invalid_input" },
+    };
+  });
+  const { host, panel } = setup();
+  try {
+    await panel.open();
+    host.all().find((node) => node.textContent === "前往接入宿主")!.dispatchEvent(new Event("click"));
+    const find = (text: string) => host.all().find((node) => node.textContent.includes(text));
+    await vi.waitFor(() => expect(find("旧版前置 Hook")).toBeDefined());
+    expect(find("部分配置 1/8")).toBeDefined();
+    expect(find("输入格式无效")).toBeDefined();
+    expect(find("无法读取 Hook 配置")).toBeDefined();
+    expect(find("接入 Codex")).toHaveProperty("disabled", true);
+    expect(find("移除 Claude Code 托管 Hook")?.hidden).toBe(false);
   } finally { panel.dispose(); }
 });
 

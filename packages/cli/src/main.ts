@@ -8,7 +8,7 @@ import { runHookCommand, runReportCommand } from "./hooks.js";
 
 const usage = `Maneki v2 CLI
 用法：
-  maneki setup <claude-code|codex> [--uninstall|--check|--post-tool-use <command|mcp>]
+  maneki setup <claude-code|codex> [--uninstall|--check [--json]|--post-tool-use <command|mcp>]
   maneki pair <name> [--preset watchdog|bot|full | --scopes ...] [--config-dir <dir>] [--port <n>] [--mcp-config] [--unique-name]
   maneki revoke <name|clientId> [--config-dir <dir>] [--port <n>]
   maneki mcp [--codex-hook]
@@ -32,7 +32,11 @@ async function main(): Promise<void> {
   switch (command) {
     case "setup": {
       const { runSetupCommand } = await import("./setup.js");
-      return runSetupCommand(rest);
+      try { return await runSetupCommand(rest); }
+      catch (error) {
+        if (rest.includes("--check") && rest.includes("--json")) throw new Error("无法读取宿主 Hook 配置或诊断。");
+        throw error;
+      }
     }
     case "pair": {
       const { runPairCommand } = await import("./pair.js");
