@@ -97,8 +97,9 @@ Runtime 在内存中维护按 `clientId + sourceId` 隔离的会话观察表，�
 - **事件驱动生命周期（无需 15 秒心跳）**：
   - `thinking` 和 `working` 保留 30 分钟，`waiting_input` 保留 8 小时，终态保留 10 分钟。事件来源只要还有有效会话就在线。
   - 新观测更新阶段；较旧事件不得覆盖新阶段。聚合状态控制持续动画。
-  - 进入等待时按 `(host, sessionId)` 去重，两种上报模式都参与。Runtime 在勿扰关闭时向桌面推送 `observations.waiting`，携带 `host`、`projectName`、`sessionId`、可选 `summary` 与去重后的 `waitingCount`。桌面合并短时间内的提示，招手并显示可打开守夜看板的气泡。聚合状态变化不触发提示。
-  - 桌面通过 `POST /v1/observations/dismiss`（`desktop` scope）提交 `clientId / sourceId / host / sessionId / sequence` 忽略指定观测。若状态已改变则请求冲突。仍处于同一阶段的后续上报不会恢复该条目，阶段变化后重新显示。忽略只影响本机视图、聚合与简报。看板提供复制定位信息与最近一次会话更新的宿主和接收时间。
+  - 等待身份默认由已鉴权的客户端、来源、宿主和会话 ID 组成。仅 Claude Code、Codex、dsh 的规范 UUID 会话可以在同一客户端、profile 和宿主内跨来源合并。聚合优先采用在线来源的最新观测，同一逻辑会话在看板、简报和等待计数中各占一项。项目显示名拒绝路径分隔符及控制字符。
+  - 新等待在勿扰关闭时向桌面发送 observations.waiting，携带 waitingId（供桌面作等值比较的标识）、clientId、sourceId、host、projectName、sessionId、可选 summary 与当前 waitingCount。等待结束、失效或用户标为已看见时，桌面收到 observations.waiting_cleared（同一 waitingId）并撤下对应提示。两类等待消息使用同一授权边界。
+  - 桌面使用 desktop 权限向 /v1/observations/ack 提交 clientId / sourceId / host / sessionId / sequence，标为已看见。已看见保持宿主的等待状态，看板显示 acknowledged，简报仍计入。宿主恢复后的新等待可再次招手。既有 /v1/observations/dismiss 保留隐藏语义。操作应拒绝过时的选择。
 
 ### 4.2 全量快照上报（`POST /v1/observations/sessions`，需 `observe`）
 
@@ -145,7 +146,7 @@ stdio 桥读取 `MANEKI_RUNTIME_URL`（缺省 `http://127.0.0.1:18100`）与 `MA
 - `maneki setup <claude-code|codex>` 使用独立 `observe` 凭证配置用户级 Hook。仅修改各宿主的 JSON Hook 配置，变更前备份原文件，重复执行不产生重复条目。`--uninstall` 移除 Maneki 管理的 Hook，保留配置中其他条目及配对凭证。Codex Hook 仍遵循宿主的信任确认。
 - Codex 托管配置包含 `UserPromptSubmit`、`PermissionRequest`、`PostToolUse`、`Stop`、`SessionEnd` 与 `Interrupt`，以及仅匹配 `request_user_input` 或 `AskUserQuestion` 的 `PreToolUse`。提问在用户回答前进入等待。普通工具从首次完成时开始上报工作阶段，`PostToolUse` 清除已回答提问与已结束工具的等待。重新执行 `setup` 会收窄旧版托管的 `PreToolUse`，保留用户手工配置和匹配规则。
 - 支持 Codex `mcp_tool` Hook 和服务器工具隐藏的宿主可显式切换 `maneki setup codex --post-tool-use mcp`。须先在 Codex 注册名为 `maneki-watchdog` 的本机 MCP 服务器，调用 `maneki mcp --codex-hook` 并引用原有 `codex-watchdog` 独立 `observe` 凭证。服务器使用 `omit_tools_from = ["direct", "deferred", "code_mode"]` 隐藏模型工具。桥核对 Codex 0.172.0 请求元数据，要求有效的 `_meta.threadId` 并拒绝含模型工具调用标记的请求。会话归属沿用 Hook 事件的会话 ID，子线程可能与该 ID 不同。桥只暴露工具完成上报，Hook 只传入会话 ID、当前目录和工具名，处理后回复空对象。Codex 同步等待最多 1 秒，Runtime 失败时静默返回。其余事件沿用命令 Hook。重新运行普通 `setup` 保留已有选择，可用 `--post-tool-use command` 恢复默认。两种方式仍需 Codex 的信任确认。MCP 模式为每个已连接的宿主会话保留一个桥进程，初次接入默认使用命令。
-- Claude Code 托管的 `PreToolUse` 仅匹配 `AskUserQuestion`。普通工具在 `PostToolUse` 更新工作阶段，保留同步上报顺序，使下一次等待或结束事件不会被延迟的工具事件覆盖。重新执行 `setup` 会收窄旧版托管配置并保留用户的匹配组。`Notification` 接受 `permission_prompt`、`idle_prompt`、`elicitation_dialog`，以及无类型的兼容事件。其他类型忽略；通知正文不上报。
+- Claude Code 托管的 `PreToolUse` 仅匹配 `AskUserQuestion`。普通工具在 `PostToolUse` 更新工作阶段，保留同步上报顺序，使下一次等待或结束事件不会被延迟的工具事件覆盖。重新执行 `setup` 会收窄旧版托管配置并保留用户的匹配组。`Notification` 仅在明确的权限提示或输入对话框时上报等待，空闲、无类型和普通通知忽略。StopFailure 上报失败，Claude SessionEnd 清除活动状态，已知终态保留。Hook 对大输入设置明确上限，超限后静默退出，本机 setup --check 可查看无正文的丢弃原因。
 - Windows 安装版随同桌宠交付统一 CLI。通过安装目录内的 `maneki-runtime.exe` 运行 `resources/maneki-cli-bundle.mjs`，复用随包 Node。安装版 `setup` 写入这两个文件的绝对路径，并可替换之前由源码 CLI 写入的托管 Hook。源码 CLI 继续使用原有的 `node` 入口。原目录升级时，宿主配置仍指向相同路径。
 - Windows 安装根目录的 `maneki.cmd` 提供手动调用入口，按自身目录找到随包 Node 和 CLI，并原样传递参数与退出码。Hook 和 MCP 配置沿用各自的绝对路径。
 - `maneki pair <name> --preset bot --mcp-config` 可直接输出 stdio 的 `command`、`args`、`env` 配置对象。凭证以 `MANEKI_TOKEN_FILE` 路径引用，输出不含 token。常规 `pair` 的输出结构保持兼容。
