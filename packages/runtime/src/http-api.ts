@@ -241,7 +241,7 @@ export class LocalHttpApi {
       return;
     }
 
-    if (method === "POST" && url === "/v1/observations/dismiss") {
+    if (method === "POST" && (url === "/v1/observations/dismiss" || url === "/v1/observations/ack")) {
       if (!hasScope(client, DESKTOP_SCOPE)) {
         this.forbidden(res, "desktop scope required");
         return;
@@ -253,8 +253,13 @@ export class LocalHttpApi {
       const body = await this.readJson(req, res, 2048);
       if (body === undefined) return;
       try {
-        this.deps.observations.dismiss(body);
-        this.sendJson(res, 200, { dismissed: true });
+        if (url === "/v1/observations/ack") {
+          this.deps.observations.acknowledge(body);
+          this.sendJson(res, 200, { acknowledged: true });
+        } else {
+          this.deps.observations.dismiss(body);
+          this.sendJson(res, 200, { dismissed: true });
+        }
       } catch (error) {
         if (!(error instanceof ObservationReportError)) throw error;
         this.sendJson(res, error.status, { error: error.message });

@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import {
   MAX_BRIEFING_ITEMS,
   MAX_PROJECT_PARENT_LENGTH,
   isObservationProjectParent,
+  isObservationProjectName,
   observationHosts,
   sessionPhases,
   type ObservationHost,
@@ -23,7 +25,31 @@ const MAX_SESSIONS_PER_SOURCE = 64;
 interface Source extends SessionObservationSource {
   mode: "snapshot" | "event";
   reportSequence: number;
-  dismissed: Set<string>;
+}
+
+interface Observation {
+  source: Source;
+  row: ObservedSession;
+  host: ObservationHost;
+  online: boolean;
+}
+
+interface ObservationView {
+  rows: Map<string, Observation>;
+  online: Set<Source>;
+}
+
+type WaitingIdentity = {
+  waitingId: string;
+  host: ObservationHost;
+  clientId: string;
+  sourceId: string;
+  sessionId: string;
+};
+
+interface LocalDisposition {
+  phase: SessionPhase;
+  action: "dismiss" | "ack";
 }
 
 export class ObservationReportError extends Error {
@@ -46,14 +72,24 @@ function isCurrent(row: ObservedSession, now: number): boolean {
   return now - row.observedAt < ttl;
 }
 
-function waitingKey(host: ObservationHost, sessionId: string): string {
-  return `${host}:${sessionId}`;
+const canonicalUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function observationKey(source: Pick<Source, "clientId" | "sourceId" | "profileId">, host: ObservationHost, sessionId: string): string {
+  const shared = (host === "dsh" || host === "codex" || host === "claude-code") && canonicalUuid.test(sessionId);
+  return JSON.stringify([source.clientId, shared ? "profile" : "source",
+    shared ? source.profileId : source.sourceId, host, sessionId]);
+}
+
+// 同毫秒跨源观测以固定来源顺序决胜。各来源的 sequence 只在本来源内有意义。
+function laterObservation(a: Observation, b: Observation): boolean {
+  return a.row.observedAt > b.row.observedAt ||
+    (a.row.observedAt === b.row.observedAt && a.source.sourceId > b.source.sourceId);
 }
 
 function sanitizeSummary(raw: unknown): string | undefined {
   if (raw === undefined) return undefined;
   if (typeof raw !== "string") return invalid();
-  const clean = raw.replace(/[\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim();
+  const clean = raw.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").replace(/\s+/g, " ").trim();
   if (!clean) return undefined;
   return clean.slice(0, 120);
 }
@@ -65,6 +101,11 @@ function sanitizeSummary(raw: unknown): string | undefined {
  */
 export class SessionObservations {
   private readonly sources = new Map<string, Source>();
+  private readonly selections = new Map<string, { id: string; sourceId: string; online: boolean; phase: SessionPhase }>();
+  private readonly dispositions = new Map<string, LocalDisposition>();
+  private waiting = new Map<string, { identity: WaitingIdentity; acknowledged: boolean }>();
+  // 只在尚有物理观测时保留水位，防止短租约的终态过期后旧等待复活。
+  private readonly latest = new Map<string, { observedAt: number; phase: SessionPhase; sourceId: string; expiredTerminal?: true }>();
   private timer: ReturnType<typeof setInterval> | undefined;
   private lastReport: { host: ObservationHost; receivedAt: number } | undefined;
   private readonly now: () => number;
@@ -75,9 +116,8 @@ export class SessionObservations {
       publish(): void;
       onAggregateState?: (state: PetState | null) => void;
       onCompleted?: () => void;
-      onWaitingInput?: (notice: {
-        host: ObservationHost; projectName: string; sessionId: string; summary?: string; waitingCount: number;
-      }) => void;
+      onWaitingInput?: (notice: WaitingIdentity & { projectName: string; summary?: string; waitingCount: number }) => void;
+      onWaitingCleared?: (notice: WaitingIdentity & { waitingCount: number }) => void;
       now?: () => number;
     },
   ) {
@@ -100,7 +140,7 @@ export class SessionObservations {
     const h = checked.value;
     const host = (h.host as ObservationHost | undefined) ?? "dsh";
     if (
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(String(h.sourceId)) ||
+      !canonicalUuid.test(String(h.sourceId)) ||
       !/^[A-Za-z0-9_-]{1,64}$/.test(String(h.profileId)) ||
       !Number.isSafeInteger(h.reportSequence)
     ) {
@@ -134,7 +174,7 @@ export class SessionObservations {
       };
       if (
         !/^[A-Za-z0-9_.:-]{1,160}$/.test(value.sessionId) ||
-        /[\\/\r\n]/.test(value.projectName) ||
+        (!(host === "dsh" && value.projectName === "") && !isObservationProjectName(value.projectName)) ||
         (projectParent !== undefined && !isObservationProjectParent(projectParent)) ||
         !Number.isSafeInteger(value.sequence) ||
         !Number.isSafeInteger(value.observedAt) ||
@@ -151,8 +191,9 @@ export class SessionObservations {
     if (previous && previous.mode !== "snapshot") return invalid();
     if (previous && Number(h.reportSequence) <= previous.reportSequence) return;
     if (previous && previous.profileId !== h.profileId) return invalid();
+    const priorRows = new Map(previous?.sessions.filter((row) => row.host === host).map((row) => [row.sessionId, row]));
     for (const row of rows) {
-      const older = previous?.sessions.find((item) => item.sessionId === row.sessionId);
+      const older = priorRows.get(row.sessionId);
       if (
         older &&
         (row.sequence < older.sequence ||
@@ -162,7 +203,6 @@ export class SessionObservations {
       }
     }
     this.ensureSourceCapacity(previous);
-    const beforeWaiting = this.waitingRows();
     const next: Source = {
       mode: "snapshot",
       clientId,
@@ -174,9 +214,6 @@ export class SessionObservations {
       truncated: Boolean(h.truncated),
       lastSeenAt: this.now(),
       sessions: rows,
-      dismissed: new Set(rows.filter((row) => previous?.dismissed.has(row.sessionId) &&
-        previous.sessions.some((prior) => prior.sessionId === row.sessionId && prior.phase === row.phase))
-        .map((row) => row.sessionId)),
     };
     this.sources.set(key, next);
     const changed =
@@ -186,14 +223,11 @@ export class SessionObservations {
       JSON.stringify(previous.sessions) !== JSON.stringify(rows);
     this.ensureTimer();
     if (changed) {
-      this.notifyReport(host, beforeWaiting);
-      if (previous?.connected && next.connected) {
-        const phases = new Map(previous.sessions.map((row) => [row.sessionId, row.phase]));
-        if (rows.some((row) => {
-          const before = phases.get(row.sessionId);
-          return row.phase === "completed" && before !== undefined && !isTerminal(before);
-        })) this.deps.onCompleted?.();
-      }
+      const completed = previous?.connected && next.connected ? rows.filter((row) => {
+        const prior = priorRows.get(row.sessionId);
+        return row.phase === "completed" && prior && !isTerminal(prior.phase);
+      }) : [];
+      this.notifyReport(host, next, completed);
     }
   }
 
@@ -202,6 +236,7 @@ export class SessionObservations {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return invalid();
     const now = this.now();
     const checked = validateObject(raw, {
+      eventKind: { type: "string", required: false, maxLength: 16, enumValues: ["session_ended"] },
       host: { type: "string", required: true, maxLength: 24, enumValues: observationHosts },
       sourceId: { type: "string", required: false, maxLength: 64 },
       profileId: { type: "string", required: false, maxLength: 64 },
@@ -225,8 +260,8 @@ export class SessionObservations {
     const profileId = v.profileId ? String(v.profileId) : host;
     if (
       !/^[A-Za-z0-9_.:-]{1,160}$/.test(sessionId) ||
-      !projectName ||
-      /[\\/\r\n]/.test(projectName) ||
+      (v.eventKind !== undefined && (host !== "claude-code" || phase !== "cancelled")) ||
+      !isObservationProjectName(String(v.projectName)) ||
       (projectParent !== undefined && !isObservationProjectParent(projectParent)) ||
       !/^[A-Za-z0-9_-]{1,64}$/.test(sourceId) ||
       !/^[A-Za-z0-9_-]{1,64}$/.test(profileId) ||
@@ -238,14 +273,17 @@ export class SessionObservations {
     this.refresh();
     const key = `${clientId}:${sourceId}`;
     const previous = this.sources.get(key);
-    if (previous && previous.mode !== "event") return invalid();
-    this.ensureSourceCapacity(previous);
-    const beforeWaiting = this.waitingRows();
+    if (previous && (previous.mode !== "event" || (v.profileId !== undefined && previous.profileId !== profileId))) return invalid();
 
     const existingSessions = previous ? [...previous.sessions] : [];
     const index = existingSessions.findIndex((item) => item.sessionId === sessionId && item.host === host);
     const existing = existingSessions[index];
     if (existing && observedAt < existing.observedAt) return existing;
+    const logicalKey = observationKey({ clientId, sourceId, profileId: previous?.profileId ?? profileId }, host, sessionId);
+    if (v.eventKind === "session_ended") {
+      const current = this.view().rows.get(logicalKey);
+      if (current?.online && isTerminal(current.row.phase)) return current.row;
+    }
     const nextSequence = (existing?.sequence ?? 0) + 1;
     const updated: ObservedSession = {
       sessionId,
@@ -258,9 +296,21 @@ export class SessionObservations {
       ...(summary ? { summary } : {}),
     };
 
-    if (!isCurrent(updated, now)) return updated;
-    const dismissed = new Set(previous?.dismissed);
-    if (existing?.phase !== phase) dismissed.delete(waitingKey(host, sessionId));
+    if (!isCurrent(updated, now)) {
+      // 迟到的终态不再展示，仍可结束早于它的长租约等待。保留原始行直到其租约到期，
+      // 水位因此仍能拦下同源或其他来源重放的旧观测。
+      const latest = this.latest.get(logicalKey);
+      if (isTerminal(phase) && latest &&
+          (observedAt > latest.observedAt || (observedAt === latest.observedAt && sourceId >= latest.sourceId)) &&
+          !(latest.expiredTerminal && observedAt === latest.observedAt && sourceId === latest.sourceId)) {
+        this.latest.set(logicalKey, { phase, observedAt, sourceId, expiredTerminal: true });
+        this.dispositions.delete(logicalKey);
+        this.lastReport = { host, receivedAt: now };
+        this.notifyChange();
+      }
+      return updated;
+    }
+    this.ensureSourceCapacity(previous);
     let truncated = previous?.truncated ?? false;
     if (index >= 0) {
       existingSessions[index] = updated;
@@ -288,20 +338,16 @@ export class SessionObservations {
       clientId,
       sourceId,
       host,
-      profileId,
+      profileId: previous?.profileId ?? profileId,
       reportSequence: (previous?.reportSequence ?? 0) + 1,
       connected: true,
       truncated,
       lastSeenAt: now,
       sessions: existingSessions,
-      dismissed: new Set(existingSessions.map((row) => waitingKey(row.host ?? host, row.sessionId))
-        .filter((id) => dismissed.has(id))),
     };
     this.sources.set(key, next);
     this.ensureTimer();
-    this.notifyReport(host, beforeWaiting);
-    if (phase === "completed" && existing?.phase !== "completed" &&
-      now - observedAt < EVENT_TERMINAL_TTL_MS) this.deps.onCompleted?.();
+    this.notifyReport(host, next, phase === "completed" ? [updated] : []);
     return updated;
   }
 
@@ -310,7 +356,16 @@ export class SessionObservations {
   }
 
   dismiss(raw: unknown): void {
+    this.applyDisposition(raw, "dismiss");
+  }
+
+  acknowledge(raw: unknown): void {
+    this.applyDisposition(raw, "ack");
+  }
+
+  private applyDisposition(raw: unknown, action: LocalDisposition["action"]): void {
     const checked = validateObject(raw, {
+      selectionId: { type: "string", required: action === "ack", maxLength: 36 },
       clientId: { type: "string", required: true, maxLength: 64 },
       sourceId: { type: "string", required: true, maxLength: 64 },
       sessionId: { type: "string", required: true, maxLength: 160 },
@@ -323,8 +378,14 @@ export class SessionObservations {
     const source = this.sources.get(`${clientId}:${sourceId}`);
     const row = source?.sessions.find((item) => item.sessionId === sessionId && (item.host ?? source.host) === host);
     if (!source || !row) throw new ObservationReportError(404, "observation_not_found");
-    if (row.sequence !== sequence) throw new ObservationReportError(409, "observation_changed");
-    source.dismissed.add(this.rowKey(source, row));
+    const key = observationKey(source, host as ObservationHost, row.sessionId);
+    const selected = this.view().rows.get(key);
+    if (row.sequence !== sequence || selected?.row !== row ||
+        (checked.value.selectionId !== undefined && checked.value.selectionId !== this.selectionId(key, selected)) ||
+        (action === "ack" && (!selected.online || row.phase !== "waiting_input" || this.hidden(key, row)))) {
+      throw new ObservationReportError(409, "observation_changed");
+    }
+    this.dispositions.set(key, { action, phase: row.phase });
     this.notifyChange();
   }
 
@@ -341,79 +402,81 @@ export class SessionObservations {
 
   snapshot(): SessionObservationSource[] {
     this.refresh();
+    const sessions = new Map<Source, ObservedSession[]>();
+    for (const [key, observation] of this.view().rows) {
+      const { source, row } = observation;
+      if (this.hidden(key, row)) continue;
+      const rows = sessions.get(source) ?? [];
+      const ack = this.dispositions.get(key);
+      rows.push({
+        ...row, selectionId: this.selectionId(key, observation),
+        ...(ack?.action === "ack" && ack.phase === row.phase ? { acknowledged: true as const } : {}),
+      });
+      sessions.set(source, rows);
+    }
     return [...this.sources.values()]
       .sort((a, b) => b.lastSeenAt - a.lastSeenAt)
       .map((source) => ({
         clientId: source.clientId, sourceId: source.sourceId, profileId: source.profileId,
         connected: source.connected, truncated: source.truncated, lastSeenAt: source.lastSeenAt,
         ...(source.host ? { host: source.host } : {}),
-        sessions: this.visibleRows(source, this.now()).map((row) => ({ ...row })),
+        sessions: sessions.get(source) ?? [],
       }));
   }
 
   briefing(): Pick<WorkBriefing, "waiting" | "activeCount" | "onlineSources" | "offlineSources" | "partialSessions"> {
-    const now = this.now();
-    let onlineSources = 0;
+    const view = this.view();
     let activeCount = 0;
-    let partialSessions = false;
+    let partialSessions = [...view.online].some((source) => source.truncated);
     const waiting: WorkBriefing["waiting"] = [];
-    for (const source of this.sources.values()) {
-      if (!this.isOnline(source, now)) continue;
-      onlineSources++;
-      partialSessions ||= source.truncated;
-      for (const row of this.visibleRows(source, now)) {
-        if (row.phase === "working" || row.phase === "thinking") activeCount++;
-        if (row.phase !== "waiting_input") continue;
-        if (waiting.length === MAX_BRIEFING_ITEMS) {
-          partialSessions = true;
-          if (row.observedAt <= waiting[MAX_BRIEFING_ITEMS - 1]!.observedAt) continue;
-          waiting.pop();
-        }
-        const entry: WorkBriefing["waiting"][number] = {
-          host: row.host ?? source.host ?? "dsh",
-          clientId: source.clientId,
-          profileId: source.profileId,
-          sourceId: source.sourceId,
-          projectName: row.projectName,
-          sessionId: row.sessionId,
-          ...(row.summary ? { summary: row.summary } : {}),
-          observedAt: row.observedAt,
-        };
-        const index = waiting.findIndex((item) => item.observedAt < row.observedAt);
-        if (index < 0) waiting.push(entry);
-        else waiting.splice(index, 0, entry);
+    for (const [key, { source, row, online, host }] of view.rows) {
+      if (!online || this.hidden(key, row)) continue;
+      if (row.phase === "working" || row.phase === "thinking") activeCount++;
+      if (row.phase !== "waiting_input") continue;
+      if (waiting.length === MAX_BRIEFING_ITEMS) {
+        partialSessions = true;
+        if (row.observedAt <= waiting[MAX_BRIEFING_ITEMS - 1]!.observedAt) continue;
+        waiting.pop();
       }
+      const entry = {
+        host, clientId: source.clientId, profileId: source.profileId, sourceId: source.sourceId,
+        projectName: row.projectName, sessionId: row.sessionId,
+        ...(row.summary ? { summary: row.summary } : {}), observedAt: row.observedAt,
+      };
+      const index = waiting.findIndex((item) => item.observedAt < row.observedAt);
+      if (index < 0) waiting.push(entry);
+      else waiting.splice(index, 0, entry);
     }
     return {
-      waiting,
-      activeCount,
-      onlineSources,
-      offlineSources: this.sources.size - onlineSources,
-      partialSessions,
+      waiting, activeCount, onlineSources: view.online.size,
+      offlineSources: this.sources.size - view.online.size, partialSessions,
     };
   }
 
   aggregatePetState(): PetState | null {
-    const now = this.now();
-    let hasWorking = false;
-    let hasThinking = false;
-    for (const source of this.sources.values()) {
-      if (!this.isOnline(source, now)) continue;
-      for (const row of this.visibleRows(source, now)) {
-        if (row.phase === "waiting_input") return "waiting_input";
-        if (row.phase === "working") hasWorking = true;
-        if (row.phase === "thinking") hasThinking = true;
-      }
+    return this.aggregate(this.view());
+  }
+
+  private aggregate(view: ObservationView): PetState | null {
+    let state: PetState | null = null;
+    for (const [key, { row, online }] of view.rows) {
+      if (!online || this.hidden(key, row)) continue;
+      if (row.phase === "waiting_input") return "waiting_input";
+      if (row.phase === "working") state = "working";
+      if (row.phase === "thinking" && !state) state = "thinking";
     }
-    if (hasWorking) return "working";
-    if (hasThinking) return "thinking";
-    return null;
+    return state;
   }
 
   close(): void {
     clearInterval(this.timer);
     this.timer = undefined;
     this.sources.clear();
+    this.selections.clear();
+    this.latest.clear();
+    this.dispositions.clear();
+    for (const { identity } of this.waiting.values()) this.deps.onWaitingCleared?.({ ...identity, waitingCount: 0 });
+    this.waiting.clear();
   }
 
   private ensureSourceCapacity(previous: Source | undefined): void {
@@ -447,10 +510,6 @@ export class SessionObservations {
       if (source.mode === "event") {
         const before = source.sessions.length;
         source.sessions = source.sessions.filter((row) => isCurrent(row, now));
-        if (source.sessions.length !== before && source.dismissed.size) {
-          source.dismissed = new Set(source.sessions.map((row) => this.rowKey(source, row))
-            .filter((id) => source.dismissed.has(id)));
-        }
         if (source.sessions.length !== before) changed = true;
         if (!source.sessions.length || !this.deps.active(source.clientId)) {
           this.sources.delete(key);
@@ -465,45 +524,94 @@ export class SessionObservations {
     if (changed) this.notifyChange();
   }
 
-  private rowKey(source: Source, row: ObservedSession): string {
-    return source.mode === "snapshot" ? row.sessionId : waitingKey(row.host ?? source.host ?? "dsh", row.sessionId);
+  private hidden(key: string, row: ObservedSession): boolean {
+    const mark = this.dispositions.get(key);
+    return mark?.action === "dismiss" && mark.phase === row.phase;
   }
 
-  private visibleRows(source: Source, now: number): ObservedSession[] {
-    return source.sessions.filter((row) => !source.dismissed.has(this.rowKey(source, row)) &&
-      (source.mode === "snapshot" || isCurrent(row, now)));
-  }
-
-  private waitingRows(): Map<string, ObservedSession & { host: ObservationHost }> {
-    const rows = new Map<string, ObservedSession & { host: ObservationHost }>();
+  private view(updateHistory = false): ObservationView {
     const now = this.now();
+    const rows = new Map<string, Observation>();
+    const onlineSources = new Set<Source>();
     for (const source of this.sources.values()) {
-      if (!this.isOnline(source, now)) continue;
-      for (const row of this.visibleRows(source, now)) {
-        if (row.phase !== "waiting_input") continue;
+      const online = this.isOnline(source, now);
+      if (online) onlineSources.add(source);
+      for (const row of source.sessions) {
+        if (source.mode === "event" && !isCurrent(row, now)) continue;
         const host = row.host ?? source.host ?? "dsh";
-        rows.set(waitingKey(host, row.sessionId), { ...row, host });
+        const key = observationKey(source, host, row.sessionId);
+        const next = { row, source, online, host };
+        const previous = rows.get(key);
+        if (!previous || (online !== previous.online ? online : laterObservation(next, previous))) rows.set(key, next);
       }
     }
-    return rows;
+    if (updateHistory) {
+      for (const key of this.latest.keys()) if (!rows.has(key)) this.latest.delete(key);
+      for (const key of this.dispositions.keys()) if (!rows.has(key)) this.dispositions.delete(key);
+    }
+    for (const [key, { row, source, online }] of rows) {
+      const latest = this.latest.get(key);
+      const older = latest && (row.observedAt < latest.observedAt ||
+        (row.observedAt === latest.observedAt && source.sourceId < latest.sourceId));
+      const staleTerminal = latest?.expiredTerminal && (row.observedAt < latest.observedAt ||
+        (row.observedAt === latest.observedAt && source.sourceId <= latest.sourceId));
+      if (staleTerminal || (online && older && latest.phase !== row.phase)) {
+        rows.delete(key);
+        continue;
+      }
+      if (updateHistory) {
+        if (online && !older) this.latest.set(key, { phase: row.phase, observedAt: row.observedAt, sourceId: source.sourceId });
+        if (online && this.dispositions.get(key)?.phase !== row.phase) this.dispositions.delete(key);
+      }
+    }
+    return { rows, online: onlineSources };
   }
 
-  private notifyReport(host: ObservationHost, previous: Map<string, ObservedSession>): void {
+  private notifyReport(host: ObservationHost, source: Source, completed: ObservedSession[]): void {
     this.lastReport = { host, receivedAt: this.now() };
-    this.notifyChange();
-    const waiting = this.waitingRows();
-    for (const [key, row] of waiting) {
-      if (!previous.has(key)) {
-        this.deps.onWaitingInput?.({
-          host: row.host, projectName: row.projectName, sessionId: row.sessionId,
-          ...(row.summary ? { summary: row.summary } : {}), waitingCount: waiting.size,
-        });
-      }
+    const candidates = completed.map((row) => ({ row, key: observationKey(source, host, row.sessionId) }))
+      .filter(({ key }) => this.latest.get(key)?.phase !== "completed");
+    const view = this.notifyChange();
+    if (candidates.some(({ key, row }) => view.rows.get(key)?.row === row && !this.hidden(key, row))) {
+      this.deps.onCompleted?.();
     }
   }
 
-  private notifyChange(): void {
-    this.deps.onAggregateState?.(this.aggregatePetState());
+  private selectionId(key: string, { source, row, online }: Observation): string {
+    const prior = this.selections.get(key);
+    if (prior && prior.sourceId === source.sourceId && prior.online === online && prior.phase === row.phase) return prior.id;
+    const id = randomUUID();
+    this.selections.set(key, { id, sourceId: source.sourceId, online, phase: row.phase });
+    return id;
+  }
+
+  private notifyChange(): ObservationView {
+    const view = this.view(true);
+    for (const key of this.selections.keys()) if (!view.rows.has(key)) this.selections.delete(key);
+    for (const [key, observation] of view.rows) this.selectionId(key, observation);
+    this.deps.onAggregateState?.(this.aggregate(view));
+    const next = new Map<string, { identity: WaitingIdentity; acknowledged: boolean }>();
+    const newNotices: Array<WaitingIdentity & { projectName: string; summary?: string }> = [];
+    for (const [waitingId, { row, source, online, host }] of view.rows) {
+      if (!online || row.phase !== "waiting_input" || this.hidden(waitingId, row)) continue;
+      const acknowledged = this.dispositions.get(waitingId)?.action === "ack";
+      const identity = { waitingId, clientId: source.clientId, sourceId: source.sourceId, host, sessionId: row.sessionId };
+      next.set(waitingId, { identity, acknowledged });
+      if (!acknowledged && !this.waiting.has(waitingId)) {
+        newNotices.push({ ...identity, projectName: row.projectName, ...(row.summary ? { summary: row.summary } : {}) });
+      }
+    }
+    const previous = this.waiting;
+    this.waiting = next;
+    const waitingCount = next.size;
+    for (const [key, prior] of previous) {
+      const current = next.get(key);
+      if (!current || (current.acknowledged && !prior.acknowledged)) {
+        this.deps.onWaitingCleared?.({ ...(current?.identity ?? prior.identity), waitingCount });
+      }
+    }
+    for (const notice of newNotices) this.deps.onWaitingInput?.({ ...notice, waitingCount });
     this.deps.publish();
+    return view;
   }
 }

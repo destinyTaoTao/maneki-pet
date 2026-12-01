@@ -78,6 +78,19 @@ describe("Maneki v2 HTTP 鉴权、表达与守夜接口", () => {
     const briefing = (await briefingRes.json()) as { waiting: Array<{ host: string; projectName: string }> };
     expect(briefing.waiting[0]).toMatchObject({ host: "claude-code", projectName: "maneki-pet" });
 
+    const ack = (token: string) => fetch(base + "/v1/observations/ack", {
+      method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ clientId: watcher.clientId, sourceId: "hook-claude-code", host: "claude-code",
+        sessionId: "s1", sequence: 1, selectionId: rt.observations.snapshot()[0]?.sessions[0]?.selectionId }),
+    });
+    expect((await ack(watcher.token)).status).toBe(403);
+    expect((await ack(bot.token)).status).toBe(403);
+    const desktop = await pair("desktop-panel", "desktop");
+    const accepted = await ack(desktop.token);
+    expect(accepted.status).toBe(200);
+    expect(await accepted.json()).toEqual({ acknowledged: true });
+    expect(rt.observations.snapshot()[0]?.sessions[0]).toMatchObject({ acknowledged: true, phase: "waiting_input" });
+
     // 仅表达/简报的凭证不能通过兼容快照入口伪造守夜进度。
     const rejectedSnapshot = await fetch(`${base}/v1/observations/sessions`, {
       method: "POST",

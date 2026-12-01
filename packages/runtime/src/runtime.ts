@@ -141,6 +141,7 @@ export async function startRuntime(options: RuntimeOptions): Promise<StartedRunt
       onWaitingInput: (notice) => {
         if (!dnd.get()) feed.publish("observations.waiting", notice);
       },
+      onWaitingCleared: (notice) => feed.publish("observations.waiting_cleared", notice),
       onCompleted: () => {
         const now = Date.now();
         if (now < nextCompletionNoticeAt || dnd.get() || expressions.current() === "waiting_input") return;

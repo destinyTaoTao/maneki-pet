@@ -15,6 +15,10 @@ export type SessionPhase = typeof sessionPhases[number];
 
 export const MAX_PROJECT_PARENT_LENGTH = 64;
 
+export function isObservationProjectName(value: string): boolean {
+  return value.length <= 80 && value.trim().length > 0 && !/[\\/\x00-\x1f\x7f-\x9f]/.test(value);
+}
+
 export function isObservationProjectParent(value: string): boolean {
   return value.length > 0 && value.length <= MAX_PROJECT_PARENT_LENGTH && value === value.trim() &&
     value !== "." && value !== ".." && !/[\\/:\x00-\x1f\x7f-\x9f]/.test(value);
@@ -38,6 +42,8 @@ export interface ObservedSession {
   projectName: string;
   projectParent?: string;
   phase: SessionPhase;
+  selectionId?: string;
+  acknowledged?: true;
   sequence: number;
   observedAt: number;
   host?: ObservationHost;
@@ -56,6 +62,7 @@ export interface SessionObservationSource {
 }
 
 export interface SessionObservationEventInput {
+  eventKind?: "session_ended";
   host: ObservationHost;
   sourceId?: string;
   sessionId: string;

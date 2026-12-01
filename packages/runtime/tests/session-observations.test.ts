@@ -14,9 +14,11 @@ function setup() {
   const active = new Set(["owner", "other"]);
   const publish = vi.fn();
   const onWaitingInput = vi.fn();
-  const feed = new SessionObservations({ active: (client) => active.has(client), publish, onWaitingInput, now: () => now });
+  const onWaitingCleared = vi.fn();
+  const onCompleted = vi.fn();
+  const feed = new SessionObservations({ active: (client) => active.has(client), publish, onWaitingInput, onWaitingCleared, onCompleted, now: () => now });
   feeds.push(feed);
-  return { feed, active, publish, onWaitingInput, advance: (ms: number) => { now += ms; } };
+  return { feed, active, publish, onWaitingInput, onWaitingCleared, onCompleted, advance: (ms: number) => { now += ms; } };
 }
 
 it("A 等待与 B 完成分别保留，完整 ID 和项目目录名可定位", () => {
@@ -174,7 +176,7 @@ it("事件等待持续八小时，工作状态仍在三十分钟过期", () => {
   expect(feed.snapshot()).toEqual([]);
 });
 
-it("快照和 Hook 的新等待独立通知，同宿主和会话合并", () => {
+it("不同客户端、宿主的局部会话 ID 都独立通知", () => {
   const { feed, onWaitingInput } = setup();
   const dsh = { host: "dsh", sessionId: "session-A", projectName: "project-A", phase: "waiting_input" };
   feed.report("owner", report());
@@ -183,7 +185,7 @@ it("快照和 Hook 的新等待独立通知，同宿主和会话合并", () => {
   feed.reportEvent("other", { ...dsh, host: "codex", projectName: "other-project" });
   feed.reportEvent("other", { ...dsh, host: "codex", projectName: "other-project" });
   expect(onWaitingInput.mock.calls.map(([event]) => [event.host, event.sessionId, event.waitingCount]))
-    .toEqual([["dsh", "session-A", 1], ["codex", "session-A", 2]]);
+    .toEqual([["dsh", "session-A", 1], ["dsh", "session-A", 2], ["codex", "session-A", 3]]);
 });
 
 it("忽略只影响选定观测，同阶段心跳不恢复，阶段变化后重新显示", () => {
@@ -199,4 +201,199 @@ it("忽略只影响选定观测，同阶段心跳不恢复，阶段变化后重�
   feed.report("owner", report(4, rows("waiting_input", 3)));
   expect(onWaitingInput).toHaveBeenCalledTimes(2);
   expect(feed.briefing().waiting).toHaveLength(1);
+});
+
+const uuidSession = "11111111-1111-4111-8111-111111111111";
+const wait = { host: "dsh", profileId: "web", sessionId: uuidSession, projectName: "project", phase: "waiting_input" };
+const selection = { clientId: "owner", sourceId: "hook-dsh", host: "dsh", sessionId: uuidSession, sequence: 1 };
+
+it("规范会话在快照与事件间合并，确认后仍可见，下一轮等待重新提醒", () => {
+  const { feed, onWaitingInput, onWaitingCleared, advance } = setup();
+  feed.report("owner", report(1, [{ ...rows()[0]!, sessionId: uuidSession }]));
+  advance(1);
+  feed.reportEvent("owner", wait);
+  expect(feed.snapshot().flatMap(source => source.sessions)).toHaveLength(1);
+  expect(feed.briefing().waiting).toMatchObject([{ sourceId: "hook-dsh" }]);
+  expect(onWaitingInput).toHaveBeenCalledTimes(1);
+  const { waitingId } = onWaitingInput.mock.calls[0]![0];
+  const current = { ...selection, selectionId: feed.snapshot().flatMap(source => source.sessions)[0]!.selectionId };
+  expect(() => feed.acknowledge({ ...current, sourceId })).toThrow("observation_changed");
+  expect(() => feed.acknowledge({ ...current, sequence: 0 })).toThrow("observation_changed");
+  feed.acknowledge(current);
+  feed.acknowledge(current);
+  expect(feed.snapshot().flatMap(source => source.sessions)).toMatchObject([{ acknowledged: true }]);
+  expect(feed.briefing().waiting).toHaveLength(1);
+  expect(feed.aggregatePetState()).toBe("waiting_input");
+  expect(onWaitingCleared.mock.calls).toEqual([[{ waitingId, clientId: "owner", sourceId: "hook-dsh",
+    host: "dsh", sessionId: uuidSession, waitingCount: 1 }]]);
+  feed.reportEvent("owner", wait);
+  expect(onWaitingInput).toHaveBeenCalledTimes(1);
+  feed.reportEvent("owner", { ...wait, phase: "working" });
+  expect(feed.briefing()).toMatchObject({ activeCount: 1, waiting: [] });
+  expect(onWaitingCleared.mock.lastCall?.[0]).toMatchObject({ waitingId, waitingCount: 0 });
+  feed.reportEvent("owner", wait);
+  expect(feed.snapshot().flatMap(source => source.sessions)[0]).not.toHaveProperty("acknowledged");
+  expect(onWaitingInput.mock.calls[1]?.[0]).toMatchObject({ waitingId, waitingCount: 1 });
+});
+
+it("仅同客户端、profile 和受支持宿主的规范 UUID 可跨来源合并", () => {
+  const { feed, onWaitingInput } = setup();
+  for (const host of ["claude-code", "codex", "dsh", "custom", "orca", "zcode"]) {
+    for (const sourceId of ["a", "b"]) {
+      feed.reportEvent("owner", { ...wait, host, sourceId, sessionId: "local-1" });
+      feed.reportEvent("owner", { ...wait, host, sourceId });
+    }
+  }
+  feed.reportEvent("other", wait);
+  feed.reportEvent("owner", { ...wait, sourceId: "another", profileId: "other" });
+  expect(feed.snapshot().flatMap(source => source.sessions)).toHaveLength(23);
+  expect(onWaitingInput).toHaveBeenCalledTimes(23);
+  expect(new Set(onWaitingInput.mock.calls.map(([notice]) => notice.waitingId)).size).toBe(23);
+  expect(onWaitingInput.mock.lastCall?.[0].waitingCount).toBe(23);
+});
+
+it("新的终态清除旧等待，终态租约到期后旧副本也不重新招手", () => {
+  const { feed, onWaitingInput, onWaitingCleared, advance } = setup();
+  feed.reportEvent("owner", { ...wait, sourceId: "a" });
+  advance(20);
+  feed.reportEvent("owner", { ...wait, sourceId: "b", phase: "completed" });
+  expect(onWaitingCleared.mock.calls[0]?.[0]).toMatchObject({ waitingCount: 0, waitingId: onWaitingInput.mock.calls[0]?.[0].waitingId });
+  advance(11 * 60_000);
+  expect(feed.snapshot().flatMap(source => source.sessions)).toEqual([]);
+  expect(feed.briefing().waiting).toEqual([]);
+  expect(feed.aggregatePetState()).toBeNull();
+  expect(onWaitingInput).toHaveBeenCalledTimes(1);
+  feed.reportEvent("owner", { ...wait, sourceId: "a" });
+  expect(feed.briefing().waiting).toHaveLength(1);
+  expect(onWaitingInput).toHaveBeenCalledTimes(2);
+});
+
+it("快照下线、事件到期、撤销与关闭分别清除待提示", () => {
+  const { feed, onWaitingInput, onWaitingCleared, advance } = setup();
+  feed.report("owner", report());
+  feed.reportEvent("owner", wait);
+  advance(15_000);
+  feed.snapshot();
+  expect(onWaitingCleared.mock.calls[0]?.[0]).toMatchObject({ sourceId, waitingCount: 1 });
+  advance(8 * 60 * 60_000);
+  feed.snapshot();
+  expect(onWaitingCleared.mock.calls[1]?.[0]).toMatchObject({ sourceId: "hook-dsh", waitingCount: 0 });
+  feed.reportEvent("other", wait);
+  feed.revokeClient("other");
+  feed.reportEvent("owner", wait);
+  feed.close();
+  expect(onWaitingCleared.mock.calls.map(([n]) => n.waitingId)).toEqual(onWaitingInput.mock.calls.map(([n]) => n.waitingId));
+});
+
+it("项目显示名在两种入口均拒绝 C0、DEL 和 C1，包括首尾控制字符", () => {
+  const { feed } = setup();
+  for (const projectName of ["a\x00b", "a\tb", "a\x7f", "\x81b", "a\r", "\nb", "  ", "bad/path"]) {
+    expect(() => feed.reportEvent("owner", { ...wait, projectName })).toThrow("observation_report_invalid");
+    expect(() => feed.report("owner", report(1, [{ ...rows()[0]!, projectName }]))).toThrow("observation_report_invalid");
+  }
+});
+
+it("Claude SessionEnd 保留本来源已确认的终态，仍清除正在等待的会话", () => {
+  const { feed, advance, onWaitingCleared } = setup();
+  for (const phase of ["completed", "failed", "cancelled"]) {
+    const end = { ...wait, sessionId: phase, host: "claude-code", phase: "cancelled", summary: "会话已结束" };
+    const before = feed.reportEvent("owner", { ...end, phase, summary: "宿主结果" });
+    advance(1);
+    expect(feed.reportEvent("owner", { ...end, eventKind: "session_ended" })).toEqual(before);
+  }
+  feed.reportEvent("owner", { ...wait, host: "claude-code" });
+  feed.reportEvent("owner", { ...wait, host: "claude-code", phase: "cancelled", eventKind: "session_ended" });
+  expect(onWaitingCleared).toHaveBeenCalledTimes(1);
+});
+
+it("dsh 的未知目录与已知目录可混合上报，事件和其他宿主仍拒绝空目录名", () => {
+  const { feed } = setup();
+  const mixed = [{ ...rows()[0]!, projectName: "" }, rows()[1]!];
+  feed.report("owner", report(1, mixed));
+  expect(feed.snapshot()[0]?.sessions.map(row => row.projectName)).toEqual(["", "project-B"]);
+  expect(feed.briefing().waiting[0]?.projectName).toBe("");
+  expect(() => feed.report("other", { ...report(1, mixed), host: "codex" })).toThrow("observation_report_invalid");
+  expect(() => feed.reportEvent("owner", { ...wait, projectName: "" })).toThrow("observation_report_invalid");
+});
+
+it("选择标识跨观察生命周期及 Runtime 重启更新，拒绝同序号的陈旧确认和忽略", () => {
+  const { feed, advance } = setup();
+  feed.reportEvent("owner", wait);
+  const first = { ...selection, selectionId: feed.snapshot()[0]!.sessions[0]!.selectionId };
+  expect(first.selectionId).toEqual(expect.any(String));
+  expect(() => feed.acknowledge(selection)).toThrow("observation_report_invalid");
+  advance(8 * 60 * 60_000);
+  feed.reportEvent("owner", wait);
+  const row = feed.snapshot()[0]!.sessions[0]!;
+  expect(row.sequence).toBe(first.sequence);
+  expect(row.selectionId).not.toBe(first.selectionId);
+  expect(() => feed.acknowledge(first)).toThrow("observation_changed");
+  expect(() => feed.dismiss(first)).toThrow("observation_changed");
+  const ack = { ...selection, selectionId: row.selectionId };
+  feed.acknowledge(ack);
+  const restarted = setup().feed;
+  restarted.reportEvent("owner", wait);
+  expect(() => restarted.acknowledge(ack)).toThrow("observation_changed");
+  restarted.dismiss(selection);
+  expect(restarted.briefing().waiting).toEqual([]);
+});
+
+it("快照移除再加入同序号会话时签发新标识，连续心跳保留标识", () => {
+  const { feed } = setup();
+  feed.report("owner", report());
+  const first = feed.snapshot()[0]!.sessions[0]!;
+  feed.report("owner", report(2));
+  expect(feed.snapshot()[0]!.sessions[0]!.selectionId).toBe(first.selectionId);
+  feed.report("owner", report(3, []));
+  feed.report("owner", report(4));
+  expect(feed.snapshot()[0]!.sessions[0]!.selectionId).not.toBe(first.selectionId);
+});
+
+it.each(["a", "b"])("已过展示租约的终态仍撤回旧等待，来自来源 %s", sourceId => {
+  const { feed, advance, onWaitingInput, onWaitingCleared, onCompleted } = setup();
+  feed.reportEvent("owner", { ...wait, sourceId: "a", observedAt: 1000 });
+  advance(20 * 60_000);
+  feed.reportEvent("owner", { ...wait, sourceId, phase: "completed", observedAt: 900 });
+  expect(feed.briefing().waiting).toHaveLength(1);
+  feed.reportEvent("owner", { ...wait, sourceId, phase: "completed", observedAt: 2000 });
+  expect(feed.briefing().waiting).toEqual([]);
+  expect(feed.snapshot().flatMap(s => s.sessions)).toEqual([]);
+  feed.reportEvent("owner", { ...wait, sourceId: "a", observedAt: 1500 });
+  expect(feed.aggregatePetState()).toBeNull();
+  expect(onWaitingCleared).toHaveBeenCalledTimes(1);
+  expect(onCompleted).not.toHaveBeenCalled();
+  expect(onWaitingInput).toHaveBeenCalledTimes(1);
+  feed.reportEvent("owner", { ...wait, sourceId: "a" });
+  expect(feed.briefing().waiting).toHaveLength(1);
+  expect(onWaitingInput).toHaveBeenCalledTimes(2);
+});
+
+it("Claude SessionEnd 依据跨来源的最新状态决定保留终态或结束活动", () => {
+  const { feed, advance } = setup();
+  const claude = { ...wait, host: "claude-code" };
+  const end = { ...claude, sourceId: "b", phase: "cancelled", eventKind: "session_ended" };
+  feed.reportEvent("owner", { ...claude, sourceId: "a", phase: "failed" });
+  advance(1);
+  expect(feed.reportEvent("owner", end).phase).toBe("failed");
+  feed.reportEvent("owner", { ...claude, sourceId: "b", phase: "completed" });
+  advance(1);
+  feed.reportEvent("owner", { ...claude, sourceId: "a" });
+  advance(1);
+  expect(feed.reportEvent("owner", end).phase).toBe("cancelled");
+  expect(feed.snapshot().flatMap(s => s.sessions)).toMatchObject([{ phase: "cancelled" }]);
+});
+
+it("展示摘要不会改变取消语义，关停标记受宿主和阶段约束且不进入输出", () => {
+  const { feed } = setup();
+  const claude = { ...wait, host: "claude-code" };
+  feed.reportEvent("owner", { ...claude, phase: "failed" });
+  const cancelled = feed.reportEvent("owner", { ...claude, phase: "cancelled", summary: "会话已结束" });
+  expect(cancelled.phase).toBe("cancelled");
+  const end = { ...claude, phase: "cancelled", eventKind: "session_ended" };
+  for (const invalid of [{ ...end, host: "codex" }, { ...end, phase: "failed" }, { ...end, eventKind: "other" }]) {
+    expect(() => feed.reportEvent("owner", invalid)).toThrow("observation_report_invalid");
+  }
+  feed.reportEvent("owner", claude);
+  expect(feed.reportEvent("owner", end)).not.toHaveProperty("eventKind");
+  expect(feed.snapshot()[0]?.sessions[0]).not.toHaveProperty("eventKind");
 });

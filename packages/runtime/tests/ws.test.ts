@@ -91,6 +91,34 @@ describe("WS 一次性票据鉴权", () => {
     expect(JSON.stringify(observer.messages)).not.toContain("private reminder");expect(JSON.stringify(personal.messages)).not.toContain("public expression");
     socketOf(observer).close();socketOf(personal).close();
   });
+  it("等待和撤回使用相同桌面权限，已发出的等待在勿扰期间也能撤回", async () => {
+    const { runtime, clientToken, clientId } = await makeRuntime();
+    const base = `http://127.0.0.1:${runtime.port}`;
+    const url = `ws://127.0.0.1:${runtime.port}/v1/events`;
+    const post = (path: string, body: object) => fetch(base + path, {
+      method: "POST", headers: { authorization: `Bearer ${runtime.rootToken}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const pair = await post("/v1/pair", { name: "legacy-shell", scopes: "express,notify,settings" });
+    expect(pair.status).toBe(200);
+    const shell = (await pair.json() as { token: string }).token;
+    const clients = await Promise.all([runtime.rootToken, shell, clientToken].map(async (token) =>
+      connect(url, JSON.stringify({ type: "auth", ticket: await issueTicket(base, token) }))));
+    await expect.poll(() => clients.every(client => client.messages.some(m => m.type === "ready"))).toBe(true);
+    runtime.observations.reportEvent(clientId, { host: "codex", sessionId: "local", projectName: "demo", phase: "waiting_input" });
+    expect((await post("/v1/dnd", { enabled: true })).status).toBe(200);
+    runtime.observations.acknowledge({ clientId, sourceId: "hook-codex", host: "codex", sessionId: "local", sequence: 1,
+      selectionId: runtime.observations.snapshot()[0]?.sessions[0]?.selectionId });
+    runtime.feed.publish("expression.say", { text: "end" });
+    const kinds = (client: ClientEvents) => client.messages.map(m => (m.event as { kind?: string })?.kind);
+    await expect.poll(() => clients.every(c => kinds(c).includes("expression.say"))).toBe(true);
+    expect(clients.map(c => kinds(c).filter(kind => kind?.startsWith("observations.")))).toEqual([
+      ["observations.waiting", "observations.waiting_cleared"],
+      ["observations.waiting", "observations.waiting_cleared"], [],
+    ]);
+    for (const client of clients) socketOf(client).close();
+  });
+
   it("票据精确绑定签发 Origin，即使两个来源都在白名单也不能互换", async () => {
     const origin = "http://tauri.localhost";
     const otherOrigin = "http://localhost:5173";
