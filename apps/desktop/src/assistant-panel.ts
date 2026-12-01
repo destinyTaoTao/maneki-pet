@@ -4,11 +4,13 @@ import {
   type AssistantSettingsView, type AssistantSnapshot, type PairedClient,
 } from "./assistant-client.js";
 import { assistantText as t } from "./assistant-text.js";
+import { petVariantForPack } from "./pet-wardrobe.js";
 import * as runtime from "./runtime-client.js";
 import { isTauriRuntime } from "./window-drag.js";
 import { canReturnToCodex, isCodexSession, returnToCodex } from "./session-return.js";
 import { observationHostLabel, sessionPhaseText } from "@maneki-pet/core";
 import "./assistant.css";
+import "./pet-settings.css";
 
 type Tab = "sessions" | "agenda" | "settings";
 interface CompanionDisplay {
@@ -49,13 +51,6 @@ function check(label: string, checked: boolean) {
   return field;
 }
 
-export function petVariantForPack(packId: string): "orange" | "white" | "black" | "custom" {
-  if (packId === "xiaozhao-default") return "orange";
-  if (packId === "xiaozhao-white") return "white";
-  if (packId === "xiaozhao-black") return "black";
-  return "custom";
-}
-
 /** 所有宿主上报及本机指令结果均以纯文本展示。 */
 export function createAssistantPanel(
   host: HTMLElement,
@@ -63,6 +58,7 @@ export function createAssistantPanel(
   onReminder: (text: string) => void,
   appearance: HTMLElement,
   companion: CompanionDisplay,
+  runtimeInfo?: HTMLElement,
 ) {
   let token: string | undefined;
   let snapshot: AssistantSnapshot | undefined;
@@ -111,6 +107,9 @@ export function createAssistantPanel(
   }
   function selectTab(name: Tab): void {
     tab = name;
+    host.dataset.tab = name;
+    heading.textContent = name === "settings" ? t.settings : t.title;
+    content.scrollTop = 0;
     for (const [key, view] of views) view.hidden = key !== name;
     for (const [key, tabButton] of tabButtons) tabButton.setAttribute("aria-pressed", String(key === name));
 
@@ -149,12 +148,11 @@ export function createAssistantPanel(
 
   const drawer = el("div");
   drawer.className = "assistant-drawer";
-  drawer.append(header, tabs, notice, content, commandForm);
+  drawer.append(tabs, header, notice, content, commandForm);
   host.append(drawer);
 
   const setPetAppearance = (packId: string): void => {
     const variant = petVariantForPack(packId);
-    host.dataset.petVariant = variant;
     if (variant === "custom") {
       railMark.textContent = t.railMark;
       return;
@@ -164,7 +162,7 @@ export function createAssistantPanel(
     avatar.alt = "";
     avatar.draggable = false;
     avatar.src = `/variants/${variant}.png`;
-    avatar.onerror = () => { railMark.textContent = t.railMark; };
+    avatar.onerror = () => { if (railMark.contains(avatar)) railMark.textContent = t.railMark; };
     railMark.replaceChildren(avatar);
   };
   function showError(error: unknown): void {
@@ -418,13 +416,17 @@ export function createAssistantPanel(
     const last = snapshot?.observationReport;
     if (last) view.append(el("p", `${t.lastObservation} ${observationHostLabel[last.host]} · ${new Date(last.receivedAt).toLocaleString("zh-CN")}`));
     const sources = snapshot?.observations ?? [];
-    if (!sources.length) {
-      view.append(el("p", snapshot ? t.noSessions : t.loading));
-      return;
-    }
     const rows = sources.flatMap((source) => source.sessions.map((session) => ({
       source, session, host: session.host ?? source.host ?? "dsh",
     })));
+    if (!rows.length) {
+      view.append(el("p", snapshot ? t.noSessions : t.loading));
+      if (snapshot && isTauriRuntime()) view.append(button(t.openConnections, () => {
+        selectTab("settings");
+        selectCategory("connections");
+        if (token) void perform(refreshSettings);
+      }));
+    }
     rows.sort((a, b) =>
       Number(b.source.connected && b.session.phase === "waiting_input") -
       Number(a.source.connected && a.session.phase === "waiting_input") ||
@@ -493,7 +495,6 @@ export function createAssistantPanel(
       card.append(observationButton(t.dismissObservation, "dismiss"));
       view.append(card);
     }
-    if (!rows.length) view.append(el("p", t.noSessions));
     if (rows.length > 20 || sources.some((source) => source.truncated)) view.append(el("p", t.partialSessions));
   }
 
@@ -576,10 +577,49 @@ export function createAssistantPanel(
   const partners = el("div");
   const appearanceBlock = el("section");
   appearanceBlock.className = "assistant-appearance";
-  appearanceBlock.append(el("h2", t.appearanceTitle), appearance);
-  settings.append(el("h2", t.preferences), dnd.label, autostart.label, murmur.label, snooze,
-    button(t.companionSay, () => void perform(companion.say)), companionStatus,
-    integrations, el("h2", t.pairedClients), partners, appearanceBlock);
+  appearanceBlock.append(appearance);
+  const preferences = el("section");
+  preferences.className = "pet-preferences";
+  const actions = el("div");
+  actions.className = "companion-actions";
+  actions.append(button(t.companionSay, () => void perform(companion.say)), snooze);
+  for (const [field, hint] of [[dnd, t.dndHint], [murmur, t.companionHint], [autostart, ""]] as const) {
+    field.input.setAttribute("role", "switch");
+    field.label.className = "preference-row";
+    if (hint) field.label.append(el("small", hint));
+  }
+  preferences.append(dnd.label, murmur.label, actions, companionStatus, autostart.label);
+  const connections = el("section");
+  connections.className = "pet-connections";
+  connections.append(integrations, el("h2", t.pairedClients), partners);
+  if (runtimeInfo) connections.append(runtimeInfo);
+  const categories = el("div");
+  categories.className = "settings-categories";
+  categories.setAttribute("role", "group");
+  categories.setAttribute("aria-label", t.settings);
+  const sections = [
+    { section: appearanceBlock, label: t.wardrobe, id: "wardrobe" },
+    { section: preferences, label: t.preferences, id: "companion" },
+    { section: connections, label: t.connections, id: "connections" },
+  ] as const;
+  function selectCategory(id: typeof sections[number]["id"]): void {
+    sections.forEach((item, index) => {
+      item.section.hidden = item.id !== id;
+      categoryButtons[index]!.setAttribute("aria-pressed", String(item.id === id));
+    });
+    content.scrollTop = 0;
+  }
+  const categoryButtons = sections.map(({ section, label, id }) => {
+    const choice = button(label, () => selectCategory(id));
+    section.id = `pet-settings-${id}`;
+    section.setAttribute("aria-label", label);
+    section.hidden = section !== appearanceBlock;
+    choice.setAttribute("aria-controls", section.id);
+    choice.setAttribute("aria-pressed", String(!section.hidden));
+    return choice;
+  });
+  categories.append(...categoryButtons);
+  settings.append(categories, ...sections.map(({ section }) => section));
   dnd.input.disabled = true;
   murmur.input.disabled = true;
   snooze.disabled = true;
@@ -776,6 +816,7 @@ export function createAssistantPanel(
     },
     close(): void {
       host.hidden = true;
+      appearance.hidden = true;
     },
     dispose(): void {
       disposed = true;

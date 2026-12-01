@@ -12,7 +12,8 @@ import {
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { createAssistantPanel, petVariantForPack } from "./assistant-panel.js";
+import { createAssistantPanel } from "./assistant-panel.js";
+import { createPetWardrobe } from "./pet-wardrobe.js";
 import { assistantText } from "./assistant-text.js";
 import { AssistantClientError } from "./assistant-client.js";
 import { PetPlayer } from "./player.js";
@@ -96,20 +97,18 @@ controls.append(textForm, settingsButton);
 const panel = document.createElement("section");
 panel.className = "settings-panel";
 panel.id = "pet-settings";
-panel.setAttribute("aria-label", uiText.settings);
+panel.setAttribute("aria-label", assistantText.appearanceTitle);
 panel.hidden = true;
-const packLabel = document.createElement("label");
-packLabel.textContent = uiText.packLabel;
-const packSelect = document.createElement("select");
-packSelect.disabled = true;
-packLabel.append(packSelect);
-const packGallery = document.createElement("div");
-packGallery.className = "pack-gallery";
-packGallery.setAttribute("aria-label", uiText.packLabel);
-const packCards = new Map<string, HTMLButtonElement>();
+let selectedPack: string | undefined;
+const wardrobe = createPetWardrobe((id) => {
+  if (id === selectedPack) return;
+  applyPack(id);
+  localStorage.setItem("maneki.selectedPack", id);
+});
 const stateLabel = document.createElement("label");
 stateLabel.textContent = uiText.stateLabel;
 const stateSelect = document.createElement("select");
+stateSelect.setAttribute("aria-label", uiText.stateLabel);
 for (const state of petStates) {
   const option = document.createElement("option");
   option.value = state;
@@ -120,13 +119,15 @@ stateLabel.append(stateSelect);
 const actionLabel = document.createElement("label");
 actionLabel.textContent = uiText.actionLabel;
 const actionSelect = document.createElement("select");
+actionSelect.setAttribute("aria-label", uiText.actionLabel);
 actionSelect.disabled = true;
 actionLabel.append(actionSelect);
 const playActionButton = document.createElement("button");
 playActionButton.type = "button";
 playActionButton.textContent = uiText.playAction;
 playActionButton.disabled = true;
-const runtimeSectionLabel = document.createElement("label");
+const runtimeInfo = document.createElement("details");
+const runtimeSectionLabel = document.createElement("summary");
 runtimeSectionLabel.textContent = uiText.runtimeSection;
 const runtimeStateLine = document.createElement("div");
 runtimeStateLine.className = "runtime-line";
@@ -135,7 +136,14 @@ const runtimeLimitsLine = document.createElement("div");
 runtimeLimitsLine.className = "runtime-line";
 const runtimeDndLine = document.createElement("div");
 runtimeDndLine.className = "runtime-line";
-panel.append(packGallery, stateLabel, actionLabel, playActionButton, runtimeSectionLabel, runtimeStateLine, runtimeLimitsLine, runtimeDndLine);
+runtimeInfo.append(runtimeSectionLabel, runtimeStateLine, runtimeLimitsLine, runtimeDndLine);
+runtimeInfo.hidden = !isTauriRuntime();
+const motion = document.createElement("fieldset");
+motion.className = "wardrobe-motion";
+const motionTitle = document.createElement("legend");
+motionTitle.textContent = uiText.tryMotion;
+motion.append(motionTitle, stateLabel, actionLabel, playActionButton);
+panel.append(wardrobe.root, motion);
 app.append(status, petButton, controls, panel);
 const assistantHost=document.createElement("section");
 assistantHost.className="assistant-panel";
@@ -161,7 +169,7 @@ quickDndLabel.append(quickDnd);
 const quickWatch=Object.assign(document.createElement("button"),{type:"button",textContent:assistantText.sessions});
 const quickAll=Object.assign(document.createElement("button"),{type:"button",textContent:uiText.quickAll,className:"quick-all"});
 quickMenu.append(quickCaption,quickDndLabel,quickWatch,quickAll);
-assistantHost.append(quickMenu);
+app.append(quickMenu);
 let runtimeToken: string | undefined;
 let runtimeDnd = true;
 
@@ -182,7 +190,11 @@ async function refreshCompanionVisibility():Promise<boolean> {
   if(generation===visibilityGeneration){nativeVisible=visible;companionPresence?.setVisible(visible);}
   return generation===visibilityGeneration&&visible;
 }
-const setQuickOpen=(open:boolean):void=>{quickMenu.hidden=!open;};
+const setQuickOpen = (open: boolean): void => {
+  quickMenu.hidden = !open;
+  companionPresence?.setBusy("panel", open || !assistantHost.hidden);
+  if (open) quickAll.focus();
+};
 const assistantPanel=createAssistantPanel(assistantHost,()=>{
   assistantPanel.close();
   companionPresence?.setBusy("panel",false);
@@ -190,6 +202,7 @@ const assistantPanel=createAssistantPanel(assistantHost,()=>{
   app.dataset.assistantOpen="false";
   settingsButton.setAttribute("aria-expanded","false");
   for(const node of [status,petButton,controls,panel])node.inert=false;
+  settingsButton.focus();
   if(isTauriRuntime())void invoke("assistant_view",{open:false}).catch(()=>showBubble(uiText.interactionUnavailable));
 },showBubble,panel,{
   say: sayCompanion,
@@ -199,9 +212,9 @@ const assistantPanel=createAssistantPanel(assistantHost,()=>{
     if(event.kind==="assistant.companion")void refreshCompanionVisibility().then(visible=>{if(visible)companionClient?.onEvent(event);});
     else companionClient?.onEvent(event);
   },
-});
+}, runtimeInfo);
 type AssistantTarget = "sessions" | "agenda" | "settings";
-async function openAssistant(draft?: string, target: AssistantTarget = "sessions", quick = false): Promise<void> {
+async function openAssistant(draft?: string, target: AssistantTarget = "sessions"): Promise<void> {
   setQuickOpen(false);
   if (isTauriRuntime()) {
     await runtimeClient.ensureRuntime().catch(() => false);
@@ -212,9 +225,7 @@ async function openAssistant(draft?: string, target: AssistantTarget = "sessions
   status.inert = true;
   controls.inert = true;
   settingsButton.setAttribute("aria-expanded", "true");
-  const opened = assistantPanel.open(draft, target);
-  if (quick) setQuickOpen(true);
-  await opened;
+  await assistantPanel.open(draft, target);
 }
 quickDnd.addEventListener("change",()=>{
   const enabled=quickDnd.checked;
@@ -311,8 +322,12 @@ async function sayCompanion(): Promise<void> {
   await companionClient.say();
 }
 const companionSay = Object.assign(document.createElement("button"), { type: "button", textContent: assistantText.companionSay });
-companionSay.addEventListener("click", () => void sayCompanion().catch(() => showFeedback(assistantText.companionUnavailable)));
-quickMenu.append(companionSay);
+companionSay.addEventListener("click", () => {
+  setQuickOpen(false);
+  petButton.focus();
+  void sayCompanion().catch(() => showFeedback(assistantText.companionUnavailable));
+});
+quickMenu.insertBefore(companionSay, quickAll);
 const packs = new Map<string, ValidatedPetPack>();
 const dragHandle = isTauriRuntime() ? attachWindowDrag(petButton) : undefined;
 
@@ -349,7 +364,11 @@ window.addEventListener("focus", refreshControls);
 window.addEventListener("blur", () => { setQuickOpen(false); refreshControls(); });
 app.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
-    setQuickOpen(false);
+    if (!quickMenu.hidden) {
+      setQuickOpen(false);
+      petButton.focus();
+      return;
+    }
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   }
 });
@@ -370,10 +389,10 @@ if (isTauriRuntime()) {
       const drawer = assistantHost.querySelector<HTMLElement>(".assistant-drawer");
       if (drawer) regions.push(drawer);
       if (status.dataset.interactive === "true") regions.push(status);
-      if (!quickMenu.hidden) regions.push(quickMenu);
       return regions;
     }
     const regions:HTMLElement[] = app.dataset.controlsVisible === "true" ? [controls] : [];
+    if (!quickMenu.hidden) regions.push(quickMenu);
     if(status.dataset.interactive === "true") regions.push(status);
     return regions;
   },
@@ -393,7 +412,8 @@ settingsButton.addEventListener("click", () => {
 });
 petButton.addEventListener("contextmenu", (event) => {
   event.preventDefault();
-  void openAssistant(undefined,"settings",true).catch(()=>showBubble(uiText.runtimeUnavailable));
+  if (assistantHost.hidden) setQuickOpen(quickMenu.hidden);
+  else void openAssistant(undefined, "settings").catch(() => showBubble(uiText.runtimeUnavailable));
 });
 petButton.addEventListener("click", () => {
   if (dragHandle?.consumeRecentDrag()) return;
@@ -425,52 +445,15 @@ function updateActions(pack: PetPack): void {
   playActionButton.disabled = empty;
 }
 
-function updatePackCards(selected: string): void {
-  for (const [id, card] of packCards) card.setAttribute("aria-pressed", String(id === selected));
-}
-
-function addPackCard(id: string, pack: ValidatedPetPack): void {
-  const card = document.createElement("button");
-  card.type = "button";
-  card.className = "pack-card";
-  card.dataset.variant = petVariantForPack(id);
-  card.title = pack.pack.name;
-  card.setAttribute("aria-label", pack.pack.name);
-  const variant = petVariantForPack(id);
-  if (variant === "custom") {
-    const placeholder = document.createElement("span");
-    placeholder.className = "pack-card-placeholder";
-    placeholder.textContent = pack.pack.name.slice(0, 1);
-    card.append(placeholder);
-  } else {
-    const image = document.createElement("img");
-    image.src = `/variants/${variant}.png`;
-    image.alt = "";
-    image.draggable = false;
-    card.append(image);
-  }
-  const name = document.createElement("span");
-  name.textContent = pack.pack.name.replace("小招 · ", "");
-  card.append(name);
-  card.addEventListener("click", () => {
-    if (packSelect.value === id) return;
-    packSelect.value = id;
-    packSelect.dispatchEvent(new Event("change"));
-  });
-  packCards.set(id, card);
-  packGallery.append(card);
-  updatePackCards(packSelect.value);
-}
-
-packSelect.addEventListener("change", () => {
-  const pack = packs.get(packSelect.value);
+function applyPack(id: string): void {
+  const pack = packs.get(id);
   if (!pack) return;
-  player.loadPack(pack.pack, packSelect.value);
-  assistantPanel.setPetAppearance(packSelect.value);
-  updatePackCards(packSelect.value);
+  selectedPack = id;
+  player.loadPack(pack.pack, id);
+  assistantPanel.setPetAppearance(id);
+  wardrobe.select(id, pack.pack.name);
   updateActions(pack.pack);
-  localStorage.setItem("maneki.selectedPack", packSelect.value);
-});
+}
 
 function boundedMessage(error: unknown): string {
   return error instanceof BoundedReadError && error.reason === "limit"
@@ -590,22 +573,16 @@ async function start(): Promise<void> {
       try { pack = await loadPack(id); }
       catch (error) { if (optionalPackIds.includes(id)) continue; errors.push(error); continue; }
       packs.set(id, pack);
-      const option = document.createElement("option");
-      option.value = id;
-      option.textContent = pack.pack.name;
-      packSelect.append(option);
-      addPackCard(id, pack);
+      wardrobe.add(id, pack.pack.name);
       if (packs.size === 1) {
-        packSelect.value = id;
-        packSelect.disabled = false;
-        player.loadPack(pack.pack, id);
-        assistantPanel.setPetAppearance(id);
-        updatePackCards(id);
-        updateActions(pack.pack);
+        applyPack(id);
         status.dataset.visible = "false";
       }
     }
-    if (packs.size === 0) throw errors[0] ?? new Error(uiText.loadFailure);
+    if (packs.size === 0) {
+      wardrobe.showError();
+      throw errors[0] ?? new Error(uiText.loadFailure);
+    }
     if (errors.length > 0) {
       const error = errors[0];
       status.textContent = error instanceof Error ? error.message : uiText.loadFailure;
@@ -673,10 +650,6 @@ async function refreshRuntimePanel(token: string): Promise<void> {
 
 async function connectRuntime(): Promise<void> {
   if (!isTauriRuntime()) {
-    runtimeSectionLabel.remove();
-    runtimeStateLine.remove();
-    runtimeLimitsLine.remove();
-    runtimeDndLine.remove();
     return;
   }
   let ready: boolean;

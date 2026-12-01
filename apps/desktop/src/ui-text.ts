@@ -3,7 +3,7 @@ import type { PetState } from "@maneki-pet/core";
 export const uiText = {
   loading: "正在唤醒小招…",
   settings: "打开守夜面板",
-  quickSettings: "右键小招",
+  quickSettings: "小招快捷操作",
   quickAll: "全部设置",
   dndLabel: "勿扰",
   closeSettings: "收起设置",
@@ -16,6 +16,8 @@ export const uiText = {
   notEnabled: "未启用",
   interactionUnavailable: "轮廓交互暂不可用，可从托盘显示小招并打开设置",
   packLabel: "形象",
+  currentPack: "当前形象",
+  tryMotion: "试试动作",
   stateLabel: "状态",
   actionLabel: "动作",
   playAction: "点播动作",

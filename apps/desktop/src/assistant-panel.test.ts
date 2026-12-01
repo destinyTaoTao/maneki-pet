@@ -184,6 +184,20 @@ it("同名项目优先显示父目录，同一父目录仍显示会话 ID", asyn
   } finally { panel.dispose(); }
 });
 
+it.each([{ observations: [] }, { observations: [{ sessions: [] }] }])("空看板可直接打开连接子页 %#", async ({ observations }) => {
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+  call.mockResolvedValue({ ...snapshot, observations });
+  const { host, panel } = setup();
+  try {
+    await panel.open();
+    host.all().find((node) => node.textContent === "前往接入宿主")!.dispatchEvent(new Event("click"));
+    expect(host.dataset.tab).toBe("settings");
+    expect(host.all().find((node) => node.className === "pet-connections")?.hidden).toBe(false);
+    expect(host.all().find((node) => node.textContent === "连接")?.attributes["aria-pressed"]).toBe("true");
+    expect(invokeNative).not.toHaveBeenCalledWith("setup_watchdog", expect.anything());
+  } finally { panel.dispose(); }
+});
+
 it("设置页只显示外部授权并可撤销对应客户端", async () => {
   local.mockImplementation(async (_token, path) => path === "/clients" ? {
     clients: [
@@ -213,6 +227,13 @@ it("设置页按用户点击配置指定宿主并复制命名 Bot 的 MCP 配置
   try {
     await panel.open(undefined, "settings");
     expect(invokeNative).not.toHaveBeenCalledWith("setup_watchdog", expect.anything());
+    const sections = host.all().filter((node) =>
+      ["assistant-appearance", "pet-preferences", "pet-connections"].includes(node.className));
+    expect(sections.map((node) => node.hidden)).toEqual([false, true, true]);
+    click("陪伴");
+    expect(sections.map((node) => node.hidden)).toEqual([true, false, true]);
+    click("连接");
+    expect(sections.map((node) => node.hidden)).toEqual([true, true, false]);
     click("接入 Codex");
     click("接入 Claude Code");
     await vi.waitFor(() => expect(host.all().some((node) => node.textContent.includes("/hooks"))).toBe(true));
