@@ -8,6 +8,7 @@ import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { createManekiClient } from "../packages/sdk/dist/index.js";
+import { verifyInstalledDsh } from "./fixtures/installed-dsh-watchdog.mjs";
 
 // 用法：prepare --headless 后运行本脚本，最后由 acceptance:windows finish 卸载。
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
@@ -29,8 +30,10 @@ const observer = clientFor("codex-watchdog");
 const session = { host: "codex", sessionId: "acceptance-frame-timing", projectName: "frame-timing" };
 const sdkCycles = 24;
 const hookCycles = 12;
+const dshMode = process.argv[2] === "--dsh";
+assert.ok(process.argv.length === (dshMode ? 3 : 2), "Usage: node scripts/acceptance-watchdog-frames.mjs [--dsh]");
 const result = { release: meta.evidence.release, os: release(), cpu: cpus()[0].model,
-  sampleCountPlanned: 2 * (sdkCycles + hookCycles), samples: [] };
+  ...(dshMode ? { dshVersion: meta.evidence.dshVersion } : { sampleCountPlanned: 2 * (sdkCycles + hookCycles), samples: [] }) };
 const evidence = mkdtempSync(join(lab, "frame-timing-"));
 
 async function until(check, label, timeoutMs = 15000) {
@@ -73,7 +76,9 @@ async function connect(port) {
       if (frame.type === "event") {
         const { kind, payload } = frame.event;
         if (kind === "expression.state") events.push({ kind, state: payload.state });
-        if (kind === "observations.waiting") events.push({ kind, sessionId: payload.sessionId });
+        if (kind === "observations.waiting") events.push({ kind, sessionId: payload.sessionId,
+          eventId: frame.event.eventId, connection: msg.params.requestId });
+        if (kind === "dnd.changed") events.push({ kind, enabled: payload.enabled });
       }
     }
     requests.get(msg.id)?.(msg);
@@ -98,7 +103,11 @@ async function connect(port) {
     return reply.result.value;
   }
   await send("Network.enable", {});
-  return { socket, evaluate, events };
+  async function capture(path) {
+    const { data } = await send("Page.captureScreenshot", { format: "png" });
+    writeFileSync(path, Buffer.from(data, "base64"));
+  }
+  return { socket, evaluate, events, capture };
 }
 
 // 该函数在验收 WebView 内运行。保留新 URL 对应的实际 Blob，首帧回调记时后再校验内容。
@@ -250,17 +259,25 @@ try {
   const clips = Object.fromEntries(["wave", "working"].map((id) =>
     [id, manifest.files.find((asset) => asset.path === "assets/" + id + ".webm").sha256]));
   await cdp.evaluate("(" + installFrameProbe.toString() + ")()");
-  result.timing = {};
-  result.timing.sdk = await measure(cdp, clips, "sdk", sdkCycles, async (phase) => {
-    const row = await observer.reportSession({ ...session, phase });
-    assert.equal(row.phase, phase);
-  });
-  await clientFor("claude-code-watchdog").reportSession({ ...session, host: "claude-code", phase: "thinking" });
-  await observer.reportSession({ ...session, phase: "cancelled" });
-  await until(() => cdp.evaluate('document.querySelector(".player-root video")?.readyState >= 2 && document.querySelector("#pet-settings label select")?.value === "thinking"'), "Claude Hook baseline");
-  result.timing.claudeHook = await measure(cdp, clips, "claudeHook", hookCycles, await configureHook(env));
-  console.log(JSON.stringify(result.timing, null, 2));
-  assert.ok(Object.values(result.timing.sdk).every((group) => group.p95Ms < 300), "Event to frame p95 must be below 300 ms");
+  if (dshMode) {
+    const options = { meta, lab, appdata, evidence, cdp, until, wave: clips.wave,
+      briefing: () => clientFor("acceptance-installed-bot").getBriefing() };
+    result.normal = await verifyInstalledDsh({ ...options, quiet: false });
+    result.quiet = await verifyInstalledDsh({ ...options, quiet: true });
+    console.log("PASS installed dsh question, waiting bubble, watchdog card, answer and DND");
+  } else {
+    result.timing = {};
+    result.timing.sdk = await measure(cdp, clips, "sdk", sdkCycles, async (phase) => {
+      const row = await observer.reportSession({ ...session, phase });
+      assert.equal(row.phase, phase);
+    });
+    await clientFor("claude-code-watchdog").reportSession({ ...session, host: "claude-code", phase: "thinking" });
+    await observer.reportSession({ ...session, phase: "cancelled" });
+    await until(() => cdp.evaluate('document.querySelector(".player-root video")?.readyState >= 2 && document.querySelector("#pet-settings label select")?.value === "thinking"'), "Claude Hook baseline");
+    result.timing.claudeHook = await measure(cdp, clips, "claudeHook", hookCycles, await configureHook(env));
+    console.log(JSON.stringify(result.timing, null, 2));
+    assert.ok(Object.values(result.timing.sdk).every((group) => group.p95Ms < 300), "Event to frame p95 must be below 300 ms");
+  }
   result.passed = true;
 } catch (error) {
   result.passed = false;
