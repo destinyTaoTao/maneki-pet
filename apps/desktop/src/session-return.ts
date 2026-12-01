@@ -1,3 +1,4 @@
+import type { SessionObservationSource } from "@maneki-pet/core";
 import { invoke } from "@tauri-apps/api/core";
 
 const threadId = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -17,4 +18,28 @@ export async function canReturnToCodex(): Promise<boolean> {
 export async function returnToCodex(sessionId: string): Promise<void> {
   if (!isCodexSession("codex", sessionId)) throw new Error("invalid_session_id");
   await invoke("return_to_codex", { sessionId });
+}
+
+/** 宿主会话 ID 只在对应来源内唯一。旧事件缺少来源时回到普通看板。 */
+export interface WaitingTarget {
+  clientId: string;
+  sourceId: string;
+  host: string;
+  sessionId: string;
+}
+
+export function waitingTarget(payload: Record<string, unknown>): WaitingTarget | undefined {
+  const { clientId, sourceId, host, sessionId } = payload;
+  if (typeof clientId === "string" && clientId && typeof sourceId === "string" && sourceId &&
+      typeof host === "string" && host && typeof sessionId === "string" && sessionId) {
+    return { clientId, sourceId, host, sessionId };
+  }
+  return undefined;
+}
+
+export function findWaitingSession(sources: SessionObservationSource[], target: WaitingTarget) {
+  const source = sources.find(row => row.clientId === target.clientId && row.sourceId === target.sourceId);
+  return source?.connected ? source.sessions.find(session =>
+    (session.host ?? source.host ?? "dsh") === target.host && session.sessionId === target.sessionId &&
+    session.phase === "waiting_input") : undefined;
 }

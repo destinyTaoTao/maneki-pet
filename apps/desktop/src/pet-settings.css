@@ -188,3 +188,18 @@
   .preference-row input::before { display: none; }
   .assistant-settings button[aria-pressed="true"] { outline: 2px solid Highlight; }
 }
+
+.assistant-settings .settings-forward, .assistant-settings .settings-back {
+  display: block;
+  padding: 8px 0;
+  margin: 10px 0 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-weight: 650;
+  text-align: left;
+}
+.assistant-settings .settings-forward { width: 100%; border-top: 1px solid var(--rule); }
+.settings-forward::after { content: "›"; float: right; }
+.settings-back::before { content: "‹ "; }
+.pet-preferences > small { color: var(--muted); }

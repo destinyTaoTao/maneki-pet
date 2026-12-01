@@ -147,18 +147,18 @@ stdio 桥读取 `MANEKI_RUNTIME_URL`（缺省 `http://127.0.0.1:18100`）与 `MA
 
 - `maneki setup <claude-code|codex>` 使用独立 `observe` 凭证配置用户级 Hook。仅修改各宿主的 JSON Hook 配置，变更前备份原文件，重复执行不产生重复条目。`--uninstall` 移除 Maneki 管理的 Hook，保留配置中其他条目及配对凭证。Codex Hook 仍遵循宿主的信任确认。
 - `setup <宿主> --check --json` 只读本机配置和诊断，不配对或探测宿主。成功时退出 0（含缺失、部分或旧配置），stdout 仅一个对象：`{ configured, installedEvents, totalEvents, legacyPreToolUse, mode, lastDrop }`。两个计数分别为符合当前托管匹配规则的事件数与应配置数（Codex 7、Claude Code 8）。全部齐备且没有旧版前置匹配器时 `configured` 为 true。`mode` 表示托管 PostToolUse 的类型（`command`、`mcp`，缺失为 null）。`lastDrop` 为 null 或 `{ at, reason }`，时间为 UTC ISO 8601，原因为 `input_too_large`、`invalid_input`、`missing_credential` 或 `report_failed`。读取或解析失败时退出非零，无状态对象，仅输出固定错误提示。纯文本 `--check` 沿用原退出码。检查结果不含配置路径、凭证和宿主正文。
-- 安装版「设置与形象 → 连接」按宿主显示本机配置与最近丢弃记录。固定 Tauri 命令 `watchdog_status` 和 `uninstall_watchdog` 只接受与 `setup_watchdog` 相同的宿主枚举，分别调用随包 CLI 的只读检查和托管移除。更新或移除由用户点击触发，完成后重新读取。宿主信任与实际上报仍需在宿主内验证。
+- 安装版「设置 → 高级设置 → 连接」按宿主显示本机配置与最近丢弃记录。固定 Tauri 命令 `watchdog_status` 和 `uninstall_watchdog` 只接受与 `setup_watchdog` 相同的宿主枚举，分别调用随包 CLI 的只读检查和托管移除。更新或移除由用户点击触发，完成后重新读取。宿主信任与实际上报仍需在宿主内验证。
 - Codex 托管配置包含 `UserPromptSubmit`、`PermissionRequest`、`PostToolUse`、`Stop`、`SessionEnd` 与 `Interrupt`，以及仅匹配 `request_user_input` 或 `AskUserQuestion` 的 `PreToolUse`。提问在用户回答前进入等待。普通工具从首次完成时开始上报工作阶段，`PostToolUse` 清除已回答提问与已结束工具的等待。重新执行 `setup` 会收窄旧版托管的 `PreToolUse`，保留用户手工配置和匹配规则。
 - 支持 Codex `mcp_tool` Hook 和服务器工具隐藏的宿主可显式切换 `maneki setup codex --post-tool-use mcp`。须先在 Codex 注册名为 `maneki-watchdog` 的本机 MCP 服务器，调用 `maneki mcp --codex-hook` 并引用原有 `codex-watchdog` 独立 `observe` 凭证。服务器使用 `omit_tools_from = ["direct", "deferred", "code_mode"]` 隐藏模型工具。桥核对 Codex 0.172.0 请求元数据，要求有效的 `_meta.threadId` 并拒绝含模型工具调用标记的请求。会话归属沿用 Hook 事件的会话 ID，子线程可能与该 ID 不同。桥只暴露工具完成上报，Hook 只传入会话 ID、当前目录和工具名，处理后回复空对象。Codex 同步等待最多 1 秒，Runtime 失败时静默返回。其余事件沿用命令 Hook。重新运行普通 `setup` 保留已有选择，可用 `--post-tool-use command` 恢复默认。两种方式仍需 Codex 的信任确认。MCP 模式为每个已连接的宿主会话保留一个桥进程，初次接入默认使用命令。
 - Claude Code 托管的 `PreToolUse` 仅匹配 `AskUserQuestion`。普通工具在 `PostToolUse` 更新工作阶段，保留同步上报顺序，使下一次等待或结束事件不会被延迟的工具事件覆盖。重新执行 `setup` 会收窄旧版托管配置并保留用户的匹配组。`Notification` 仅在明确的权限提示或输入对话框时上报等待，空闲、无类型和普通通知忽略。StopFailure 上报失败，Claude SessionEnd 以可选的结构化 eventKind=session_ended 配合 cancelled 清除活动状态，已知终态保留。该标记只允许 Claude 关闭事件使用，摘要仅用于展示；旧 Runtime 拒绝扩展字段时退回原格式。Hook 对大输入设置明确上限，超限后静默退出，本机 setup --check 可查看无正文的丢弃原因。
 - Windows 安装版随同桌宠交付统一 CLI。通过安装目录内的 `maneki-runtime.exe` 运行 `resources/maneki-cli-bundle.mjs`，复用随包 Node。安装版 `setup` 写入这两个文件的绝对路径，并可替换之前由源码 CLI 写入的托管 Hook。源码 CLI 继续使用原有的 `node` 入口。原目录升级时，宿主配置仍指向相同路径。
 - Windows 安装根目录的 `maneki.cmd` 提供手动调用入口，按自身目录找到随包 Node 和 CLI，并原样传递参数与退出码。Hook 和 MCP 配置沿用各自的绝对路径。
 - `maneki pair <name> --preset bot --mcp-config` 可直接输出 stdio 的 `command`、`args`、`env` 配置对象。凭证以 `MANEKI_TOKEN_FILE` 路径引用，输出不含 token。常规 `pair` 的输出结构保持兼容。
-- Windows 安装版的「设置与形象」提供 Codex、Claude Code 的接入按钮。用户点击后，桌面通过固定的 Tauri 命令以独立参数调用随包 `setup`，复用备份及 `observe` 配对流程。Codex 仍需在宿主内审阅信任。Bot 入口接受用户填写的客户端名称，调用 `pair --preset bot --mcp-config --unique-name` 并复制配置；桌面只获得令牌文件路径。重复复制可复用本 CLI 已验证且权限符合的凭证。新建时，`/v1/pair` 的可选 `uniqueName: true` 会在写入前检查活动客户端，名称冲突时返回 409。常规 CLI 配对及撤销沿用原约定。
+- Windows 安装版的「设置 → 高级设置 → 连接」提供 Codex、Claude Code 的接入按钮。用户点击后，桌面通过固定的 Tauri 命令以独立参数调用随包 `setup`，复用备份及 `observe` 配对流程。Codex 仍需在宿主内审阅信任。Bot 入口接受用户填写的客户端名称，调用 `pair --preset bot --mcp-config --unique-name` 并复制配置；桌面只获得令牌文件路径。重复复制可复用本 CLI 已验证且权限符合的凭证。新建时，`/v1/pair` 的可选 `uniqueName: true` 会在写入前检查活动客户端，名称冲突时返回 409。常规 CLI 配对及撤销沿用原约定。
 
 ## 7. 桌面壳、提醒可靠性与模板轻陪伴
 
-- **桌面壳（Tauri v2）**：保留透明置顶窗、人物轮廓鼠标穿透、托盘（显示/穿透/勿扰/退出）、手动拖拽与边界夹取、动作包 v1 校验与 LRU 缓存、以及三色猫娘正式素材与配方。面板精简为 **守夜看板 / 提醒与待办 / 设置与形象** 三页；底部快捷输入框仅走确定性本地指令解析（设提醒、记待办、查进度、“来一句”），零 LLM 依赖。
+- **桌面壳（Tauri v2）**：保留透明置顶窗、人物轮廓鼠标穿透、托盘（显示/穿透/勿扰/退出）、手动拖拽与边界夹取、动作包 v1 校验与 LRU 缓存、以及三色猫娘正式素材与配方。面板精简为 **守夜看板 / 提醒与待办 / 设置** 三页。设置首页展示勿扰与自动碎碎念，高级设置容纳装扮、启动和连接。等待气泡使用现有摘要与来源标识，用户点击后直达可定位的 Codex 会话或定位看板待答，旧事件可打开完整看板。守夜与待办页的底部快捷输入框仅走确定性本地指令解析（设提醒、记待办、查进度、“来一句”），零 LLM 依赖。
 - **提醒调度与持久化**：保留 SQLite 单文件存储、单次提醒、每日/工作日/指定星期重复提醒、乐观锁 `version` 改期、幂等 `requestId`、每本地日单次认领防重投、勿扰延后与 Windows 原生通知投递。
 - **模板轻陪伴**：沿用 [ADR-0006](./adr/0006-template-first-companionship.md) 的原创模板、独立持久预算、暂停两小时/关闭、“来一句”及勿扰让位；系统提醒与等待输入事件优先级始终高于闲聊碎碎念。
 

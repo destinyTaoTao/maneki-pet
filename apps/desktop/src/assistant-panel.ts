@@ -7,12 +7,19 @@ import { assistantText as t } from "./assistant-text.js";
 import { petVariantForPack } from "./pet-wardrobe.js";
 import * as runtime from "./runtime-client.js";
 import { isTauriRuntime } from "./window-drag.js";
-import { canReturnToCodex, isCodexSession, returnToCodex } from "./session-return.js";
+import { canReturnToCodex, isCodexSession, returnToCodex, findWaitingSession, type WaitingTarget } from "./session-return.js";
 import { observationHostLabel, sessionPhaseText } from "@maneki-pet/core";
 import "./assistant.css";
 import "./pet-settings.css";
 
 type Tab = "sessions" | "agenda" | "settings";
+interface SessionControls {
+  primary: HTMLButtonElement;
+  ack: HTMLButtonElement | undefined;
+  more: HTMLDetailsElement;
+  copy: HTMLButtonElement;
+  dismiss: HTMLButtonElement;
+}
 interface WatchdogStatus {
   configured: boolean;
   installedEvents: number;
@@ -80,6 +87,10 @@ export function createAssistantPanel(
   let refreshingAgain = false;
   let clientsGeneration = 0;
   let codexReturnAvailable = false;
+  let selectedWait: WaitingTarget | undefined;
+  let focusRequested: "primary" | "copy" | undefined;
+  let otherSessions: HTMLDetailsElement | undefined;
+  const sessionControls = new Map<string, SessionControls>();
   let companionAvailability: string | null = null;
 
   const header = el("header");
@@ -108,6 +119,7 @@ export function createAssistantPanel(
     views.set(name, view);
     content.append(view);
     const tabButton = button(t[name], () => {
+      if (name === "settings") selectCategory("home");
       selectTab(name);
       if (name === "settings" && token) void perform(refreshSettings);
     });
@@ -117,11 +129,10 @@ export function createAssistantPanel(
   function selectTab(name: Tab): void {
     tab = name;
     host.dataset.tab = name;
-    heading.textContent = name === "settings" ? t.settings : t.title;
+    heading.textContent = name === "settings" ? t.settingsHome : t.title;
     content.scrollTop = 0;
     for (const [key, view] of views) view.hidden = key !== name;
     for (const [key, tabButton] of tabButtons) tabButton.setAttribute("aria-pressed", String(key === name));
-    if (name === "settings" && !connections.hidden) void refreshWatchdogs();
   }
 
   const commandForm = el("form");
@@ -421,19 +432,35 @@ export function createAssistantPanel(
 
   function renderSessions(): void {
     const view = views.get("sessions")!;
+    const active = document.activeElement;
+    const previous = active && [...sessionControls].find(([, row]) =>
+      active === row.primary || active === row.ack || row.more.contains(active));
+    const openMenus = new Set([...sessionControls].filter(([, row]) => row.more.open).map(([key]) => key));
+    const othersOpen = otherSessions?.open ?? false;
+    const otherSummaryFocused = active && active === otherSessions?.firstElementChild;
+    sessionControls.clear();
+    otherSessions = undefined;
     view.replaceChildren();
     const last = snapshot?.observationReport;
-    if (last) view.append(el("p", `${t.lastObservation} ${observationHostLabel[last.host]} · ${new Date(last.receivedAt).toLocaleString("zh-CN")}`));
+    if (last && !selectedWait) view.append(el("p", `${t.lastObservation} ${observationHostLabel[last.host]} · ${new Date(last.receivedAt).toLocaleString("zh-CN")}`));
     const sources = snapshot?.observations ?? [];
     const rows = sources.flatMap((source) => source.sessions.map((session) => ({
       source, session, host: session.host ?? source.host ?? "dsh",
     })));
+    const selected = selectedWait && findWaitingSession(sources, selectedWait);
+    if (selectedWait && !selected && snapshot) {
+      view.append(el("p", t.waitingGone));
+    }
     if (!rows.length) {
+      if (focusRequested && snapshot) {
+        close.focus();
+        focusRequested = undefined;
+      }
       view.append(el("p", snapshot ? t.noSessions : t.loading));
       if (snapshot && isTauriRuntime()) view.append(button(t.openConnections, () => {
-        selectCategory("connections");
         selectTab("settings");
-        if (token) void perform(refreshSettings);
+        selectCategory("connections");
+        back.focus();
       }));
     }
     rows.sort((a, b) =>
@@ -441,7 +468,14 @@ export function createAssistantPanel(
       Number(a.source.connected && a.session.phase === "waiting_input") ||
       b.session.observedAt - a.session.observedAt,
     );
+    const selectedIndex = rows.findIndex(row => row.session === selected);
+    if (selectedIndex > 0) rows.unshift(rows.splice(selectedIndex, 1)[0]!);
     const visible = rows.slice(0, 20);
+    if (selected && visible.length > 1) {
+      otherSessions = el("details");
+      otherSessions.open = othersOpen;
+      otherSessions.append(el("summary", t.otherSessions(visible.length - 1)));
+    }
     for (const { source, session, host } of visible) {
       const card = el("article");
       card.dataset.phase = source.connected ? session.phase : "offline";
@@ -478,6 +512,7 @@ export function createAssistantPanel(
       }));
       function observationButton(label: string, action: "ack" | "dismiss") {
         const control = button(label, () => {
+          if (document.activeElement === control) primary.focus();
           control.disabled = true;
           void perform(async () => {
             try {
@@ -491,18 +526,56 @@ export function createAssistantPanel(
         });
         return control;
       }
-      card.append(meta, copy);
-      if (codexReturnAvailable && isCodexSession(host, session.sessionId)) {
-        card.append(button(t.returnToCodex, () => void perform(async () => {
-          try { await returnToCodex(session.sessionId); }
-          catch { throw new AssistantClientError("session_return_failed"); }
-        })));
-      }
-      if (source.connected && session.phase === "waiting_input" && session.selectionId) {
-        card.append(session.acknowledged ? el("small", t.acknowledgedWait) : observationButton(t.acknowledgeWait, "ack"));
-      }
-      card.append(observationButton(t.dismissObservation, "dismiss"));
-      view.append(card);
+      const canReturn = codexReturnAvailable && isCodexSession(host, session.sessionId);
+      const primary = canReturn ? button(t.returnToCodex, () => void perform(async () => {
+        try { await returnToCodex(session.sessionId); }
+        catch {
+          more.open = true;
+          copy.focus();
+          throw new AssistantClientError("session_return_failed");
+        }
+      })) : copy;
+      primary.className = "session-primary";
+      const actions = el("div");
+      actions.className = "session-actions";
+      actions.append(primary);
+      const ack = source.connected && session.phase === "waiting_input" && session.selectionId && !session.acknowledged
+        ? observationButton(t.acknowledgeWait, "ack") : undefined;
+      if (ack) actions.append(ack);
+      if (session.acknowledged && card.dataset.phase === "waiting_input") actions.append(el("small", t.acknowledgedWait));
+      const more = el("details");
+      const key = JSON.stringify([source.clientId, source.sourceId, host, session.sessionId]);
+      more.open = openMenus.has(key);
+      more.append(el("summary", t.moreActions));
+      if (canReturn) more.append(copy);
+      const dismiss = observationButton(t.dismissObservation, "dismiss");
+      more.append(dismiss);
+      actions.append(more);
+      card.append(meta, actions);
+      sessionControls.set(key, { primary, ack, more, copy, dismiss });
+      if (otherSessions && session !== selected) otherSessions.append(card);
+      else view.append(card);
+      if (selected === session) card.dataset.selected = "true";
+    }
+    if (otherSessions) view.append(otherSessions);
+    if (tab === "sessions" && !host.hidden) {
+      const first = sessionControls.values().next().value;
+      if (focusRequested && snapshot) {
+        if (focusRequested === "copy" && selected && first && first.copy !== first.primary) {
+          first.more.open = true;
+          first.copy.focus();
+        } else (first?.primary ?? close).focus();
+        focusRequested = undefined;
+      } else if (previous) {
+        const [key, old] = previous;
+        const current = sessionControls.get(key);
+        if (!current) (first?.primary ?? close).focus();
+        else if (active === old.ack) (current.ack ?? current.primary).focus();
+        else if (active === old.dismiss) current.dismiss.focus();
+        else if (active === old.copy) current.copy.focus();
+        else if (active === old.more.firstElementChild) (current.more.firstElementChild as HTMLElement).focus();
+        else current.primary.focus();
+      } else if (otherSummaryFocused) (otherSessions?.firstElementChild as HTMLElement | null)?.focus();
     }
     if (rows.length > 20 || sources.some((source) => source.truncated)) view.append(el("p", t.partialSessions));
   }
@@ -635,74 +708,120 @@ export function createAssistantPanel(
   preferences.className = "pet-preferences";
   const actions = el("div");
   actions.className = "companion-actions";
-  actions.append(button(t.companionSay, () => void perform(companion.say)), snooze);
-  for (const [field, hint] of [[dnd, t.dndHint], [murmur, t.companionHint], [autostart, ""]] as const) {
+  actions.append(snooze);
+  const dndHint = el("small", t.dndHint);
+  const murmurHint = el("small", t.companionHint);
+  for (const field of [dnd, murmur, autostart]) {
     field.input.setAttribute("role", "switch");
     field.label.className = "preference-row";
-    if (hint) field.label.append(el("small", hint));
   }
-  preferences.append(dnd.label, murmur.label, actions, companionStatus, autostart.label);
+  dnd.label.append(dndHint);
+  murmur.label.append(murmurHint);
+  const advanced = button(t.advanced, () => {
+    selectCategory("wardrobe");
+    back.focus();
+  });
+  advanced.className = "settings-forward";
+  const advancedHint = el("small", t.advancedHint);
+  preferences.append(dnd.label, murmur.label, actions, companionStatus, advanced, advancedHint);
+  preferences.id = "pet-settings-companion";
+  const startup = el("section");
+  startup.append(autostart.label);
   const connections = el("section");
   connections.className = "pet-connections";
   connections.append(integrations, el("h2", t.pairedClients), partners);
   if (runtimeInfo) connections.append(runtimeInfo);
+  const back = button(t.settingsBack, () => {
+    selectCategory("home");
+    if (token) void perform(refreshSettings);
+    advanced.focus();
+  });
+  back.className = "settings-back";
   const categories = el("div");
   categories.className = "settings-categories";
   categories.setAttribute("role", "group");
-  categories.setAttribute("aria-label", t.settings);
+  categories.setAttribute("aria-label", t.advanced);
   const sections = [
     { section: appearanceBlock, label: t.wardrobe, id: "wardrobe" },
-    { section: preferences, label: t.preferences, id: "companion" },
+    { section: startup, label: t.system, id: "startup" },
     { section: connections, label: t.connections, id: "connections" },
   ] as const;
-  function selectCategory(id: typeof sections[number]["id"]): void {
+  function selectCategory(id: "home" | typeof sections[number]["id"]): void {
+    const home = id === "home";
+    preferences.hidden = !home;
+    categories.hidden = back.hidden = home;
+    if (tab === "settings") heading.textContent = home ? t.settingsHome : t.advanced;
     sections.forEach((item, index) => {
       item.section.hidden = item.id !== id;
       categoryButtons[index]!.setAttribute("aria-pressed", String(item.id === id));
     });
     content.scrollTop = 0;
-    if (id === "connections" && tab === "settings") void refreshWatchdogs();
+    if (tab === "settings" && id !== "home") {
+      if (id === "connections") void refreshWatchdogs();
+      if (token) void perform(refreshSettings);
+    }
   }
   const categoryButtons = sections.map(({ section, label, id }) => {
     const choice = button(label, () => selectCategory(id));
-    section.id = `pet-settings-${id}`;
+    section.id = "pet-settings-" + id;
     section.setAttribute("aria-label", label);
-    section.hidden = section !== appearanceBlock;
     choice.setAttribute("aria-controls", section.id);
-    choice.setAttribute("aria-pressed", String(!section.hidden));
     return choice;
   });
   categories.append(...categoryButtons);
-  settings.append(categories, ...sections.map(({ section }) => section));
+  settings.append(preferences, back, categories, ...sections.map(({ section }) => section));
+  selectCategory("home");
   dnd.input.disabled = true;
   murmur.input.disabled = true;
   snooze.disabled = true;
+  let savingDnd = false;
+  let savingMurmur = false;
+  function restoreSwitchFocus(control: HTMLInputElement, hadFocus: boolean): void {
+    if (hadFocus && document.activeElement === document.body && !host.hidden && tab === "settings" && !preferences.hidden) {
+      control.focus();
+    }
+  }
   dnd.input.addEventListener("change", () => {
+    if (!token || savingDnd) return;
+    const credential = token;
+    const hadFocus = document.activeElement === dnd.input;
     const enabled = dnd.input.checked;
+    savingDnd = true;
     dnd.input.disabled = true;
     void perform(async () => {
-      if (!token) return;
-      try { await runtime.setDnd(token, enabled); }
+      try { await runtime.setDnd(credential, enabled); }
       finally {
-        dnd.input.checked = await runtime.getDnd(token).catch(() => !enabled);
+        dnd.input.checked = await runtime.getDnd(credential).catch(() => !enabled);
+        savingDnd = false;
         dnd.input.disabled = false;
+        renderPreferences();
+        restoreSwitchFocus(dnd.input, hadFocus);
       }
     });
   });
   murmur.input.addEventListener("change", () => {
+    if (!token || savingMurmur) return;
+    const hadFocus = document.activeElement === murmur.input;
     const enabled = murmur.input.checked;
+    savingMurmur = true;
     murmur.input.disabled = true;
     void perform(async () => {
       try { await setCompanionEnabled(enabled); }
-      finally { renderPreferences(); }
+      finally {
+        savingMurmur = false;
+        renderPreferences();
+        restoreSwitchFocus(murmur.input, hadFocus);
+      }
     });
   });
 
   function renderPreferences(): void {
     const prefs = snapshot?.settings.companion;
     murmur.input.checked = prefs?.murmurEnabled ?? false;
-    murmur.input.disabled = !prefs;
+    murmur.input.disabled = !prefs || savingMurmur;
     snooze.disabled = !prefs;
+    dndHint.textContent = dnd.input.checked ? t.dndActive : t.dndHint;
+    murmurHint.textContent = dnd.input.checked && murmur.input.checked ? t.murmurQuiet : t.companionHint;
     const until = prefs?.murmurSnoozedUntil;
     companionStatus.textContent = companionAvailability ??
       (until && until > Date.now() ? `${t.companionSnoozedUntil} ${new Date(until).toLocaleString("zh-CN")}` : "");
@@ -711,18 +830,22 @@ export function createAssistantPanel(
   async function refreshSettings(): Promise<void> {
     if (!token) return;
     const generation = ++clientsGeneration;
-    const [enabled, result, startup] = await Promise.all([
-      runtime.getDnd(token),
-      localCall<{ clients: PairedClient[] }>(token, "/clients"),
-      invoke<boolean>("autostart_enabled").catch(() => undefined),
-    ]);
-    if (disposed || generation !== clientsGeneration) return;
-    if (!autostartUpdating) {
-      autostart.input.disabled = startup === undefined;
-      autostart.input.checked = startup ?? false;
+    if (!startup.hidden && !autostartUpdating) {
+      const enabled = await invoke<boolean>("autostart_enabled").catch(() => undefined);
+      if (disposed || generation !== clientsGeneration || autostartUpdating) return;
+      autostart.input.disabled = enabled === undefined;
+      autostart.input.checked = enabled ?? false;
     }
-    dnd.input.checked = enabled;
-    dnd.input.disabled = false;
+    if (!preferences.hidden) {
+      const enabled = await runtime.getDnd(token);
+      if (disposed || generation !== clientsGeneration || savingDnd) return;
+      dnd.input.checked = enabled;
+      dnd.input.disabled = false;
+      renderPreferences();
+    }
+    if (connections.hidden) return;
+    const result = await localCall<{ clients: PairedClient[] }>(token, "/clients");
+    if (disposed || generation !== clientsGeneration || connections.hidden) return;
     const externalScopes = ["observe", "express", "briefing", "remind"];
     const clients = result.clients.filter((client) =>
       client.scopes.length > 0 && client.scopes.every((scope) => externalScopes.includes(scope)));
@@ -845,7 +968,18 @@ export function createAssistantPanel(
         await connect(false);
       })().catch(() => undefined);
     },
-    async open(draft?: string, target: Tab = "sessions"): Promise<void> {
+    async returnIfWaiting(target: WaitingTarget): Promise<boolean> {
+      if (!isCodexSession(target.host, target.sessionId)) return false;
+      await connect(true);
+      const current = await assistantCall<AssistantSnapshot>(token!, "/snapshot");
+      if (!findWaitingSession(current.observations ?? [], target)) return false;
+      await returnToCodex(target.sessionId);
+      return true;
+    },
+    async open(draft?: string, target: Tab = "sessions", waiting?: WaitingTarget, message?: string): Promise<void> {
+      selectedWait = waiting;
+      otherSessions = undefined;
+      focusRequested = undefined;
       host.hidden = false;
       void canReturnToCodex().then((available) => {
         if (disposed || codexReturnAvailable === available) return;
@@ -854,13 +988,18 @@ export function createAssistantPanel(
       }).catch(() => undefined);
       appearance.hidden = false;
       selectTab(target);
+      if (target === "settings") selectCategory("home");
       if (draft) {
         command.input.value = draft;
         command.input.focus();
       } else close.focus();
       await perform(async () => {
         await connect(true);
+        if (waiting && selectedWait === waiting && !host.hidden && tab === "sessions") {
+          focusRequested = message ? "copy" : "primary";
+        }
         await refreshVisible();
+        if (message && !host.hidden && selectedWait === waiting) notice.textContent = message;
         if (draft?.trim() && !host.hidden) commandForm.requestSubmit();
       });
     },
@@ -869,6 +1008,8 @@ export function createAssistantPanel(
       await connect(false).catch(() => undefined);
     },
     close(): void {
+      selectedWait = undefined;
+      focusRequested = undefined;
       host.hidden = true;
       appearance.hidden = true;
     },

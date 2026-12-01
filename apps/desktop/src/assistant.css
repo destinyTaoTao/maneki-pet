@@ -343,3 +343,26 @@
   background: var(--night);
   color: white;
 }
+
+/* 守夜列表与桌宠共用一个抽屉，每行只突出可执行的下一步。 */
+.assistant-sessions article[data-phase] {
+  margin: 0;
+  padding: 12px 0;
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+  border-radius: 0;
+  background: transparent;
+}
+.session-actions { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.session-actions button { margin: 0; }
+.session-actions .session-primary { background: var(--night); color: white; border-color: var(--night); }
+.session-actions .session-primary:hover:not(:disabled) { background: #435780; color: white; }
+.assistant-sessions summary { padding: 6px 0; cursor: pointer; color: var(--muted); }
+.session-actions details[open] { flex-basis: 100%; }
+.assistant-panel[data-tab="settings"] .assistant-command { display: none; }
+
+.assistant-panel[data-tab="sessions"] .assistant-command button[type="submit"] {
+  background: transparent;
+  border-color: var(--rule);
+  color: var(--muted);
+}

@@ -36,3 +36,11 @@ it("断线或开启勿扰清除已展示与延时提示", () => {
   expect(show).toHaveBeenCalledTimes(1);
   expect(dismiss).toHaveBeenCalledExactlyOnceWith("notice-A");
 });
+
+it("旧等待事件缺少数量和标识时仍可打开看板", () => {
+  const show = vi.fn(() => true);
+  const notices = new WaitingNotices(show, vi.fn());
+  const legacy = { kind: "observations.waiting", eventId: "old", occurredAt: "", payload: { host: "dsh", projectName: "项目" } };
+  notices.receive(legacy);
+  expect(show).toHaveBeenCalledWith(legacy, 1);
+});

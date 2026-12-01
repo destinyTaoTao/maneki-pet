@@ -183,3 +183,53 @@ body,
 
 .status-bubble[data-visible="true"][data-interactive="true"] { pointer-events: auto; }
 .status-bubble button { margin-left: 6px; }
+
+.status-bubble:has(.waiting-action) {
+  box-sizing: border-box;
+  width: 246px;
+  padding: 10px 14px;
+  color: #312e2a;
+  text-align: left;
+}
+.status-bubble .waiting-action, .status-bubble .waiting-others {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.waiting-action { width: 100%; }
+.waiting-action small {
+  display: block;
+  color: #62564b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.waiting-action strong {
+  display: -webkit-box;
+  margin: 3px 0 6px;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.waiting-action span {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: #26395f;
+  color: white;
+}
+.status-bubble .waiting-others { display: block; padding: 4px 0 0; color: #525e70; }
+.status-bubble button:focus-visible { outline: 2px solid #3571be; outline-offset: 2px; }
+
+/* 气泡出现时给两行摘要留出空间，保留宠物轮廓与底部控件。 */
+#app:not([data-assistant-open="true"]):has(.waiting-action) .pet-button {
+  width: 192px;
+  height: 192px;
+}

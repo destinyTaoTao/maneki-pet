@@ -29,7 +29,9 @@ class PanelNode extends EventTarget {
   append(...children: PanelNode[]) { this.children.push(...children); }
   replaceChildren(...children: PanelNode[]) { this.children = children; }
   setAttribute(key: string, value: string) { this.attributes[key] = value; }
-  focus() {}
+  get firstElementChild() { return this.children[0]; }
+  contains(node: PanelNode) { return this.all().includes(node); }
+  focus() { Object.assign(document, { activeElement: this }); }
   requestSubmit() { this.dispatchEvent(new Event("submit", { cancelable: true })); }
   all(): PanelNode[] { return [this, ...this.children.flatMap((child) => child.all())]; }
 }
@@ -74,12 +76,12 @@ it("已看见保留宿主等待，复制相同局部 ID 时包含来源", async 
   const cards = () => host.all().filter((node) => node.dataset.phase === "waiting_input");
   try {
     await panel.open();
-    cards()[0]!.children.find((node) => node.textContent === "我看到了")!.dispatchEvent(new Event("click"));
-    await vi.waitFor(() => expect(cards()[0]!.children.some((node) => node.textContent.includes("宿主仍在等待"))).toBe(true));
+    cards()[0]!.all().find((node) => node.textContent === "我看到了")!.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(cards()[0]!.all().some((node) => node.textContent.includes("宿主仍在等待"))).toBe(true));
     expect(local).toHaveBeenCalledWith("local-token", "/observations/ack",
       { clientId: "client", sourceId: "alpha", host: "custom", sessionId: "1", sequence: 3, selectionId: "fixture-epoch" });
     expect(cards()).toHaveLength(2);
-    cards()[1]!.children.find((node) => node.textContent === "复制定位信息")!.dispatchEvent(new Event("click"));
+    cards()[1]!.all().find((node) => node.textContent === "复制定位信息")!.dispatchEvent(new Event("click"));
     await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("外部来源 / repo / 1 / profile / client / beta"));
   } finally { panel.dispose(); }
 });
@@ -153,7 +155,7 @@ it("同宿主同名项目显示不同会话短标识，复制保留完整会话 
     expect(cards[2]!.children.some((node) => node.textContent.includes("cccccccc"))).toBe(false);
     expect(cards[3]!.children.map((node) => node.textContent)).toContain("会话 first-dddddddd");
     expect(cards[4]!.children.map((node) => node.textContent)).toContain("会话 second-dddddddd");
-    cards[1]!.children.find((node) => node.textContent === "复制定位信息")!.dispatchEvent(new Event("click"));
+    cards[1]!.all().find((node) => node.textContent === "复制定位信息")!.dispatchEvent(new Event("click"));
     await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("dsh / 同名项目 / fixture-session-bbbbbbbb"));
   } finally { panel.dispose(); }
 });
@@ -179,7 +181,7 @@ it("同名项目优先显示父目录，同一父目录仍显示会话 ID", asyn
       .toEqual(["work/同名", "work/同名", "实验/同名", "同名", "独立项目"]);
     expect(cards.map((card) => card.children.find((node) => node.textContent.startsWith("会话 "))?.textContent))
       .toEqual(["会话 …11111111", "会话 …22222222", undefined, "会话 …44444444", undefined]);
-    cards[2]!.children.find((node) => node.textContent === "复制定位信息")!.dispatchEvent(new Event("click"));
+    cards[2]!.all().find((node) => node.textContent === "复制定位信息")!.dispatchEvent(new Event("click"));
     await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("dsh / 实验/同名 / other-dir-33333333"));
   } finally { panel.dispose(); }
 });
@@ -209,6 +211,10 @@ it("设置页只显示外部授权并可撤销对应客户端", async () => {
   const { host, panel } = setup();
   try {
     await panel.open(undefined, "settings");
+    expect(local).not.toHaveBeenCalledWith("local-token", "/clients");
+    host.all().find(node => node.textContent === "高级设置")!.dispatchEvent(new Event("click"));
+    host.all().find(node => node.textContent === "连接")!.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(host.all().some(node => node.attributes["aria-label"] === "撤销授权 orca")).toBe(true));
     expect(host.all().some((node) => ["desktop-assistant", "desktop-shell"].includes(node.textContent))).toBe(false);
     host.all().find((node) => node.attributes["aria-label"] === "撤销授权 orca")!.dispatchEvent(new Event("click"));
     await vi.waitFor(() => expect(local).toHaveBeenCalledWith("local-token", "/clients/revoke", { clientId: "external" }));
@@ -237,14 +243,19 @@ it("设置页按用户点击配置指定宿主并复制命名 Bot 的 MCP 配置
   try {
     await panel.open(undefined, "settings");
     expect(invokeNative).not.toHaveBeenCalledWith("setup_watchdog", expect.anything());
-    const sections = host.all().filter((node) =>
-      ["assistant-appearance", "pet-preferences", "pet-connections"].includes(node.className));
-    expect(sections.map((node) => node.hidden)).toEqual([false, true, true]);
+    const section = (name: string) => host.all().find(node => node.className === name)!;
+    expect(section("pet-preferences").hidden).toBe(false);
+    expect(section("assistant-appearance").hidden).toBe(true);
+    expect(section("pet-connections").hidden).toBe(true);
     expect(invokeNative).not.toHaveBeenCalledWith("watchdog_status", expect.anything());
-    click("陪伴");
-    expect(sections.map((node) => node.hidden)).toEqual([true, false, true]);
+    click("高级设置");
+    expect(section("assistant-appearance").hidden).toBe(false);
+    expect(section("pet-preferences").hidden).toBe(true);
+    click("返回常用设置");
+    expect(section("pet-preferences").hidden).toBe(false);
+    click("高级设置");
     click("连接");
-    expect(sections.map((node) => node.hidden)).toEqual([true, true, false]);
+    expect(section("pet-connections").hidden).toBe(false);
     await vi.waitFor(() => expect(find("接入 Codex")).toHaveProperty("disabled", false));
     click("接入 Codex");
     click("接入 Claude Code");
@@ -306,5 +317,31 @@ it("快捷指令展示实际回复并刷新待办与提醒", async () => {
     await panel.open("待办：买牛奶");
     await vi.waitFor(() => expect(host.all().some((node) => node.textContent === "已记录待办")).toBe(true));
     expect(call).toHaveBeenCalledWith("local-token", "/chat", expect.objectContaining({ text: "待办：买牛奶", requestId: expect.any(String) }));
+  } finally { panel.dispose(); }
+});
+
+it("气泡定位精确到来源，过期待答不再跳转，同名会话仍可查看", async () => {
+  const target = { host: "codex", clientId: "test", sourceId: "older", sessionId: "019deabc-0000-7000-abcd-000000000000" };
+  let waiting = true;
+  call.mockImplementation(async () => ({ ...snapshot, observations: ["newer", "older"].map(sourceId => ({
+    ...target, sourceId, connected: true, sessions: [{ ...target, projectName: "项目", observedAt: sourceId === "newer" ? 12 : 1,
+      phase: sourceId === "older" && !waiting ? "completed" : "waiting_input" }],
+  })) }));
+  invokeNative.mockImplementation(async command => command === "can_return_to_codex");
+  const { host, panel } = setup();
+  try {
+    await panel.open(undefined, "sessions", target);
+    const first = host.all().find(node => node.dataset.phase)!;
+    expect(first.dataset.selected).toBe("true");
+    expect(first.all().find(node => node.className === "session-primary")).toBe(document.activeElement);
+    expect(host.all().some(node => node.textContent === "其他会话（1）")).toBe(true);
+    expect(await panel.returnIfWaiting({ ...target, host: "custom" })).toBe(false);
+    expect(await panel.returnIfWaiting(target)).toBe(true);
+    waiting = false;
+    expect(await panel.returnIfWaiting(target)).toBe(false);
+    expect(invokeNative.mock.calls.filter(([command]) => command === "return_to_codex")).toHaveLength(1);
+    await panel.open(undefined, "sessions", target);
+    expect(host.all().some(node => node.textContent.includes("已无这条待答"))).toBe(true);
+    expect(host.all().some(node => node.dataset.selected === "true")).toBe(false);
   } finally { panel.dispose(); }
 });

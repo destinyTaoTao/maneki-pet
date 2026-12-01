@@ -19,6 +19,7 @@ import { AssistantClientError } from "./assistant-client.js";
 import { PetPlayer } from "./player.js";
 import { CompanionClient } from "./companion-client.js";
 import { bindCompanionInputFocus, CompanionPresence } from "./companion-presence.js";
+import { canReturnToCodex, isCodexSession, waitingTarget, type WaitingTarget } from "./session-return.js";
 import { WaitingNotices } from "./waiting-notices.js";
 import { CompanionBubble } from "./companion-bubble.js";
 import { BoundedReadError, MEDIA_READ_TIMEOUT_MS, readBounded, readMedia } from "./bounded-fetch.js";
@@ -214,7 +215,7 @@ const assistantPanel=createAssistantPanel(assistantHost,()=>{
   },
 }, runtimeInfo);
 type AssistantTarget = "sessions" | "agenda" | "settings";
-async function openAssistant(draft?: string, target: AssistantTarget = "sessions"): Promise<void> {
+async function openAssistant(draft?: string, target: AssistantTarget = "sessions", waiting?: WaitingTarget, message?: string): Promise<void> {
   setQuickOpen(false);
   if (isTauriRuntime()) {
     await runtimeClient.ensureRuntime().catch(() => false);
@@ -225,7 +226,7 @@ async function openAssistant(draft?: string, target: AssistantTarget = "sessions
   status.inert = true;
   controls.inert = true;
   settingsButton.setAttribute("aria-expanded", "true");
-  await assistantPanel.open(draft, target);
+  await assistantPanel.open(draft, target, waiting, message);
 }
 quickDnd.addEventListener("change",()=>{
   const enabled=quickDnd.checked;
@@ -280,14 +281,28 @@ companionBubble=new CompanionBubble({
     companionPresence?.setBusy("important",value?.mode==="important" || value?.mode==="external");
     if(!value){delete status.dataset.interactive;return;}
     const text=document.createElement("span");text.textContent=value.text;status.append(text);
-    if (value.openWatchdog) {
+    if (value.waiting) {
       status.dataset.interactive = "true";
-      const open = document.createElement("button");
-      open.type = "button";
-      open.textContent = uiText.openWatchdog;
-      open.addEventListener("click", value.openWatchdog);
-      status.replaceChildren(open);
-      open.textContent = `${value.text} · ${uiText.openWatchdog}`;
+      const action = document.createElement("button");
+      action.type = "button";
+      action.className = "waiting-action";
+      const source = document.createElement("small");
+      source.textContent = value.waiting.source;
+      const question = document.createElement("strong");
+      question.textContent = value.text;
+      const label = document.createElement("span");
+      label.textContent = value.waiting.label;
+      action.append(source, question, label);
+      action.addEventListener("click", value.waiting.activate);
+      status.replaceChildren(action);
+      if (value.waiting.others) {
+        const others = document.createElement("button");
+        others.type = "button";
+        others.className = "waiting-others";
+        others.textContent = value.waiting.others.label;
+        others.addEventListener("click", value.waiting.others.activate);
+        status.append(others);
+      }
     } else if(value.utterance){
       status.dataset.interactive="true";
       const close=document.createElement("button");close.type="button";close.textContent=assistantText.companionClose;close.addEventListener("click",()=>companionBubble?.dismiss(value.utteranceId));status.append(close);
@@ -598,15 +613,41 @@ function showFeedback(text:string):void {
   if(companionBubble){companionBubble.showFeedback(crypto.randomUUID(),text);return;}
   showBubble(text);
 }
+let codexLinksAvailable = false;
+if (isTauriRuntime()) void canReturnToCodex().then(available => { codexLinksAvailable = available; });
+
 const waitingNotices = new WaitingNotices((event, count) => {
   if (runtimeDnd || count < 1) return false;
-  const { host, projectName } = event.payload;
+  const { host, projectName, summary } = event.payload;
   if (!observationHosts.includes(host as ObservationHost) || typeof projectName !== "string") return false;
-  const text = uiText.sessionWaiting(observationHostLabel[host as ObservationHost], projectName,
-    count > 1 ? uiText.waitingCount(count) : "");
-  const shown = companionBubble?.showWaiting(event.eventId, text, () => {
-    companionBubble?.dismiss(event.eventId);
-    void openAssistant(undefined, "sessions").catch(() => showBubble(uiText.runtimeUnavailable));
+  const target = waitingTarget(event.payload);
+  const direct = target && codexLinksAvailable && isCodexSession(target.host, target.sessionId);
+  const source = [observationHostLabel[host as ObservationHost], projectName].join(" · ");
+  const text = typeof summary === "string" && summary.trim() ? summary : uiText.waitingFallback(projectName);
+  const openBoard = (selected?: WaitingTarget, message?: string) =>
+    openAssistant(undefined, "sessions", selected, message).catch(() => showBubble(uiText.runtimeUnavailable));
+  const shown = companionBubble?.showWaiting(event.eventId, text, {
+    source,
+    label: direct ? uiText.answerInCodex : target ? uiText.viewWaiting : uiText.openWatchdog,
+    activate: async () => {
+      companionBubble?.dismiss(event.eventId);
+      if (direct) {
+        try {
+          if (await assistantPanel.returnIfWaiting(target)) return;
+        } catch {
+          await openBoard(target, assistantText.errors.session_return_failed);
+          return;
+        }
+      }
+      await openBoard(target);
+    },
+    others: count > 1 ? {
+      label: uiText.otherWaiting(count - 1),
+      activate: () => {
+        companionBubble?.dismiss(event.eventId);
+        void openBoard();
+      },
+    } : undefined,
   });
   if (shown) player.playAction("wave");
   return Boolean(shown);

@@ -17,6 +17,8 @@ export class WaitingNotices {
     const { waitingId, waitingCount } = event.payload;
     if (typeof waitingCount === "number" && Number.isSafeInteger(waitingCount) && waitingCount >= 0) {
       this.count = waitingCount;
+    } else if (event.kind === "observations.waiting") {
+      this.count = 1;
     }
     if (event.kind === "observations.waiting_cleared") {
       if (typeof waitingId !== "string") return;
