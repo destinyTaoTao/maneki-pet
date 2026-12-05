@@ -164,7 +164,14 @@ stdio 桥读取 `MANEKI_RUNTIME_URL`（缺省 `http://127.0.0.1:18100`）与 `MA
 
 - **登录启动**：Windows 桌面在设置中显式开启后，登记当前安装路径的 HKCU Run 项，默认关闭。关闭开关和卸载只清理该安装拥有的登记。
 
-## 8. 性能与安全预算
+## 8. Codex 订阅额度
+
+- Windows 桌宠的快捷菜单和守夜看板提供「查看用量」。查看时先显示最近一次读取结果，再尝试刷新；卡片按当前 Codex CLI 登录环境展示账号共享的各个额度窗口，显示剩余比例、重置时间和最近更新时间。会话数不影响窗口数量。
+- 仅有 `desktop` 权限的客户端可以调用 `GET /v1/usage/codex` 读取缓存、`POST /v1/usage/codex/refresh` 请求刷新。响应包含 `status`（`idle | ready | unavailable`）和 `snapshot`（`null` 或 `{ observedAt, windows }`）。窗口为 `{ durationMinutes, usedPercent, resetsAt }`，时间戳统一为 UTC 毫秒，缺失的时长或重置时间为 `null`。查询失败可返回上次快照，界面标示为旧数据；已过重置时间的窗口也视为旧数据。
+- Runtime 按需短时调用本机 Codex CLI 的 App Server `account/rateLimits/read`，采用响应中的 Codex 主额度窗口。由 CLI 管理登录，Maneki 不读取账号凭证文件、不向桌面传账号身份、不落盘。采集有超时、并发合并和最短刷新间隔。只支持可通过本机 CLI 读取的额度，字段缺失或未登录时显示暂无数据。
+- 第一版只提供手动查看和刷新。主动告警需要验证可用的刷新频率、额度准确性及常驻资源成本，另行验收。
+
+## 9. 性能与安全预算
 
 - **内存预算**：Windows 空闲全相关进程树私有内存 ≤ 300 MiB（其中 Runtime ≤ 75 MiB）。
 - **延迟预算**：事件到动画首帧 p95 < 300 ms；提醒到通知调用 p95 < 1 s；Hook CLI 单次执行总耗时目标 < 200 ms（硬超时 1.5 s 且不阻塞宿主）。
