@@ -26,14 +26,15 @@ const status = {
   },
 };
 
-function withInput(executable: string, args: string[], input: string): Promise<{ stdout: string; stderr: string }> {
+function withInput(executable: string, args: string[], input: string, closeInput = true): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const child = execFile(executable, args, { timeout: 3500 }, (error, stdout, stderr) => {
       if (error) reject(error);
       else resolve({ stdout, stderr });
     });
     child.stdin?.on("error", () => undefined);
-    child.stdin?.end(input);
+    if (closeInput) child.stdin?.end(input);
+    else child.stdin?.write(input);
   });
 }
 
@@ -142,3 +143,38 @@ it("接入保留已有状态栏，显式合并后仍显示原输出，卸载还�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it.skipIf(process.platform !== "win32")("PowerShell 状态栏直接传递 UTF-8 输入且不等待宿主结束输入", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "maneki powershell usage-"));
+  const runtime = await startRuntime({ configDir: join(dir, "runtime"), port: 0 });
+  const profile = join(dir, "claude");
+  const file = join(profile, "settings.json");
+  const env = {
+    ...process.env,
+    CLAUDE_CONFIG_DIR: profile,
+    CLAUDE_CODE_GIT_BASH_PATH: join(dir, "missing-bash.exe"),
+    MANEKI_CONFIG_DIR: join(dir, "runtime"),
+    MANEKI_RUNTIME_PORT: String(runtime.port),
+  };
+  const setup = (...args: string[]) => run(process.execPath, [cli, "setup-claude-usage", ...args], { env });
+  try {
+    await setup();
+    const settings = JSON.parse(readFileSync(file, "utf8"));
+    const match = /^# Maneki Claude Code usage v1\npowershell\.exe -NoProfile -NonInteractive -EncodedCommand (\S+)$/
+      .exec(settings.statusLine.command);
+    expect(match).not.toBeNull();
+    const args = ["-NoProfile", "-NonInteractive", "-EncodedCommand", match![1]!];
+    expect(await withInput("powershell.exe", args, JSON.stringify(status))).toEqual({ stdout: "", stderr: "" });
+    const response = await fetch(`http://127.0.0.1:${runtime.port}/v1/usage/claude-code`, {
+      headers: { authorization: "Bearer " + runtime.rootToken },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ status: "ready", snapshot: { windows } });
+    expect(await withInput("powershell.exe", args, '{"rate_limits":', false)).toEqual({ stdout: "", stderr: "" });
+    await setup("--uninstall");
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({});
+  } finally {
+    await runtime.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 10_000);

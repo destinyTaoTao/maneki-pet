@@ -55,8 +55,8 @@ function reporterCommand(tokenFile: string, port: number, usePowerShell: boolean
   const executable = quote(command);
   const args = [quote(entryPoint), "claude-usage", "--token-file", quote(tokenFile), "--port", port, "--maneki-managed"].join(" ");
   if (!usePowerShell) return executable + " " + args;
-  const script = "$OutputEncoding = [Console]::InputEncoding = [Text.UTF8Encoding]::new($false); " +
-    "[Console]::In.ReadToEnd() | & " + executable + " " + args;
+  // 原生子进程直接继承 stdin，避免 PowerShell 在限时上报进程启动前缓冲整条输入。
+  const script = "$ProgressPreference = 'SilentlyContinue'; & " + executable + " " + args;
   return powerShell + Buffer.from(script, "utf16le").toString("base64");
 }
 
