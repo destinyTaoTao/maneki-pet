@@ -153,7 +153,7 @@ def main():
             "schemaVersion": 1,
             "id": "cloud-kitten",
             "name": "小招 · 云团小白猫",
-            "version": "1.0.0",
+            "version": "1.0.1",
             "permissions": [],
             "clips": clips,
             "states": states,

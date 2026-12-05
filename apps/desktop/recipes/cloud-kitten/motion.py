@@ -141,6 +141,10 @@ def pose(clip, t):
         p.ears = (13 + 4 * beat) * e if clip == "listen" else 3 * e
         if clip == "ponder":
             p.right = 29 * e
+        elif clip == "listen":
+            # 伸到身体轮廓外再收回，抬爪招手的姿态在小窗口里也能看清。
+            p.left = (27 + 5 * beat) * e
+            p.reach = (-23 + 6 * beat) * e
         elif clip == "star-gaze":
             p.prop = "star"
     elif clip in ("jump", "cheer", "startle"):

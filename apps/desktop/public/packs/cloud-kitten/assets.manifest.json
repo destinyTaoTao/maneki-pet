@@ -134,13 +134,13 @@
     },
     {
       "path": "assets/listen.webm",
-      "sha256": "769c39755780e4d91d3dfb8851cd0e9aa7fb51735be890c107ea8ccc5809c576",
-      "bytes": 123941
+      "sha256": "6744be01d117767772faf7bced38193691a1d4599b744ada5af378da8b8c4ca5",
+      "bytes": 163316
     },
     {
       "path": "assets/listen.webp",
-      "sha256": "57565f382fcdd243d6a62f5f1137bdfc2e8550a7adccf79c38fc18abc0054697",
-      "bytes": 212650
+      "sha256": "31c27cacc70603d5ddd5adc796572f53f2895cf09c9aa3452f4d202550356758",
+      "bytes": 250126
     },
     {
       "path": "assets/loaf.webm",
