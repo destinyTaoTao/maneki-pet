@@ -1,7 +1,5 @@
-import { randomUUID } from "node:crypto";
-import { readFileSync, mkdirSync, writeFileSync, renameSync, rmSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { clientCredential } from "@maneki-pet/runtime/client-management";
 import { codexMcpHook } from "./hooks.js";
@@ -9,6 +7,7 @@ import { cliInvocation, isInstalledInvocation } from "./invocation.js";
 import { defaultConfigDir } from "./client.js";
 import { dropReasons, latestHookDrop } from "./hook-diagnostics.js";
 import { defaultPort } from "./pair.js";
+import { readSetupFile, writeSetupFile } from "./setup-config.js";
 
 type Host = "claude-code" | "codex";
 type JsonObject = Record<string, unknown>;
@@ -30,14 +29,6 @@ function isManagedCodexMcpHook(handler: unknown): boolean {
   return type === codexMcpHook.type && server === codexMcpHook.server && tool === codexMcpHook.tool &&
     !!input && typeof input === "object" && Object.hasOwn(input, "managedBy") &&
     (input as JsonObject).managedBy === codexMcpHook.input.managedBy;
-}
-
-function readConfig(path: string): Buffer | undefined {
-  try { return readFileSync(path); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
 }
 
 function hostConfig(host: Host): string {
@@ -68,7 +59,7 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
   }
 
   const path = hostConfig(host);
-  const original = readConfig(path);
+  const original = readSetupFile(path);
   const config = original ? object(JSON.parse(original.toString("utf8").replace(/^﻿/, ""))) : {};
   const hooks = Object.hasOwn(config, "hooks") ? object(config.hooks) : {};
   const events = ["UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "Stop", "SessionEnd",
@@ -197,24 +188,8 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
   if (Object.keys(cleaned).length) config.hooks = cleaned;
   else delete config.hooks;
   const next = JSON.stringify(config, null, 2) + "\n";
-  if (original?.toString("utf8") !== next) {
-    mkdirSync(dirname(path), { recursive: true });
-    const suffix = randomUUID();
-    const staged = `${path}.maneki-${suffix}.tmp`;
-    try {
-      writeFileSync(staged, next, { flag: "wx", mode: 0o600 });
-      const current = readConfig(path);
-      if (original ? !current?.equals(original) : current !== undefined) {
-        throw new Error("配置已被其他程序更新，请重新执行");
-      }
-      if (original) {
-        const backup = `${path}.maneki-${suffix}.bak`;
-        writeFileSync(backup, original, { flag: "wx", mode: 0o600 });
-        process.stdout.write(`备份：${backup}\n`);
-      }
-      renameSync(staged, path);
-    } finally { if (existsSync(staged)) rmSync(staged); }
-  }
+  const backup = writeSetupFile(path, original, next);
+  if (backup) process.stdout.write(`备份：${backup}\n`);
   process.stdout.write(values.uninstall ? `已移除 Maneki Hook：${path}\n` :
     `已配置：${path}\n在本次 setup 命令末尾加 --check 可核对配置。\n`);
   if (!values.uninstall && host === "codex") process.stdout.write("在 Codex /hooks 审阅并信任新增的 Hook。\n");

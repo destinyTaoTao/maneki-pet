@@ -12,6 +12,7 @@ import {
 import { ManekiClientError, type ManekiClient } from "@maneki-pet/sdk";
 import { createCliClient } from "./client.js";
 import { recordHookDrop } from "./hook-diagnostics.js";
+import { readBoundedStdin } from "./bounded-stdin.js";
 
 const HOOK_TIMEOUT_MS = 1_500;
 const HOOK_MAX_BYTES = 1024 * 1024;
@@ -22,20 +23,6 @@ export const codexMcpHook = {
   input: { sessionId: "${session_id}", cwd: "${cwd}", toolName: "${tool_name}", managedBy: "maneki" },
   timeout: 1,
 } as const;
-
-/** null 表示整条输入超限；任何前缀都不能作为完整事件解析。 */
-async function readStdin(): Promise<string | null> {
-  if (process.stdin.isTTY) return "";
-  const chunks: Buffer[] = [];
-  let total = 0;
-  for await (const chunk of process.stdin) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    total += buf.length;
-    if (total > HOOK_MAX_BYTES) return null;
-    chunks.push(buf);
-  }
-  return Buffer.concat(chunks).toString("utf8").trim();
-}
 
 function projectFromCwd(cwd: unknown): string {
   if (typeof cwd !== "string" || !cwd.trim()) return "unknown-project";
@@ -197,7 +184,7 @@ export async function runHookCommand(argv: string[]): Promise<void> {
       await recordHookDrop(target, "invalid_input");
       return;
     }
-    const rawText = positionals[0] ?? await readStdin();
+    const rawText = positionals[0] ?? await readBoundedStdin(HOOK_MAX_BYTES);
     if (rawText === null || (positionals.length && Buffer.byteLength(rawText) > HOOK_MAX_BYTES)) {
       await recordHookDrop(target, "input_too_large");
       return;

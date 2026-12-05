@@ -9,6 +9,8 @@ import { runHookCommand, runReportCommand } from "./hooks.js";
 const usage = `Maneki v2 CLI
 用法：
   maneki setup <claude-code|codex> [--uninstall|--check [--json]|--post-tool-use <command|mcp>]
+  maneki setup-claude-usage [--uninstall|--print-command|--wrap]
+  maneki claude-usage --token-file <path> [--port <n>]
   maneki pair <name> [--preset watchdog|bot|full | --scopes ...] [--config-dir <dir>] [--port <n>] [--mcp-config] [--unique-name]
   maneki revoke <name|clientId> [--config-dir <dir>] [--port <n>]
   maneki mcp [--codex-hook]
@@ -30,6 +32,14 @@ async function main(): Promise<void> {
   }
 
   switch (command) {
+    case "setup-claude-usage": {
+      const { runClaudeUsageSetup } = await import("./setup-claude-usage.js");
+      return runClaudeUsageSetup(rest);
+    }
+    case "claude-usage": {
+      const { runClaudeUsageReporter } = await import("./claude-usage.js");
+      return runClaudeUsageReporter(rest);
+    }
     case "setup": {
       const { runSetupCommand } = await import("./setup.js");
       try { return await runSetupCommand(rest); }

@@ -16,6 +16,7 @@ import {
   type DailyReminderReceipt,
   type DailyReminderRescheduleInput,
   type DailyReminderRescheduleReceipt,
+  type CodexUsageWindow,
   type DailyReminderRescheduleTargetList,
   type ObservedSession,
   type PetState,
@@ -66,6 +67,10 @@ export function createManekiClient(options: UnifiedClientOptions) {
     identity: async (signal?: AbortSignal) => {
       const body = await exchange("GET", "/v1/identity", undefined, signal ? { signal } : undefined);
       return body as { clientId: string; name: string; scopes: string[] };
+    },
+
+    reportClaudeUsage: async (windows: CodexUsageWindow[]): Promise<void> => {
+      await exchange("POST", "/v1/usage/claude-code/report", { windows }, { expectedStatuses: [202], maxBytes: 4096 });
     },
 
     // ---- Observe ----
