@@ -1,6 +1,7 @@
 import type { AgentUsageView, AgentUsageWindow } from "@maneki-pet/core";
 
 const freshnessMs = 2 * 60_000;
+const displayRetryMs = 6_500;
 export type UsageProvider = "codex" | "claude-code";
 const alertConfig = {
   codex: { storageKey: "maneki.codexUsageAlerts", intervalMs: 10 * 60_000 },
@@ -22,6 +23,7 @@ export class UsageAlerts {
   private inFlight = false;
   private nextPoll = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private displayRetry: ReturnType<typeof setTimeout> | undefined;
   private readonly shown: Map<string, number>;
   private readonly config: typeof alertConfig[UsageProvider];
 
@@ -51,6 +53,8 @@ export class UsageAlerts {
     this.generation++;
     clearTimeout(this.timer);
     this.timer = undefined;
+    clearTimeout(this.displayRetry);
+    this.displayRetry = undefined;
     if (!this.available || !this.enabled) this.options.hide();
     this.schedule();
   }
@@ -72,7 +76,13 @@ export class UsageAlerts {
     this.nextPoll = performance.now() + this.config.intervalMs;
     try {
       const view = await this.options.read();
-      if (generation === this.generation) this.maybeShow(view);
+      if (generation === this.generation && this.tryShow(view) === "blocked") {
+        // 等已有气泡退场，复用这次读数，避免把后到的提醒推迟到下一轮采集。
+        this.displayRetry = setTimeout(() => {
+          this.displayRetry = undefined;
+          if (generation === this.generation) this.tryShow(view);
+        }, displayRetryMs);
+      }
     } catch {
       // 查询失败时继续静默，手动用量保留独立入口。
     } finally {
@@ -81,7 +91,7 @@ export class UsageAlerts {
     }
   }
 
-  private maybeShow(view: AgentUsageView): void {
+  private tryShow(view: AgentUsageView): "blocked" | undefined {
     const now = Date.now();
     const snapshot = view.snapshot;
     if (view.status !== "ready" || !snapshot || snapshot.observedAt > now || now - snapshot.observedAt > freshnessMs) return;
@@ -93,12 +103,12 @@ export class UsageAlerts {
     for (const window of candidates) {
       const key = `${window.durationMinutes}:${window.resetsAt}`;
       if (this.shown.has(key)) continue;
-      if (this.options.show(window)) {
-        this.shown.set(key, window.resetsAt);
-        this.writeLocal(`${this.config.storageKey}.shown`, [...this.shown].slice(-16));
-      }
+      if (!this.options.show(window)) return "blocked";
+      this.shown.set(key, window.resetsAt);
+      this.writeLocal(`${this.config.storageKey}.shown`, [...this.shown].slice(-16));
       return;
     }
+    return undefined;
   }
 
   private readLocal(key: string): unknown {

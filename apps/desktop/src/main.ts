@@ -729,21 +729,20 @@ async function connectRuntime(): Promise<void> {
   await refreshRuntimePanel(token);
   let stateRevision = 0;
   let dndRevision = 0;
-  const applyExpressionState = (state: unknown): void => {
-    if (typeof state === "string" && petStates.includes(state as PetState)) {
-      latestExpression = state as PetState;
-      usageExpressionReady = true;
-      player.setState(latestExpression);
-      stateSelect.value = state;
-      syncUsageAlertAvailability();
-    }
+  const applyExpressionState = (state: unknown): boolean => {
+    if (typeof state !== "string" || !petStates.includes(state as PetState)) return false;
+    latestExpression = state as PetState;
+    usageExpressionReady = true;
+    player.setState(latestExpression);
+    stateSelect.value = state;
+    syncUsageAlertAvailability();
+    return true;
   };
   const stopEvents = await runtimeClient.connectEvents(
     token,
     (event) => {
       if (event.kind === "expression.state") {
-        stateRevision += 1;
-        applyExpressionState(event.payload.state);
+        if (applyExpressionState(event.payload.state)) stateRevision += 1;
         return;
       }
       if (event.kind === "observations.waiting" || event.kind === "observations.waiting_cleared") {
@@ -795,19 +794,28 @@ async function connectRuntime(): Promise<void> {
       if (connected) {
         const revision = stateRevision;
         const dndAtConnect = dndRevision;
-        if (usageAlerts) void runtimeClient.getDnd(token).then(enabled => {
-          if (dndRevision !== dndAtConnect) return;
-          usageDnd = enabled;
-          setRuntimeDnd(enabled);
-        }).catch(() => undefined);
-        void runtimeClient.getExpressionState(token).then((state) => {
-          // 订阅先就绪；快照请求期间的新事件优先，断线的旧请求也不能覆盖新连接。
-          if (stateRevision === revision) applyExpressionState(state);
-        }).catch(() => undefined);
+        if (usageAlerts) void runtimeClient.synchronizeRuntimeState(
+          () => runtimeClient.getDnd(token),
+          enabled => {
+            usageDnd = enabled;
+            setRuntimeDnd(enabled);
+            return true;
+          },
+          () => dndRevision === dndAtConnect,
+        );
+        void runtimeClient.synchronizeRuntimeState(
+          () => runtimeClient.getExpressionState(token),
+          applyExpressionState,
+          () => stateRevision === revision,
+        );
       }
     },
   );
-  window.addEventListener("pagehide", stopEvents, { once: true });
+  window.addEventListener("pagehide", () => {
+    stateRevision += 1;
+    dndRevision += 1;
+    stopEvents();
+  }, { once: true });
 }
 
 void start();

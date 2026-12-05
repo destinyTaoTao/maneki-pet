@@ -111,6 +111,26 @@ export async function getExpressionState(token: string): Promise<unknown> {
   return (body as { state?: unknown })?.state;
 }
 
+/** 当前连接缺少快照时重试。断线或较新的实时事件使旧读取失效。 */
+export async function synchronizeRuntimeState<T>(
+  read: () => Promise<T>,
+  apply: (value: T) => boolean,
+  isCurrent: () => boolean,
+): Promise<void> {
+  let delay = 500;
+  while (isCurrent()) {
+    try {
+      const value = await read();
+      if (!isCurrent() || apply(value)) return;
+    } catch {
+      // 保持未同步状态，下一次读取仍受连接和事件版本约束。
+    }
+    if (!isCurrent()) return;
+    await new Promise<void>(resolve => setTimeout(resolve, delay));
+    delay = Math.min(delay * 2, 10_000);
+  }
+}
+
 export async function setDnd(token: string, enabled: boolean): Promise<void> {
   const revision = dndRevision;
   const { status, body } = await fetchJson("/v1/dnd", {

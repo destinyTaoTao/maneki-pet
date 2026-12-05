@@ -4,9 +4,37 @@ const native = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: native.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: native.listen }));
 
-import { connectEvents, ensureRuntime, getDnd, setDnd, syncRuntimeDnd, watchTrayDnd } from "./runtime-client";
+import { connectEvents, ensureRuntime, getDnd, setDnd, synchronizeRuntimeState, syncRuntimeDnd, watchTrayDnd } from "./runtime-client";
 
-afterEach(() => { vi.unstubAllGlobals(); vi.resetAllMocks(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.resetAllMocks(); });
+
+it("连接后临时读失败或快照无效时退避，收到有效快照后停止", async () => {
+  vi.useFakeTimers();
+  const read = vi.fn().mockRejectedValueOnce(new Error("temporary unavailable"))
+    .mockResolvedValueOnce(null).mockResolvedValue("idle");
+  const apply = vi.fn((value: unknown) => value === "idle");
+  const sync = synchronizeRuntimeState(read, apply, () => true);
+  await vi.advanceTimersByTimeAsync(499);
+  expect(read).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1001);
+  await sync;
+  expect(apply.mock.calls).toEqual([[null], ["idle"]]);
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("新事件或断线后丢弃旧快照，并且不会再发下一次请求", async () => {
+  let resolve!: (value: string) => void;
+  const read = vi.fn(() => new Promise<string>(done => { resolve = done; }));
+  const apply = vi.fn(() => true);
+  let current = true;
+  const sync = synchronizeRuntimeState(read, apply, () => current);
+  current = false;
+  resolve("waiting_input");
+  await sync;
+  expect(read).toHaveBeenCalledOnce();
+  expect(apply).not.toHaveBeenCalled();
+});
 
 it("缺安装的 native 启动错误原样传到界面，不假称后台会自动重试", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 503 })));

@@ -107,6 +107,29 @@ it("系统时钟回拨不延后下次检查", async () => {
   expect(read).toHaveBeenCalledTimes(2);
 });
 
+it("气泡被占用时从原快照重试一次，不重新查询 Codex", async () => {
+  const { alerts, read, show } = setup();
+  show.mockReturnValueOnce(false);
+  alerts.setEnabled(true);
+  alerts.setAvailable(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(show).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(6_500);
+  expect(show).toHaveBeenCalledTimes(2);
+  expect(read).toHaveBeenCalledOnce();
+});
+
+it("进入勿扰或已有待答时取消气泡重试", async () => {
+  const { alerts, show } = setup();
+  show.mockReturnValueOnce(false);
+  alerts.setEnabled(true);
+  alerts.setAvailable(true);
+  await vi.advanceTimersByTimeAsync(0);
+  alerts.setAvailable(false);
+  await vi.advanceTimersByTimeAsync(6_500);
+  expect(show).toHaveBeenCalledOnce();
+});
+
 it("Claude 与 Codex 的开关和窗口去重独立，Claude 每 30 秒读取一次", async () => {
   const fixture = setup();
   fixture.alerts.setEnabled(true);
