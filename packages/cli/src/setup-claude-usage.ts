@@ -3,14 +3,14 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { CLAUDE_CODE_USAGE_CLIENT } from "@maneki-pet/core";
 import { clientCredential } from "@maneki-pet/runtime/client-management";
 import { defaultConfigDir } from "./client.js";
 import { cliInvocation } from "./invocation.js";
 import { defaultPort } from "./pair.js";
 import { readSetupFile, writeSetupFile } from "./setup-config.js";
 
-const clientName = "claude-code-usage";
-const fileId = "clients/" + clientName;
+const fileId = "clients/" + CLAUDE_CODE_USAGE_CLIENT;
 const owner = "# Maneki Claude Code usage v1\n";
 const wrapperStart = "tee -p >(\n";
 const wrapperMiddle = " >/dev/null 2>&1\n) | (\n";
@@ -80,7 +80,7 @@ function managed(command: string): { original?: string } | undefined {
 async function prepareReporter(configDir: string, usePowerShell: boolean): Promise<string> {
   if (!isAbsolute(configDir)) throw new Error("Runtime 配置目录必须使用绝对路径");
   const port = defaultPort();
-  const credential = await clientCredential(configDir, port, fileId, clientName, "observe", true);
+  const credential = await clientCredential(configDir, port, fileId, CLAUDE_CODE_USAGE_CLIENT, "observe", true);
   if (credential.scopes.length !== 1 || credential.scopes[0] !== "observe") {
     throw new Error("已有 Claude Code 用量凭证的授权与预期不符");
   }

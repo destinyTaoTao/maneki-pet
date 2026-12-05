@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
 
-import { localParts, type AgentUsageView, type DailyQuotaPolicy, type WorkBriefing } from "@maneki-pet/core";
+import { CLAUDE_CODE_USAGE_CLIENT, localParts, type AgentUsageView, type DailyQuotaPolicy, type WorkBriefing } from "@maneki-pet/core";
 
 import {
   ADMIN_SCOPE,
@@ -107,7 +107,7 @@ export class LocalHttpApi {
   private stopPromise: Promise<void> | undefined;
   private readonly sayRates = new Map<string, number[]>();
   private readonly codexUsage: CodexUsage;
-  private claudeUsage: AgentUsageView = { status: "idle", snapshot: null };
+  private claudeUsage: { clientId: string; snapshot: NonNullable<AgentUsageView["snapshot"]> } | undefined;
 
   constructor(private readonly deps: LocalHttpApiDeps) {
     this.codexUsage = new CodexUsage(deps.readCodexUsage);
@@ -517,6 +517,7 @@ export class LocalHttpApi {
       this.deps.tickets.revokeClient(target.clientId);
       this.deps.expressions.revokeClient(target.clientId);
       this.deps.observations?.revokeClient(target.clientId);
+      if (this.claudeUsage?.clientId === target.clientId) this.claudeUsage = undefined;
       this.deps.onClientRevoked(target.clientId);
       this.sendJson(res, 200, { revoked: target.clientId, name: target.name });
       return;
@@ -550,25 +551,37 @@ export class LocalHttpApi {
         return;
       }
       res.setHeader("cache-control", "no-store");
-      const usage = readClaudeUsage ? this.claudeUsage
-        : refreshUsage ? await this.codexUsage.refresh() : this.codexUsage.current();
+      if (readClaudeUsage) {
+        const usage: AgentUsageView = this.claudeUsage
+          ? { status: "ready", snapshot: this.claudeUsage.snapshot }
+          : { status: "idle", snapshot: null };
+        this.sendJson(res, 200, usage);
+        return;
+      }
+      const usage = refreshUsage ? await this.codexUsage.refresh() : this.codexUsage.current();
       this.sendJson(res, 200, usage);
       return;
     }
 
     if (method === "POST" && url === "/v1/usage/claude-code/report") {
-      if (!hasScope(client, OBSERVE_SCOPE)) {
-        this.forbidden(res, "observe scope required");
+      if (client.name !== CLAUDE_CODE_USAGE_CLIENT || !hasScope(client, OBSERVE_SCOPE)) {
+        this.forbidden(res, "Claude Code usage reporter required");
         return;
       }
       const body = await this.readJson(req, res, 1024);
       if (body === undefined) return;
+      // 等待读取请求体期间，来源可能已经被撤销。
+      const reporter = this.deps.store.findClient(client.clientId);
+      if (!reporter || reporter.revokedAt) {
+        this.sendJson(res, 401, { error: "invalid or revoked token" });
+        return;
+      }
       const windows = parseClaudeUsageReport(body);
       if (!windows) {
         this.sendJson(res, 400, { error: "invalid_claude_usage_report" });
         return;
       }
-      this.claudeUsage = { status: "ready", snapshot: { observedAt: Date.now(), windows } };
+      this.claudeUsage = { clientId: client.clientId, snapshot: { observedAt: Date.now(), windows } };
       this.sendJson(res, 202, { ok: true });
       return;
     }

@@ -28,6 +28,7 @@ export {
 } from "./validate-pet-pack.js";
 export * from "./personal-assistant.js";
 export * from "./session-observation.js";
+export { CLAUDE_CODE_USAGE_CLIENT } from "./agent-usage.js";
 export type {
   AgentUsageView,
   AgentUsageWindow,

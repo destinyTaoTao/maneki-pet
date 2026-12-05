@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { startRuntime, type StartedRuntime } from "../src/index.js";
 import type { ReadCodexUsage } from "../src/codex-usage.js";
 
@@ -171,11 +172,13 @@ it("Claude Code 订阅额度按权限上报和读取，错误样本保留最近�
       body: JSON.stringify({ name, scopes }),
     });
     expect(response.status).toBe(200);
-    return (await response.json() as { token: string }).token;
+    return await response.json() as { clientId: string; token: string };
   };
   const path = base + "/v1/usage/claude-code";
   const desktop = await pair("usage-desktop", "desktop");
   const reporter = await pair("claude-code-usage", "observe");
+  const watchdog = await pair("codex-watchdog", "observe");
+  const wrongScope = await pair("claude-code-usage", "express");
   const get = (token: string) => fetch(path, { headers: { authorization: `Bearer ${token}` } });
   const report = (token: string, input: object) => fetch(path + "/report", {
     method: "POST",
@@ -189,17 +192,19 @@ it("Claude Code 订阅额度按权限上报和读取，错误样本保留最近�
   const first = windows[0]!;
 
   expect((await fetch(path)).status).toBe(401);
-  expect((await get(reporter)).status).toBe(403);
-  expect((await report(desktop, { windows })).status).toBe(403);
-  const idle = await get(desktop);
+  expect((await get(reporter.token)).status).toBe(403);
+  expect((await report(desktop.token, { windows })).status).toBe(403);
+  expect((await report(watchdog.token, { windows })).status).toBe(403);
+  expect((await report(wrongScope.token, { windows })).status).toBe(403);
+  const idle = await get(desktop.token);
   expect(idle.headers.get("cache-control")).toBe("no-store");
   expect(await idle.json()).toEqual({ status: "idle", snapshot: null });
 
   const before = Date.now();
-  const accepted = await report(reporter, { windows });
+  const accepted = await report(reporter.token, { windows });
   expect(accepted.status).toBe(202);
   expect(await accepted.json()).toEqual({ ok: true });
-  const ready = await (await get(desktop)).json();
+  const ready = await (await get(desktop.token)).json();
   expect(ready).toEqual({ status: "ready", snapshot: { observedAt: expect.any(Number), windows } });
   const { observedAt } = (ready as { snapshot: { observedAt: number } }).snapshot;
   expect(observedAt).toBeGreaterThanOrEqual(before);
@@ -214,11 +219,49 @@ it("Claude Code 订阅额度按权限上报和读取，错误样本保留最近�
     { windows: [{ ...first, resetsAt: 8_640_000_000_000_001 }] },
     { windows: [{ ...first, hidden: "ignored host payload" }] },
     { windows, observedAt: before },
-  ]) expect((await report(reporter, invalid)).status).toBe(400);
+  ]) expect((await report(reporter.token, invalid)).status).toBe(400);
 
-  expect(await (await get(desktop)).json()).toEqual(ready);
-  expect((await report(reporter, { windows: [windows[1]] })).status).toBe(202);
-  expect(await (await get(desktop)).json()).toMatchObject({ snapshot: { windows: [windows[1]] } });
+  expect(await (await get(desktop.token)).json()).toEqual(ready);
+  expect((await report(reporter.token, { windows: [windows[1]] })).status).toBe(202);
+  expect(await (await get(desktop.token)).json()).toMatchObject({ snapshot: { windows: [windows[1]] } });
+
+  // 在已鉴权、请求体尚未到达的时点撤销，避免仅覆盖重试已撤凭证的路径。
+  let markAuthenticated!: () => void;
+  const authenticated = new Promise<void>(resolve => { markAuthenticated = resolve; });
+  const findClient = rt.store.findClientByTokenHash.bind(rt.store);
+  const authSpy = vi.spyOn(rt.store, "findClientByTokenHash").mockImplementation(hash => {
+    const client = findClient(hash);
+    if (client?.clientId === reporter.clientId) markAuthenticated();
+    return client;
+  });
+  const body = JSON.stringify({ windows });
+  const pending = request(path + "/report", { method: "POST", headers: {
+    authorization: "Bearer " + reporter.token,
+    "content-type": "application/json",
+    "content-length": Buffer.byteLength(body),
+  } });
+  const pendingStatus = new Promise<number | undefined>(resolve => {
+    pending.once("response", response => { response.resume(); resolve(response.statusCode); });
+    pending.once("error", () => resolve(undefined));
+  });
+  try {
+    pending.flushHeaders();
+    await authenticated;
+    const revoke = await fetch(base + "/v1/clients/revoke", {
+      method: "POST",
+      headers: { authorization: "Bearer " + desktop.token, "content-type": "application/json" },
+      body: JSON.stringify({ clientId: reporter.clientId }),
+    });
+    expect(revoke.status).toBe(200);
+    expect(await (await get(desktop.token)).json()).toEqual({ status: "idle", snapshot: null });
+    pending.end(body);
+    expect(await pendingStatus).toBe(401);
+    expect((await report(reporter.token, { windows })).status).toBe(401);
+    expect(await (await get(desktop.token)).json()).toEqual({ status: "idle", snapshot: null });
+  } finally {
+    pending.destroy();
+    authSpy.mockRestore();
+  }
 });
 
 it("仅桌面或管理员可撤销客户端，桌面只可撤销外部授权", async () => {

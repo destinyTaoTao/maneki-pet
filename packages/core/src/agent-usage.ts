@@ -1,3 +1,5 @@
+export const CLAUDE_CODE_USAGE_CLIENT = "claude-code-usage";
+
 export interface AgentUsageWindow {
   durationMinutes: number | null;
   usedPercent: number;
