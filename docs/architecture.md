@@ -164,13 +164,17 @@ stdio 桥读取 `MANEKI_RUNTIME_URL`（缺省 `http://127.0.0.1:18100`）与 `MA
 
 - **登录启动**：Windows 桌面在设置中显式开启后，登记当前安装路径的 HKCU Run 项，默认关闭。关闭开关和卸载只清理该安装拥有的登记。
 
-## 8. Codex 订阅额度
+## 8. Agent 订阅额度
 
 - Windows 桌宠的快捷菜单和守夜看板提供「查看用量」。查看时先显示最近一次读取结果，再尝试刷新；卡片按当前 Codex CLI 登录环境展示账号共享的各个额度窗口，显示剩余比例、重置时间和最近更新时间。会话数不影响窗口数量。
 - 仅有 `desktop` 权限的客户端可以调用 `GET /v1/usage/codex` 读取缓存、`POST /v1/usage/codex/refresh` 请求刷新。响应包含 `status`（`idle | ready | unavailable`）和 `snapshot`（`null` 或 `{ observedAt, windows }`）。窗口为 `{ durationMinutes, usedPercent, resetsAt }`，时间戳统一为 UTC 毫秒，缺失的时长或重置时间为 `null`。查询失败可返回上次快照，界面标示为旧数据；已过重置时间的窗口也视为旧数据。
 - Runtime 短时调用本机 Codex CLI 的 App Server `account/rateLimits/read`，采用响应中的 Codex 主额度窗口。由 CLI 管理登录。Maneki 不读取账号凭证文件、不向桌面传账号身份，额度快照只保存在内存中。采集有超时、并发合并和最短刷新间隔。字段缺失或未登录时显示暂无数据。
 - 「用量告急时提醒」默认关闭，在用量卡片中开启。桌宠可见、Runtime 已连接并同步当前状态、勿扰关闭且没有待答或桌宠交互时，桌面使用既有刷新接口，最多每 10 分钟检查一次。手动刷新独立可用，后台检查不会连接新的账号或创建桌面配对。
 - 仅对两分钟内成功观测、尚未重置且剩余不超过 10% 的窗口显示短气泡。气泡可打开用量卡片，系统提醒、待答和用户操作优先。同一窗口只提醒一次，桌面本地按窗口时长与重置时间保存已提示记录，过期记录可丢弃。刷新失败、缺少重置时间、隐藏桌宠或开启勿扰时不主动展示。
+
+- Claude Code 通过用户明确接入的终端 `statusLine` 提供 `rate_limits.five_hour` 和 `rate_limits.seven_day`。不读登录凭证、会话日志或 API 网关账单。短时 CLI `maneki claude-usage` 从 stdin 提取窗口时长、已用比例与重置时间，其他字段留在宿主。专用 `claude-code-usage` 客户端以 `observe` 权限向 `POST /v1/usage/claude-code/report` 提交 `{ windows }`。窗口字段与 Codex 一致，只接受 300 和 10080 分钟的独立窗口。
+- `GET /v1/usage/claude-code` 仅供 `desktop` 权限读取。沿用 Codex 的响应格式，Runtime 在内存中保存最新有效样本，由 Runtime 记录接收时间。无窗口时继续等待宿主上报。打开用量页和手动刷新只读取缓存。Claude 提醒启用后，每 30 秒最多轮询一次本机缓存，沿用可见性、勿扰、待答优先、10% 阈值和新鲜度判断。两个宿主独立选择是否提醒，按宿主隔离去重。
+- `maneki setup-claude-usage` 独立于会话 Hook 安装。配置支持显式启用、拆除以及输出用于已有状态栏的上报命令。安装保留其他设置并备份原文件，已有状态栏默认保留，用户可显式选择合并。Claude CLI 未提供订阅窗口、终端未运行或快照过期时，用量页保留相应的暂无数据或旧读数提示。
 
 ## 9. 性能与安全预算
 
