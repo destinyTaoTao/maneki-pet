@@ -1,6 +1,6 @@
-import type { CodexUsageView } from "@maneki-pet/core";
+import { observationHostLabel, type AgentUsageView } from "@maneki-pet/core";
 import { assistantText as t } from "./assistant-text.js";
-import type { UsageAlertWindow } from "./codex-usage-alerts.js";
+import type { UsageAlertWindow, UsageProvider } from "./usage-alerts.js";
 
 const staleAfterMs = 5 * 60_000;
 const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
@@ -13,8 +13,8 @@ function windowLabel(minutes: number | null, index?: number): string {
   return t.usageMinutes(minutes);
 }
 
-export function codexUsageAlertText(window: UsageAlertWindow): string {
-  return t.usageAlertMessage(windowLabel(window.durationMinutes), percent.format((100 - window.usedPercent) / 100),
+export function usageAlertText(provider: UsageProvider, window: UsageAlertWindow): string {
+  return t.usageAlertMessage(observationHostLabel[provider], windowLabel(window.durationMinutes), percent.format((100 - window.usedPercent) / 100),
     dateTime.format(window.resetsAt));
 }
 
@@ -23,31 +23,42 @@ export interface UsageAlertSettings {
   setEnabled(enabled: boolean): void;
 }
 
-export function createCodexUsageCard(read: (refresh: boolean) => Promise<CodexUsageView>, alerts?: UsageAlertSettings) {
+export function createUsageCard(provider: UsageProvider, read: (refresh: boolean) => Promise<AgentUsageView>, alerts?: UsageAlertSettings) {
   const root = document.createElement("section");
-  root.className = "codex-usage";
+  root.className = "agent-usage";
   const status = document.createElement("p");
-  status.className = "codex-usage-status";
+  status.className = "agent-usage-status";
   status.setAttribute("role", "status");
   const windows = document.createElement("div");
   root.append(windows, status);
+  const setup = document.createElement("p");
+  if (provider === "claude-code") {
+    setup.className = "agent-usage-setup";
+    setup.textContent = t.claudeUsageSetup;
+    const command = document.createElement("code");
+    command.textContent = "maneki.cmd setup-claude-usage";
+    setup.append(command);
+    root.append(setup);
+  }
   if (alerts) {
     const label = document.createElement("label");
-    label.className = "codex-usage-alert-option";
+    label.className = "agent-usage-alert-option";
     label.textContent = t.usageAlerts;
     const toggle = document.createElement("input");
     toggle.type = "checkbox";
     toggle.checked = alerts.isEnabled();
-    toggle.setAttribute("aria-describedby", "codex-usage-alert-hint");
+    const hintId = `${provider}-usage-alert-hint`;
+    toggle.setAttribute("aria-describedby", hintId);
     toggle.addEventListener("change", () => alerts.setEnabled(toggle.checked));
     const hint = document.createElement("small");
-    hint.id = "codex-usage-alert-hint";
+    hint.id = hintId;
+    hint.className = "agent-usage-alert-hint";
     hint.textContent = t.usageAlertsHint;
     label.append(toggle);
     root.append(label, hint);
   }
 
-  let view: CodexUsageView = { status: "idle", snapshot: null };
+  let view: AgentUsageView = { status: "idle", snapshot: null };
   let loading: Promise<void> | undefined;
   let visible = false;
   let expiry: ReturnType<typeof setTimeout> | undefined;
@@ -57,6 +68,7 @@ export function createCodexUsageCard(read: (refresh: boolean) => Promise<CodexUs
     if (!visible) return;
     const now = Date.now();
     const data = view.snapshot;
+    setup.hidden = loading !== undefined || data !== null;
     const staleAt = data ? data.observedAt + staleAfterMs : 0;
     const outdated = view.status === "unavailable" || staleAt <= now;
     let nextUpdate = staleAt > now ? staleAt : Infinity;
@@ -81,10 +93,12 @@ export function createCodexUsageCard(read: (refresh: boolean) => Promise<CodexUs
       row.append(heading, amount, meter, reset);
       windows.append(row);
     }
+    const loadingText = t.usageLoading(observationHostLabel[provider]);
+    const unavailableText = provider === "codex" ? t.usageUnavailable : t.claudeUsageUnavailable;
     const message = data ? [
-      loading ? t.usageLoading : outdated ? t.usageOutdated : "",
+      loading ? loadingText : outdated ? t.usageOutdated : "",
       t.usageUpdated(dateTime.format(data.observedAt)),
-    ].filter(Boolean).join(" ") : loading ? t.usageLoading : t.usageUnavailable;
+    ].filter(Boolean).join(" ") : loading ? loadingText : unavailableText;
     if (status.textContent !== message) status.textContent = message;
     if (Number.isFinite(nextUpdate)) expiry = setTimeout(render, Math.min(nextUpdate - now, 2_147_483_647));
   }
@@ -94,8 +108,10 @@ export function createCodexUsageCard(read: (refresh: boolean) => Promise<CodexUs
     loading = (async () => {
       try {
         view = await read(false);
-        render();
-        view = await read(true);
+        if (provider === "codex") {
+          render();
+          view = await read(true);
+        }
       } catch {
         view = { status: "unavailable", snapshot: view.snapshot };
       }

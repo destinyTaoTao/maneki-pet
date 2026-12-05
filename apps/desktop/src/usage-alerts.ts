@@ -1,19 +1,21 @@
-import type { CodexUsageView, CodexUsageWindow } from "@maneki-pet/core";
+import type { AgentUsageView, AgentUsageWindow } from "@maneki-pet/core";
 
-const intervalMs = 10 * 60_000;
 const freshnessMs = 2 * 60_000;
-const enabledKey = "maneki.codexUsageAlerts";
-const shownKey = "maneki.codexUsageAlerts.shown";
-export type UsageAlertWindow = CodexUsageWindow & { resetsAt: number };
+export type UsageProvider = "codex" | "claude-code";
+const alertConfig = {
+  codex: { storageKey: "maneki.codexUsageAlerts", intervalMs: 10 * 60_000 },
+  "claude-code": { storageKey: "maneki.claudeCodeUsageAlerts", intervalMs: 30_000 },
+} satisfies Record<UsageProvider, { storageKey: string; intervalMs: number }>;
+export type UsageAlertWindow = AgentUsageWindow & { resetsAt: number };
 
 interface UsageAlertOptions {
   storage: Pick<Storage, "getItem" | "setItem">;
-  read(): Promise<CodexUsageView>;
+  read(): Promise<AgentUsageView>;
   show(window: UsageAlertWindow): boolean;
   hide(): void;
 }
 
-export class CodexUsageAlerts {
+export class UsageAlerts {
   private enabled: boolean;
   private available = false;
   private generation = 0;
@@ -21,10 +23,12 @@ export class CodexUsageAlerts {
   private nextPoll = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private readonly shown: Map<string, number>;
+  private readonly config: typeof alertConfig[UsageProvider];
 
-  constructor(private readonly options: UsageAlertOptions) {
-    this.enabled = this.readLocal(enabledKey) === true;
-    const entries = this.readLocal(shownKey);
+  constructor(provider: UsageProvider, private readonly options: UsageAlertOptions) {
+    this.config = alertConfig[provider];
+    this.enabled = this.readLocal(this.config.storageKey) === true;
+    const entries = this.readLocal(`${this.config.storageKey}.shown`);
     this.shown = new Map(Array.isArray(entries) ? entries.slice(-16).filter(isActiveReceipt) : []);
   }
 
@@ -33,7 +37,7 @@ export class CodexUsageAlerts {
   setEnabled(enabled: boolean): void {
     if (this.enabled === enabled) return;
     this.enabled = enabled;
-    this.writeLocal(enabledKey, enabled);
+    this.writeLocal(this.config.storageKey, enabled);
     this.update();
   }
 
@@ -65,7 +69,7 @@ export class CodexUsageAlerts {
     }
     const generation = this.generation;
     this.inFlight = true;
-    this.nextPoll = performance.now() + intervalMs;
+    this.nextPoll = performance.now() + this.config.intervalMs;
     try {
       const view = await this.options.read();
       if (generation === this.generation) this.maybeShow(view);
@@ -77,7 +81,7 @@ export class CodexUsageAlerts {
     }
   }
 
-  private maybeShow(view: CodexUsageView): void {
+  private maybeShow(view: AgentUsageView): void {
     const now = Date.now();
     const snapshot = view.snapshot;
     if (view.status !== "ready" || !snapshot || snapshot.observedAt > now || now - snapshot.observedAt > freshnessMs) return;
@@ -91,7 +95,7 @@ export class CodexUsageAlerts {
       if (this.shown.has(key)) continue;
       if (this.options.show(window)) {
         this.shown.set(key, window.resetsAt);
-        this.writeLocal(shownKey, [...this.shown].slice(-16));
+        this.writeLocal(`${this.config.storageKey}.shown`, [...this.shown].slice(-16));
       }
       return;
     }

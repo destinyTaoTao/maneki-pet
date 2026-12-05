@@ -42,8 +42,8 @@ export class CompanionBubble {
     this.replace({ utteranceId: id, text, mode: "usage", openUsage }, 6000);
     return true;
   }
-  dropUsage(): void {
-    if (this.current?.mode === "usage") this.dismiss(this.current.utteranceId);
+  dropUsage(id = this.current?.utteranceId): void {
+    if (id && this.current?.mode === "usage") this.dismiss(id);
   }
   showExternal(id:string,text:string,duration:number):void {
     if (!this.busy && (!this.current || this.current.mode === "automatic" || this.current.mode === "external")) {

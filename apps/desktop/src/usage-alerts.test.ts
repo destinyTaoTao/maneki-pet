@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { CodexUsageView } from "@maneki-pet/core";
-import { CodexUsageAlerts } from "./codex-usage-alerts.js";
+import type { AgentUsageView } from "@maneki-pet/core";
+import { UsageAlerts } from "./usage-alerts.js";
 
 const interval = 600_000;
 const now = 1_800_000_000_000;
 
-function view(usedPercent = 90, resetsAt: number | null = now + interval * 3): CodexUsageView {
+function view(usedPercent = 90, resetsAt: number | null = now + interval * 3): AgentUsageView {
   return { status: "ready", snapshot: { observedAt: Date.now(), windows: [
     { durationMinutes: 300, usedPercent, resetsAt },
   ] } };
@@ -18,7 +18,7 @@ function setup(read = vi.fn(async () => view())) {
     setItem: (key: string, value: string) => { values.set(key, value); },
   };
   const options = { storage, read, show: vi.fn(() => true), hide: vi.fn() };
-  return { ...options, alerts: new CodexUsageAlerts(options) };
+  return { ...options, alerts: new UsageAlerts("codex", options) };
 }
 
 beforeEach(() => {
@@ -47,7 +47,7 @@ it("默认关闭，开启后每 10 分钟最多查询一次，已显示窗口在
   expect(show).toHaveBeenCalledTimes(1);
   alerts.setAvailable(false);
 
-  const restarted = new CodexUsageAlerts(fixture);
+  const restarted = new UsageAlerts("codex", fixture);
   expect(restarted.isEnabled()).toBe(true);
   restarted.setAvailable(true);
   await vi.advanceTimersByTimeAsync(0);
@@ -58,8 +58,8 @@ it("默认关闭，开启后每 10 分钟最多查询一次，已显示窗口在
 });
 
 it("丢弃切换到勿扰、隐藏或有待答后才返回的读数", async () => {
-  let resolveRead!: (value: CodexUsageView) => void;
-  const pending = new Promise<CodexUsageView>(resolve => { resolveRead = resolve; });
+  let resolveRead!: (value: AgentUsageView) => void;
+  const pending = new Promise<AgentUsageView>(resolve => { resolveRead = resolve; });
   const { alerts, read, hide, show } = setup(vi.fn(() => pending));
   alerts.setEnabled(true);
   alerts.setAvailable(true);
@@ -76,7 +76,7 @@ it("丢弃切换到勿扰、隐藏或有待答后才返回的读数", async () =
 });
 
 it("仅用新鲜、未重置且确实达到阈值的成功读数，显示失败可以再试", async () => {
-  const read = vi.fn<() => Promise<CodexUsageView>>()
+  const read = vi.fn<() => Promise<AgentUsageView>>()
     .mockImplementationOnce(async () => view(89.99))
     .mockImplementationOnce(async () => view(90, null))
     .mockImplementationOnce(async () => view(95, Date.now()))
@@ -105,4 +105,24 @@ it("系统时钟回拨不延后下次检查", async () => {
   vi.setSystemTime(now - 60 * interval);
   await vi.advanceTimersByTimeAsync(interval);
   expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("Claude 与 Codex 的开关和窗口去重独立，Claude 每 30 秒读取一次", async () => {
+  const fixture = setup();
+  fixture.alerts.setEnabled(true);
+  fixture.alerts.setAvailable(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fixture.show).toHaveBeenCalledTimes(1);
+
+  const claude = new UsageAlerts("claude-code", fixture);
+  expect(claude.isEnabled()).toBe(false);
+  claude.setEnabled(true);
+  claude.setAvailable(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fixture.show).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(fixture.read).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fixture.read).toHaveBeenCalledTimes(3);
+  expect(fixture.show).toHaveBeenCalledTimes(2);
 });

@@ -15,9 +15,9 @@ import { listen } from "@tauri-apps/api/event";
 import { createAssistantPanel, type AssistantTarget } from "./assistant-panel.js";
 import { createPetWardrobe, petVariantForPack } from "./pet-wardrobe.js";
 import { assistantText } from "./assistant-text.js";
-import { AssistantClientError, assistantToken, readCodexUsage } from "./assistant-client.js";
-import { CodexUsageAlerts } from "./codex-usage-alerts.js";
-import { codexUsageAlertText } from "./codex-usage-card.js";
+import { AssistantClientError, assistantToken, readUsage } from "./assistant-client.js";
+import { UsageAlerts, type UsageProvider } from "./usage-alerts.js";
+import { usageAlertText } from "./usage-card.js";
 import { PetPlayer } from "./player.js";
 import { CompanionClient } from "./companion-client.js";
 import { bindCompanionInputFocus, CompanionPresence } from "./companion-presence.js";
@@ -148,22 +148,36 @@ let nativeVisible=false;
 let visibilityGeneration=0;
 let usageDnd: boolean | undefined;
 let usageExpressionReady = false;
-const usageAlerts = isTauriRuntime() ? new CodexUsageAlerts({
-  storage: localStorage,
-  read: async () => readCodexUsage(await assistantToken(false), true),
-  show: (usage) => {
-    const id = crypto.randomUUID();
-    return companionBubble?.showUsage(id, codexUsageAlertText(usage), () => {
-      companionBubble?.dismiss(id);
-      void openAssistant("usage").catch(() => showBubble(uiText.runtimeUnavailable));
-    }) ?? false;
-  },
-  hide: () => companionBubble?.dropUsage(),
-}) : undefined;
+function createUsageAlerts(provider: UsageProvider): UsageAlerts {
+  let shownId: string | undefined;
+  return new UsageAlerts(provider, {
+    storage: localStorage,
+    read: async () => readUsage(await assistantToken(false), provider, true),
+    show: (usage) => {
+      const id = crypto.randomUUID();
+      const shown = companionBubble?.showUsage(id, usageAlertText(provider, usage), () => {
+        companionBubble?.dismiss(id);
+        void openAssistant(provider === "codex" ? "codex-usage" : "claude-usage").catch(() => showBubble(uiText.runtimeUnavailable));
+      }) ?? false;
+      if (shown) shownId = id;
+      return shown;
+    },
+    hide: () => { if (shownId) companionBubble?.dropUsage(shownId); },
+  });
+}
+const usageAlerts = isTauriRuntime() ? {
+  codex: createUsageAlerts("codex"),
+  "claude-code": createUsageAlerts("claude-code"),
+} : undefined;
+
+function setUsageAlertAvailability(available: boolean): void {
+  if (!usageAlerts) return;
+  for (const alerts of Object.values(usageAlerts)) alerts.setAvailable(available);
+}
 
 function syncUsageAlertAvailability(): void {
   const presence = companionPresence?.snapshot();
-  usageAlerts?.setAvailable(Boolean(presence?.visible && !presence.busyReasons.length &&
+  setUsageAlertAvailability(Boolean(presence?.visible && !presence.busyReasons.length &&
     usageExpressionReady && usageDnd === false && !runtimeDnd && latestExpression !== "waiting_input"));
 }
 
@@ -327,7 +341,7 @@ companionPresence=new CompanionPresence(state=>{
 const visibilityTimer=setInterval(()=>{companionClient?.checkClock();void refreshCompanionVisibility();},2000);
 document.addEventListener("visibilitychange",()=>{if(document.hidden){nativeVisible=false;companionPresence?.setVisible(false);companionPresence?.resume();}else{companionPresence?.resume();void refreshCompanionVisibility();}});
 window.addEventListener("pageshow",()=>{companionPresence?.resume();void refreshCompanionVisibility();});
-window.addEventListener("pagehide",()=>{clearInterval(visibilityTimer);usageAlerts?.setAvailable(false);companionPresence?.dispose();companionClient?.dispose();companionBubble?.dispose();},{once:true});
+window.addEventListener("pagehide",()=>{clearInterval(visibilityTimer);setUsageAlertAvailability(false);companionPresence?.dispose();companionClient?.dispose();companionBubble?.dispose();},{once:true});
 void refreshCompanionVisibility();
 app.addEventListener("pointerdown",()=>companionPresence?.noteInteraction());
 app.addEventListener("keydown",()=>companionPresence?.noteInteraction());

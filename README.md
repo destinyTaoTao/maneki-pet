@@ -90,6 +90,12 @@ node $cli setup codex --check
 
 需要从 Claude Code 调用小招提醒、简报等工具时，另外配对 `claude-bot --preset bot`，把前面的 MCP 对象放在本机 MCP 配置的 `mcpServers.maneki` 下。Hook 与 MCP 使用各自的凭证。 [Claude Code 配置文档](https://code.claude.com/docs/en/settings)
 
+#### 查看 Claude Code 订阅额度
+
+保持小招运行，在安装目录执行 `maneki.cmd setup-claude-usage`。从源码运行时可改用 `node $cli setup-claude-usage`。它只配置终端状态栏的额度上报，和会话 Hook 独立。已有自定义状态栏时，默认保留原配置。在 Windows 上使用 Git Bash 的 Claude Code 可加 `--wrap` 合并并保留原状态栏输出。其他环境可用 `--print-command` 获取上报命令，把同一份 stdin 分给原状态栏和上报命令。用 `--uninstall` 移除 Maneki 的接入层并恢复原命令。
+
+在 Claude Code 终端完成一次回复后，右键小招 →「查看用量」→「Claude Code」。有数据时可查看 5 小时或 7 天窗口，缺失的窗口会省略。「用量告急时提醒」单独开启，使用和 Codex 一样的 10% 阈值、按窗口去重与勿扰规则。此处只展示宿主状态栏给出的订阅额度，桌面版、IDE 或 API 登录可能不提供这些数据。[Claude Code 状态栏文档](https://code.claude.com/docs/en/statusline)
+
 ### Codex 手动配置
 
 运行 `node $cli pair codex --preset watchdog`。将配对输出的 `tokenFile` 填入下方命令。若宿主支持 Codex 生命周期 Hooks，将下列配置合入本机 `~/.codex/hooks.json`，然后在 Codex 的 `/hooks` 中检查并信任对应脚本。权限事件只上报等候状态。

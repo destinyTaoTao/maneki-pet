@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
-  assistantCall, assistantToken, localCall, readCodexUsage, AssistantClientError,
+  assistantCall, assistantToken, localCall, readUsage, AssistantClientError,
   type AssistantSettingsView, type AssistantSnapshot, type PairedClient,
 } from "./assistant-client.js";
 import { assistantText as t } from "./assistant-text.js";
@@ -9,13 +9,14 @@ import * as runtime from "./runtime-client.js";
 import { isTauriRuntime } from "./window-drag.js";
 import { canReturnToCodex, isCodexSession, returnToCodex, findWaitingSession, type WaitingTarget } from "./session-return.js";
 import { observationHostLabel, sessionPhaseText } from "@maneki-pet/core";
-import { createCodexUsageCard, type UsageAlertSettings } from "./codex-usage-card.js";
+import { createUsageCard, type UsageAlertSettings } from "./usage-card.js";
+import type { UsageProvider } from "./usage-alerts.js";
 import "./assistant.css";
 import "./pet-settings.css";
 
 type Tab = "sessions" | "agenda" | "settings";
 type View = Tab | "usage";
-export type AssistantTarget = View | "command";
+export type AssistantTarget = View | "command" | "codex-usage" | "claude-usage";
 interface SessionControls {
   primary: HTMLButtonElement;
   ack: HTMLButtonElement | undefined;
@@ -77,12 +78,13 @@ export function createAssistantPanel(
   appearance: HTMLElement,
   companion: CompanionDisplay,
   runtimeInfo?: HTMLElement,
-  usageAlerts?: UsageAlertSettings,
+  usageAlerts?: Record<UsageProvider, UsageAlertSettings>,
 ) {
   let token: string | undefined;
   let snapshot: AssistantSnapshot | undefined;
   let pendingCommand: { requestId: string; text: string } | undefined;
   let tab: View = "sessions";
+  let usageProvider: UsageProvider = "codex";
   let disposed = false;
   let connecting: Promise<void> | undefined;
   let stopEvents: (() => void) | undefined;
@@ -102,7 +104,7 @@ export function createAssistantPanel(
   const close = button(t.close, onClose);
   const reload = button(t.reload, () => {
     if (tab === "usage") {
-      void usage.refresh();
+      void usageCards[usageProvider].refresh();
       return;
     }
     void perform(async () => {
@@ -138,13 +140,25 @@ export function createAssistantPanel(
     tabButtons.set(name, tabButton);
   }
 
-  const usage = createCodexUsageCard(async (refresh) => {
+  const usageRoot = el("section");
+  const usageOptions = el("div");
+  usageOptions.className = "usage-providers";
+  usageOptions.setAttribute("role", "group");
+  usageOptions.setAttribute("aria-label", t.usageTitle);
+  const newUsageCard = (provider: UsageProvider) => createUsageCard(provider, async (refresh) => {
     await connect(true);
     if (!token) throw new AssistantClientError("assistant_credential_pairing_required");
-    return readCodexUsage(token, refresh);
-  }, usageAlerts);
-  views.set("usage", usage.root);
-  content.append(usage.root);
+    return readUsage(token, provider, refresh);
+  }, usageAlerts?.[provider]);
+  const usageCards = { codex: newUsageCard("codex"), "claude-code": newUsageCard("claude-code") };
+  const usageButtons = {
+    codex: button(observationHostLabel.codex, () => void selectUsage("codex")),
+    "claude-code": button(observationHostLabel["claude-code"], () => void selectUsage("claude-code")),
+  };
+  usageOptions.append(...Object.values(usageButtons));
+  usageRoot.append(usageOptions, ...Object.values(usageCards).map(card => card.root));
+  views.set("usage", usageRoot);
+  content.append(usageRoot);
   const openUsage = button(t.viewUsage, () => void showUsage());
   openUsage.className = "session-usage-link";
   const sessionList = el("div");
@@ -153,18 +167,31 @@ export function createAssistantPanel(
     selectTab("sessions");
     openUsage.focus();
   });
-  usage.root.append(returnFromUsage);
+  usageRoot.append(returnFromUsage);
 
-  function showUsage(): Promise<void> {
+  function selectUsage(provider: UsageProvider): Promise<void> {
+    usageProvider = provider;
+    for (const source of ["codex", "claude-code"] as const) {
+      const selected = source === provider;
+      usageButtons[source].setAttribute("aria-pressed", String(selected));
+      usageCards[source].root.hidden = !selected;
+      if (!selected) usageCards[source].hide();
+    }
+    return usageCards[provider].show();
+  }
+
+  function hideUsage(): void { usageCards[usageProvider].hide(); }
+
+  function showUsage(provider = usageProvider): Promise<void> {
     focusRequested = undefined;
     selectTab("usage");
     notice.textContent = "";
     reload.focus();
-    return usage.show();
+    return selectUsage(provider);
   }
 
   function selectTab(name: View): void {
-    if (name !== "usage") usage.hide();
+    if (name !== "usage") hideUsage();
     tab = name;
     host.dataset.tab = name;
     heading.textContent = name === "usage" ? t.usageTitle : name === "settings" ? t.settingsHome : t.title;
@@ -1056,9 +1083,10 @@ export function createAssistantPanel(
         if (!host.hidden) renderSessions();
       }).catch(() => undefined);
       appearance.hidden = false;
-      if (target === "usage") {
+      if (target === "usage" || target === "codex-usage" || target === "claude-usage") {
         // 快捷菜单可能是首次打开助手，接上会话和提醒的实时更新。
-        const reading = showUsage();
+        const provider = target === "usage" ? usageProvider : target === "codex-usage" ? "codex" : "claude-code";
+        const reading = showUsage(provider);
         void perform(async () => {
           await connect(true);
           await refresh();
@@ -1084,14 +1112,14 @@ export function createAssistantPanel(
       await connect(false).catch(() => undefined);
     },
     close(): void {
-      usage.hide();
+      hideUsage();
       selectedWait = undefined;
       focusRequested = undefined;
       host.hidden = true;
       appearance.hidden = true;
     },
     dispose(): void {
-      usage.hide();
+      hideUsage();
       disposed = true;
       eventGeneration++;
       stopEvents?.();

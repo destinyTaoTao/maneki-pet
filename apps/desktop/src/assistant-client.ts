@@ -5,9 +5,10 @@ import type {
   SessionObservationSource,
   ObservationHost,
   CompanionPreferences,
-  CodexUsageView,
+  AgentUsageView,
 } from "@maneki-pet/core";
 import { readBounded } from "./bounded-fetch.js";
+import type { UsageProvider } from "./usage-alerts.js";
 
 export interface AssistantSettingsView {
   version: number;
@@ -36,8 +37,9 @@ export class AssistantClientError extends Error {
   }
 }
 const base = "http://127.0.0.1:18100/v1";
-export function readCodexUsage(token: string, refresh: boolean): Promise<CodexUsageView> {
-  return localCall(token, refresh ? "/usage/codex/refresh" : "/usage/codex", undefined, refresh ? "POST" : "GET");
+export function readUsage(token: string, provider: UsageProvider, refresh: boolean): Promise<AgentUsageView> {
+  const path = `/usage/${provider}`;
+  return provider === "codex" && refresh ? localCall(token, `${path}/refresh`, undefined, "POST") : localCall(token, path);
 }
 
 let savedToken: string | undefined;

@@ -11,8 +11,8 @@ vi.mock("@tauri-apps/api/core", async (original) => ({
 vi.mock("./assistant-client.js", async (original) => ({
   ...(await original<typeof import("./assistant-client.js")>()),
   assistantToken: credential, assistantCall: call, localCall: local,
-  readCodexUsage: (token: string, refresh: boolean) => local(token,
-    refresh ? "/usage/codex/refresh" : "/usage/codex", undefined, refresh ? "POST" : "GET"),
+  readUsage: (token: string, provider: string, refresh: boolean) => local(token,
+    refresh ? `/usage/${provider}/refresh` : `/usage/${provider}`, undefined, refresh ? "POST" : "GET"),
 }));
 vi.mock("./runtime-client.js", () => ({
   connectEvents: async () => () => undefined,
@@ -96,6 +96,29 @@ it("主动打开用量后才查询，刷新失败保留上次读数并可返回�
     expect(local.mock.calls.map(([, path]) => path)).toEqual([
       "/usage/codex", "/usage/codex/refresh", "/usage/codex", "/usage/codex/refresh",
     ]);
+  } finally {
+    panel.dispose();
+  }
+});
+
+it("Claude 用量入口只读取本机快照，切换 Codex 后按需刷新", async () => {
+  local.mockResolvedValue({ status: "ready", snapshot: { observedAt: Date.now(), windows: [
+    { durationMinutes: 300, usedPercent: 93, resetsAt: Date.now() + 60_000 },
+  ] } });
+  const { host, panel } = setup();
+  try {
+    await panel.open("claude-usage");
+    expect(host.dataset.tab).toBe("usage");
+    expect(local.mock.calls.map(([, path]) => path)).toEqual(["/usage/claude-code"]);
+    const providerButton = (name: string) => host.all().find(node => node.textContent === name &&
+      node.attributes["aria-pressed"] !== undefined);
+    expect(providerButton("Claude Code")?.attributes["aria-pressed"]).toBe("true");
+    expect(host.all().find(node => node.textContent === "剩余 7%")).toBeDefined();
+
+    providerButton("Codex")!.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(local.mock.calls.map(([, path]) => path)).toEqual([
+      "/usage/claude-code", "/usage/codex", "/usage/codex/refresh",
+    ]));
   } finally {
     panel.dispose();
   }
