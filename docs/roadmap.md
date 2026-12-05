@@ -83,6 +83,8 @@ Codex `0.172.0` 最后一组对照的命令 Hook 为 389 / 506 / 571 ms，MCP �
 
 验收“回到 Codex 会话”时，在测试会话 A 写入独有标记，等 A 出现在守夜看板后切到另一个会话 B。点击看板中 A 的返回按钮，以 Codex 显示 A 的标记为成功条件，并记录切回耗时。
 
+2026-12-05 用 Windows 隔离安装版 `0.2.0-alpha.3` 复验 dsh `0.2.2-rc.5` 原生提问。从实际招手气泡打开看板后，当前卡片选中了正确的 dsh 会话。加入同名项目的合成 Codex 待答，展开「其他会话」可区分两项，原来的 dsh 卡片保持选中。回答 dsh 后，107 ms 内观察到该卡片变为已完成，Codex 卡片和「回到 Codex 会话」按钮仍在。勿扰组可手动查到 dsh 待答，主动等待广播为零，回答后 112 ms 内观察到卡片变为已完成。两组耗时各采样一次。复测沿用 `node scripts/acceptance-watchdog-frames.mjs --dsh`，`frames.json` 的 `normal.parallel` 记录并行卡片及清除结果。Codex 实际切回仍按上述 A/B 场景验收。
+
 2026-12-01 复核了两项近期仍在更新的设计。[cmux](https://github.com/manaflow-ai/cmux) 把待处理提示挂在具体终端窗格上，支持跳到最近未读提示。[Clawd on Desk](https://github.com/rullerzhou-afk/clawd-on-desk) 让各宿主通过 Hook 或日志提供状态，在会话面板中返回对应终端，也单列各宿主能力限制。Maneki 的取舍是让适配器识别宿主事件，由 Runtime 统一决定何时招手；返回入口按宿主可验证的定位能力逐项开放，权限审批留在原宿主。日用验证优先记录能否一次回到正确会话。
 
 ## 第二阶段 · 会话定位与安装包接入

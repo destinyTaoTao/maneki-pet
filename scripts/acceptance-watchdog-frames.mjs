@@ -260,11 +260,11 @@ try {
     [id, manifest.files.find((asset) => asset.path === "assets/" + id + ".webm").sha256]));
   await cdp.evaluate("(" + installFrameProbe.toString() + ")()");
   if (dshMode) {
-    const options = { meta, lab, appdata, evidence, cdp, until, wave: clips.wave,
+    const options = { meta, lab, appdata, evidence, cdp, until, wave: clips.wave, codexObserver: observer,
       briefing: () => clientFor("acceptance-installed-bot").getBriefing() };
     result.normal = await verifyInstalledDsh({ ...options, quiet: false });
     result.quiet = await verifyInstalledDsh({ ...options, quiet: true });
-    console.log("PASS installed dsh question, waiting bubble, watchdog card, answer and DND");
+    console.log("PASS installed dsh question, waiting bubble, watchdog card, parallel Codex wait, answer and DND");
   } else {
     result.timing = {};
     result.timing.sdk = await measure(cdp, clips, "sdk", sdkCycles, async (phase) => {
