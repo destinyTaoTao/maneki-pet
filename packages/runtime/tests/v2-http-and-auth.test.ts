@@ -162,6 +162,65 @@ it("只有桌面权限可查订阅额度，GET 不启动采集且刷新结果不
   expect(reads).toBe(1);
 });
 
+it("Claude Code 订阅额度按权限上报和读取，错误样本保留最近的有效读数", async () => {
+  const { rt, base } = await makeRuntime();
+  const pair = async (name: string, scopes: string) => {
+    const response = await fetch(base + "/v1/pair", {
+      method: "POST",
+      headers: { authorization: `Bearer ${rt.rootToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ name, scopes }),
+    });
+    expect(response.status).toBe(200);
+    return (await response.json() as { token: string }).token;
+  };
+  const path = base + "/v1/usage/claude-code";
+  const desktop = await pair("usage-desktop", "desktop");
+  const reporter = await pair("claude-code-usage", "observe");
+  const get = (token: string) => fetch(path, { headers: { authorization: `Bearer ${token}` } });
+  const report = (token: string, input: object) => fetch(path + "/report", {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  const windows = [
+    { durationMinutes: 300, usedPercent: 92.5, resetsAt: 1_950_000_000_000 },
+    { durationMinutes: 10_080, usedPercent: 51, resetsAt: null },
+  ];
+  const first = windows[0]!;
+
+  expect((await fetch(path)).status).toBe(401);
+  expect((await get(reporter)).status).toBe(403);
+  expect((await report(desktop, { windows })).status).toBe(403);
+  const idle = await get(desktop);
+  expect(idle.headers.get("cache-control")).toBe("no-store");
+  expect(await idle.json()).toEqual({ status: "idle", snapshot: null });
+
+  const before = Date.now();
+  const accepted = await report(reporter, { windows });
+  expect(accepted.status).toBe(202);
+  expect(await accepted.json()).toEqual({ ok: true });
+  const ready = await (await get(desktop)).json();
+  expect(ready).toEqual({ status: "ready", snapshot: { observedAt: expect.any(Number), windows } });
+  const { observedAt } = (ready as { snapshot: { observedAt: number } }).snapshot;
+  expect(observedAt).toBeGreaterThanOrEqual(before);
+  expect(observedAt).toBeLessThanOrEqual(Date.now());
+
+  for (const invalid of [
+    { windows: [] },
+    { windows: [first, first] },
+    { windows: [{ ...first, durationMinutes: 301 }] },
+    { windows: [{ ...first, usedPercent: 100.01 }] },
+    { windows: [{ ...first, resetsAt: -1 }] },
+    { windows: [{ ...first, resetsAt: 8_640_000_000_000_001 }] },
+    { windows: [{ ...first, hidden: "ignored host payload" }] },
+    { windows, observedAt: before },
+  ]) expect((await report(reporter, invalid)).status).toBe(400);
+
+  expect(await (await get(desktop)).json()).toEqual(ready);
+  expect((await report(reporter, { windows: [windows[1]] })).status).toBe(202);
+  expect(await (await get(desktop)).json()).toMatchObject({ snapshot: { windows: [windows[1]] } });
+});
+
 it("仅桌面或管理员可撤销客户端，桌面只可撤销外部授权", async () => {
   const { rt, base } = await makeRuntime();
   const call = (token: string, path: string, body: object) => fetch(base + path, {

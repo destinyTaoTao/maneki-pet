@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
 
-import { localParts, type DailyQuotaPolicy, type WorkBriefing } from "@maneki-pet/core";
+import { localParts, type AgentUsageView, type DailyQuotaPolicy, type WorkBriefing } from "@maneki-pet/core";
 
 import {
   ADMIN_SCOPE,
@@ -34,6 +34,7 @@ import type { AssistantService } from "./assistant-service.js";
 import { handleAssistantHttp } from "./assistant-http.js";
 import { ObservationReportError, type SessionObservations } from "./session-observations.js";
 import { AssistantError } from "./assistant-settings.js";
+import { parseClaudeUsageReport } from "./claude-usage.js";
 import { CodexUsage, type ReadCodexUsage } from "./codex-usage.js";
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -106,6 +107,7 @@ export class LocalHttpApi {
   private stopPromise: Promise<void> | undefined;
   private readonly sayRates = new Map<string, number[]>();
   private readonly codexUsage: CodexUsage;
+  private claudeUsage: AgentUsageView = { status: "idle", snapshot: null };
 
   constructor(private readonly deps: LocalHttpApiDeps) {
     this.codexUsage = new CodexUsage(deps.readCodexUsage);
@@ -541,13 +543,33 @@ export class LocalHttpApi {
 
     const readUsage = method === "GET" && url === "/v1/usage/codex";
     const refreshUsage = method === "POST" && url === "/v1/usage/codex/refresh";
-    if (readUsage || refreshUsage) {
+    const readClaudeUsage = method === "GET" && url === "/v1/usage/claude-code";
+    if (readUsage || refreshUsage || readClaudeUsage) {
       if (!hasScope(client, DESKTOP_SCOPE)) {
         this.forbidden(res, "desktop scope required");
         return;
       }
       res.setHeader("cache-control", "no-store");
-      this.sendJson(res, 200, refreshUsage ? await this.codexUsage.refresh() : this.codexUsage.current());
+      const usage = readClaudeUsage ? this.claudeUsage
+        : refreshUsage ? await this.codexUsage.refresh() : this.codexUsage.current();
+      this.sendJson(res, 200, usage);
+      return;
+    }
+
+    if (method === "POST" && url === "/v1/usage/claude-code/report") {
+      if (!hasScope(client, OBSERVE_SCOPE)) {
+        this.forbidden(res, "observe scope required");
+        return;
+      }
+      const body = await this.readJson(req, res, 1024);
+      if (body === undefined) return;
+      const windows = parseClaudeUsageReport(body);
+      if (!windows) {
+        this.sendJson(res, 400, { error: "invalid_claude_usage_report" });
+        return;
+      }
+      this.claudeUsage = { status: "ready", snapshot: { observedAt: Date.now(), windows } };
+      this.sendJson(res, 202, { ok: true });
       return;
     }
 
