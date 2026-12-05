@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { startRuntime, type StartedRuntime } from "../src/index.js";
+import type { ReadCodexUsage } from "../src/codex-usage.js";
 
 const runtimes: StartedRuntime[] = [];
 const dirs: string[] = [];
@@ -12,13 +13,14 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-async function makeRuntime() {
+async function makeRuntime(readCodexUsage?: ReadCodexUsage) {
   const dir = mkdtempSync(join(tmpdir(), "maneki-v2-api-"));
   dirs.push(dir);
   const rt = await startRuntime({
     configDir: dir,
     originAllowlist: ["http://tauri.localhost"],
     notifier: { notify: async () => ({ status: "accepted" }) },
+    ...(readCodexUsage ? { readCodexUsage } : {}),
   });
   runtimes.push(rt);
   return { rt, base: `http://127.0.0.1:${rt.port}` };
@@ -121,6 +123,43 @@ describe("Maneki v2 HTTP 鉴权、表达与守夜接口", () => {
     expect(revoked.status).toBe(200);
     expect(rt.observations.snapshot()).toHaveLength(0);
   });
+});
+
+it("只有桌面权限可查订阅额度，GET 不启动采集且刷新结果不被 HTTP 缓存", async () => {
+  let reads = 0;
+  const windows = [{ durationMinutes: 300, usedPercent: 50, resetsAt: null }];
+  const { rt, base } = await makeRuntime(async () => {
+    reads++;
+    return windows;
+  });
+  const pair = async (name: string, scopes: string) => {
+    const response = await fetch(base + "/v1/pair", {
+      method: "POST",
+      headers: { authorization: `Bearer ${rt.rootToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ name, scopes }),
+    });
+    expect(response.status).toBe(200);
+    return (await response.json() as { token: string }).token;
+  };
+  const desktop = await pair("usage-desktop", "desktop");
+  const watcher = await pair("usage-watcher", "observe");
+  const get = (token: string) => fetch(base + "/v1/usage/codex", { headers: { authorization: `Bearer ${token}` } });
+  const refresh = (token: string) => fetch(base + "/v1/usage/codex/refresh", {
+    method: "POST", headers: { authorization: `Bearer ${token}` },
+  });
+  expect((await fetch(base + "/v1/usage/codex")).status).toBe(401);
+  expect((await get(watcher)).status).toBe(403);
+  expect((await refresh(watcher)).status).toBe(403);
+  const cached = await get(desktop);
+  expect(cached.headers.get("cache-control")).toBe("no-store");
+  expect(await cached.json()).toEqual({ status: "idle", snapshot: null });
+  expect(reads).toBe(0);
+  const refreshed = await refresh(desktop);
+  expect(refreshed.headers.get("cache-control")).toBe("no-store");
+  const ready = await refreshed.json();
+  expect(ready).toEqual({ status: "ready", snapshot: { observedAt: expect.any(Number), windows } });
+  expect(await (await get(desktop)).json()).toEqual(ready);
+  expect(reads).toBe(1);
 });
 
 it("仅桌面或管理员可撤销客户端，桌面只可撤销外部授权", async () => {

@@ -34,6 +34,7 @@ import type { AssistantService } from "./assistant-service.js";
 import { handleAssistantHttp } from "./assistant-http.js";
 import { ObservationReportError, type SessionObservations } from "./session-observations.js";
 import { AssistantError } from "./assistant-settings.js";
+import { CodexUsage, type ReadCodexUsage } from "./codex-usage.js";
 
 const MAX_BODY_BYTES = 64 * 1024;
 const EXPRESSION_SAY_WINDOW_MS = 60_000;
@@ -74,6 +75,7 @@ type RecurringRoute = typeof recurringRoutes[number];
 export interface LocalHttpApiDeps {
   assistant?: AssistantService;
   observations?: SessionObservations;
+  readCodexUsage?: ReadCodexUsage;
   host: string;
   port: number;
   store: RuntimeStore;
@@ -103,8 +105,11 @@ export class LocalHttpApi {
   private stopping = false;
   private stopPromise: Promise<void> | undefined;
   private readonly sayRates = new Map<string, number[]>();
+  private readonly codexUsage: CodexUsage;
 
-  constructor(private readonly deps: LocalHttpApiDeps) {}
+  constructor(private readonly deps: LocalHttpApiDeps) {
+    this.codexUsage = new CodexUsage(deps.readCodexUsage);
+  }
 
   async start(): Promise<{ port: number }> {
     const server = createServer((req, res) => {
@@ -128,6 +133,7 @@ export class LocalHttpApi {
     const server = this.server;
     if (!server) return;
     this.stopping = true;
+    this.codexUsage.close();
     this.stopPromise = new Promise<void>((resolve) => {
       let done = false;
       const finish = () => {
@@ -530,6 +536,18 @@ export class LocalHttpApi {
 
     if (method === "GET" && url === "/v1/limits") {
       this.sendJson(res, 200, limitsView(this.deps.config, this.deps.quotaPolicy, this.deps.store, this.deps.notifications));
+      return;
+    }
+
+    const readUsage = method === "GET" && url === "/v1/usage/codex";
+    const refreshUsage = method === "POST" && url === "/v1/usage/codex/refresh";
+    if (readUsage || refreshUsage) {
+      if (!hasScope(client, DESKTOP_SCOPE)) {
+        this.forbidden(res, "desktop scope required");
+        return;
+      }
+      res.setHeader("cache-control", "no-store");
+      this.sendJson(res, 200, refreshUsage ? await this.codexUsage.refresh() : this.codexUsage.current());
       return;
     }
 

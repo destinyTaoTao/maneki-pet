@@ -5,6 +5,7 @@ import { DailyQuotaPolicy, type SystemNotifier } from "@maneki-pet/core";
 import { AssistantService } from "./assistant-service.js";
 import { readAssistantSettings } from "./assistant-settings.js";
 import { generateToken, hashToken, TicketIssuer } from "./auth.js";
+import type { ReadCodexUsage } from "./codex-usage.js";
 import { CompanionLeases } from "./companion-leases.js";
 import { CompanionService } from "./companion-service.js";
 import { CompanionStore } from "./companion-store.js";
@@ -29,6 +30,7 @@ export interface RuntimeOptions {
   log?: (line: string) => void;
   onShutdownError?: () => void;
   wsAuthTimeoutMs?: number;
+  readCodexUsage?: ReadCodexUsage;
 }
 
 export interface StartedRuntime {
@@ -221,6 +223,7 @@ export async function startRuntime(options: RuntimeOptions): Promise<StartedRunt
     const http = new LocalHttpApi({
       assistant,
       observations,
+      ...(options.readCodexUsage ? { readCodexUsage: options.readCodexUsage } : {}),
       host: "127.0.0.1",
       port: options.port ?? 0,
       store,

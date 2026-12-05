@@ -28,6 +28,7 @@ export {
 } from "./validate-pet-pack.js";
 export * from "./personal-assistant.js";
 export * from "./session-observation.js";
+export type { CodexUsageView, CodexUsageWindow } from "./codex-usage.js";
 export * from "./work-briefing.js";
 export * from "./agent-reminder.js";
 export * from "./companion-types.js";
