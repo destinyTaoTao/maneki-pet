@@ -60,6 +60,45 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("主动打开用量后才查询，刷新失败保留上次读数并可返回守夜", async () => {
+  const observedAt = Date.now();
+  const data = { observedAt, windows: [
+    { durationMinutes: 300, usedPercent: 82.5, resetsAt: observedAt + 60_000 },
+    { durationMinutes: 10_080, usedPercent: 100, resetsAt: observedAt - 60_000 },
+  ] };
+  local.mockImplementation(async (_token, path, _body, method) => {
+    if (path === "/usage/codex" && method === "GET") return { status: "ready", snapshot: data };
+    if (path === "/usage/codex/refresh" && method === "POST") throw new Error("disconnected");
+    throw new Error(`unexpected request ${path}`);
+  });
+  const { host, panel } = setup();
+  const find = (label: string) => host.all().find((node) => node.textContent === label);
+  try {
+    await panel.open();
+    expect(local).not.toHaveBeenCalled();
+
+    find("查看用量")!.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(host.all().some((node) => node.textContent.includes("显示上次读取的额度"))).toBe(true));
+    expect(host.dataset.tab).toBe("usage");
+    expect(find("5 小时窗口")).toBeDefined();
+    expect(find("剩余 17.5%")).toBeDefined();
+    expect(find("7 天窗口")).toBeDefined();
+    expect(find("剩余 0%")).toBeDefined();
+    expect(find("已到重置时间，刷新查看最新额度。")).toBeDefined();
+
+    find("返回守夜")!.dispatchEvent(new Event("click"));
+    expect(host.dataset.tab).toBe("sessions");
+    expect(document.activeElement).toBe(find("查看用量"));
+
+    await panel.open("usage");
+    expect(local.mock.calls.map(([, path]) => path)).toEqual([
+      "/usage/codex", "/usage/codex/refresh", "/usage/codex", "/usage/codex/refresh",
+    ]);
+  } finally {
+    panel.dispose();
+  }
+});
+
 it("已看见保留宿主等待，复制相同局部 ID 时包含来源", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   vi.stubGlobal("navigator", { clipboard: { writeText } });

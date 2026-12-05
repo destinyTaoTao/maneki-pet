@@ -116,6 +116,8 @@ notify = ["node", "C:/src/maneki-pet/packages/cli/dist/main.js", "hook", "codex"
 
 需要 MCP 工具时，另配对一个带 `bot` 预设的客户端，在 `[mcp_servers.maneki]` 下填写 `command`、`args`，在 `[mcp_servers.maneki.env]` 下填写该客户端的 `MANEKI_TOKEN_FILE`。 [Codex Hooks 文档](https://learn.chatgpt.com/docs/hooks)
 
+右键小招或打开守夜看板，点「查看用量」可读取本机 Codex CLI 当前登录账号的订阅额度。卡片显示宿主提供的额度窗口、剩余比例、重置时间与最近更新时间。需要本机能运行 Codex CLI 并已登录。上次读数会标明时间，刷新失败时保留为旧数据。这个入口独立于会话 Hook。
+
 ### ZCode
 
 运行 `node $cli pair zcode --preset watchdog`，将输出路径设为上报进程的 `MANEKI_TOKEN_FILE`。在本机脚本中按宿主实际提供的事件调用 CLI，同一会话使用稳定的 ID：

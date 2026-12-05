@@ -8,11 +8,14 @@ import { petVariantForPack } from "./pet-wardrobe.js";
 import * as runtime from "./runtime-client.js";
 import { isTauriRuntime } from "./window-drag.js";
 import { canReturnToCodex, isCodexSession, returnToCodex, findWaitingSession, type WaitingTarget } from "./session-return.js";
-import { observationHostLabel, sessionPhaseText } from "@maneki-pet/core";
+import { observationHostLabel, sessionPhaseText, type CodexUsageView } from "@maneki-pet/core";
+import { createCodexUsageCard } from "./codex-usage-card.js";
 import "./assistant.css";
 import "./pet-settings.css";
 
 type Tab = "sessions" | "agenda" | "settings";
+type View = Tab | "usage";
+export type AssistantTarget = View | "command";
 interface SessionControls {
   primary: HTMLButtonElement;
   ack: HTMLButtonElement | undefined;
@@ -78,7 +81,7 @@ export function createAssistantPanel(
   let token: string | undefined;
   let snapshot: AssistantSnapshot | undefined;
   let pendingCommand: { requestId: string; text: string } | undefined;
-  let tab: Tab = "sessions";
+  let tab: View = "sessions";
   let disposed = false;
   let connecting: Promise<void> | undefined;
   let stopEvents: (() => void) | undefined;
@@ -96,11 +99,18 @@ export function createAssistantPanel(
   const header = el("header");
   const heading = el("strong", t.title);
   const close = button(t.close, onClose);
-  header.append(heading, button(t.reload, () => void perform(async () => {
-    if (tab === "settings" && !connections.hidden) void refreshWatchdogs();
-    await connect(true);
-    await refreshVisible();
-  })), close);
+  const reload = button(t.reload, () => {
+    if (tab === "usage") {
+      void usage.refresh();
+      return;
+    }
+    void perform(async () => {
+      if (tab === "settings" && !connections.hidden) void refreshWatchdogs();
+      await connect(true);
+      await refreshVisible();
+    });
+  });
+  header.append(heading, reload, close);
   const tabs = el("nav");
   tabs.setAttribute("aria-label", t.title);
   const railMark = el("div", t.railMark);
@@ -111,7 +121,7 @@ export function createAssistantPanel(
   notice.className = "assistant-notice";
   notice.setAttribute("role", "status");
   const content = el("main");
-  const views = new Map<Tab, HTMLElement>();
+  const views = new Map<View, HTMLElement>();
   const tabButtons = new Map<Tab, HTMLButtonElement>();
   for (const name of ["sessions", "agenda", "settings"] as const) {
     const view = el("section");
@@ -126,13 +136,42 @@ export function createAssistantPanel(
     tabs.append(tabButton);
     tabButtons.set(name, tabButton);
   }
-  function selectTab(name: Tab): void {
+
+  const usage = createCodexUsageCard(async (refresh) => {
+    await connect(true);
+    if (!token) throw new AssistantClientError("assistant_credential_pairing_required");
+    return localCall<CodexUsageView>(token, refresh ? "/usage/codex/refresh" : "/usage/codex",
+      undefined, refresh ? "POST" : "GET");
+  });
+  views.set("usage", usage.root);
+  content.append(usage.root);
+  const openUsage = button(t.viewUsage, () => void showUsage());
+  openUsage.className = "session-usage-link";
+  const sessionList = el("div");
+  views.get("sessions")!.append(sessionList, openUsage);
+  const returnFromUsage = button(t.usageBack, () => {
+    selectTab("sessions");
+    openUsage.focus();
+  });
+  usage.root.append(returnFromUsage);
+
+  function showUsage(): Promise<void> {
+    focusRequested = undefined;
+    selectTab("usage");
+    notice.textContent = "";
+    reload.focus();
+    return usage.show();
+  }
+
+  function selectTab(name: View): void {
+    if (name !== "usage") usage.hide();
     tab = name;
     host.dataset.tab = name;
-    heading.textContent = name === "settings" ? t.settingsHome : t.title;
+    heading.textContent = name === "usage" ? t.usageTitle : name === "settings" ? t.settingsHome : t.title;
+    reload.textContent = name === "usage" ? t.usageRefresh : t.reload;
     content.scrollTop = 0;
     for (const [key, view] of views) view.hidden = key !== name;
-    for (const [key, tabButton] of tabButtons) tabButton.setAttribute("aria-pressed", String(key === name));
+    for (const [key, tabButton] of tabButtons) tabButton.setAttribute("aria-pressed", String(key === (name === "usage" ? "sessions" : name)));
   }
 
   const commandForm = el("form");
@@ -431,7 +470,7 @@ export function createAssistantPanel(
   views.get("agenda")!.append(reminders, todos);
 
   function renderSessions(): void {
-    const view = views.get("sessions")!;
+    const view = sessionList;
     const active = document.activeElement;
     const previous = active && [...sessionControls].find(([, row]) =>
       active === row.primary || active === row.ack || row.more.contains(active));
@@ -1006,7 +1045,7 @@ export function createAssistantPanel(
       await returnToCodex(target.sessionId);
       return true;
     },
-    async open(target: Tab | "command" = "sessions", waiting?: WaitingTarget, message?: string): Promise<void> {
+    async open(target: AssistantTarget = "sessions", waiting?: WaitingTarget, message?: string): Promise<void> {
       selectedWait = waiting;
       otherSessions = undefined;
       focusRequested = undefined;
@@ -1017,6 +1056,16 @@ export function createAssistantPanel(
         if (!host.hidden) renderSessions();
       }).catch(() => undefined);
       appearance.hidden = false;
+      if (target === "usage") {
+        // 快捷菜单可能是首次打开助手，接上会话和提醒的实时更新。
+        const reading = showUsage();
+        void perform(async () => {
+          await connect(true);
+          await refresh();
+        });
+        await reading;
+        return;
+      }
       selectTab(target === "command" ? "sessions" : target);
       if (target === "settings") selectCategory("home");
       if (target === "command") command.input.focus();
@@ -1035,12 +1084,14 @@ export function createAssistantPanel(
       await connect(false).catch(() => undefined);
     },
     close(): void {
+      usage.hide();
       selectedWait = undefined;
       focusRequested = undefined;
       host.hidden = true;
       appearance.hidden = true;
     },
     dispose(): void {
+      usage.hide();
       disposed = true;
       eventGeneration++;
       stopEvents?.();

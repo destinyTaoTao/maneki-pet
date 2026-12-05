@@ -12,7 +12,7 @@ import {
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { createAssistantPanel } from "./assistant-panel.js";
+import { createAssistantPanel, type AssistantTarget } from "./assistant-panel.js";
 import { createPetWardrobe, petVariantForPack } from "./pet-wardrobe.js";
 import { assistantText } from "./assistant-text.js";
 import { AssistantClientError } from "./assistant-client.js";
@@ -132,7 +132,8 @@ const quickWatch=Object.assign(document.createElement("button"),{type:"button",t
 quickWatch.className = "quick-watch";
 const quickAll=Object.assign(document.createElement("button"),{type:"button",textContent:uiText.quickAll,className:"quick-all"});
 const quickCommand = Object.assign(document.createElement("button"), { type: "button", textContent: uiText.quickCommand });
-quickMenu.append(quickCommand,quickWatch,quickDndLabel,quickAll);
+const quickUsage = Object.assign(document.createElement("button"), { type: "button", textContent: assistantText.viewUsage });
+quickMenu.append(quickCommand,quickWatch,quickUsage,quickDndLabel,quickAll);
 app.append(quickMenu);
 let runtimeToken: string | undefined;
 let runtimeDnd = true;
@@ -177,7 +178,6 @@ const assistantPanel=createAssistantPanel(assistantHost,()=>{
     else companionClient?.onEvent(event);
   },
 }, runtimeInfo);
-type AssistantTarget = "sessions" | "agenda" | "settings" | "command";
 async function openAssistant(target: AssistantTarget = "sessions", waiting?: WaitingTarget, message?: string): Promise<void> {
   setQuickOpen(false);
   if (isTauriRuntime()) {
@@ -209,6 +209,7 @@ quickDnd.addEventListener("change",()=>{
 });
 quickCommand.addEventListener("click", () => void openAssistant("command").catch(() => showBubble(uiText.runtimeUnavailable)));
 quickWatch.addEventListener("click",()=>void openAssistant().catch(()=>showBubble(uiText.runtimeUnavailable)));
+quickUsage.addEventListener("click", () => void openAssistant("usage").catch(() => showBubble(uiText.runtimeUnavailable)));
 quickAll.addEventListener("click",()=>void openAssistant("settings").catch(()=>showBubble(uiText.runtimeUnavailable)));
 document.addEventListener("pointerdown",(event)=>{
   if(quickMenu.hidden||!(event.target instanceof Node))return;
