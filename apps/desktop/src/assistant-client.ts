@@ -5,6 +5,7 @@ import type {
   SessionObservationSource,
   ObservationHost,
   CompanionPreferences,
+  CodexUsageView,
 } from "@maneki-pet/core";
 import { readBounded } from "./bounded-fetch.js";
 
@@ -35,6 +36,10 @@ export class AssistantClientError extends Error {
   }
 }
 const base = "http://127.0.0.1:18100/v1";
+export function readCodexUsage(token: string, refresh: boolean): Promise<CodexUsageView> {
+  return localCall(token, refresh ? "/usage/codex/refresh" : "/usage/codex", undefined, refresh ? "POST" : "GET");
+}
+
 let savedToken: string | undefined;
 export async function assistantToken(create: boolean): Promise<string> {
   if (!savedToken) {

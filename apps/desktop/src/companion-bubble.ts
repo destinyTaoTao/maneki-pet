@@ -5,7 +5,7 @@ export interface WaitingBubble {
   activate(): void;
   others: { label: string; activate(): void } | undefined;
 }
-type BubbleValue = { utteranceId:string; text:string; mode:"automatic"|"manual"|"important"|"external"; utterance?:CompanionUtterance; waiting?: WaitingBubble };
+type BubbleValue = { utteranceId:string; text:string; mode:"automatic"|"manual"|"important"|"external"|"usage"; utterance?:CompanionUtterance; waiting?: WaitingBubble; openUsage?: () => void };
 const WAITING_DURATION_MS = 6000;
 
 /** 单槽气泡的定时器属于其展示实例，不影响后继内容。 */
@@ -14,7 +14,7 @@ export class CompanionBubble {
   private reading = false;
   constructor(private readonly deps:{render:(value:BubbleValue|null)=>void;playAction:(id:string)=>void;restoreLatest:()=>void}){}
   show(utterance:CompanionUtterance):boolean {
-    if(utterance.mode==="automatic"&&(this.busy||this.current?.mode==="important"||this.current?.mode==="manual"||this.current?.mode==="external"))return false;
+    if(utterance.mode==="automatic"&&(this.busy||(this.current && this.current.mode!=="automatic")))return false;
     this.replace({utteranceId:utterance.utteranceId,text:utterance.text,mode:utterance.mode,utterance},6000);
     if(utterance.actionId)this.deps.playAction(utterance.actionId);return true;
   }
@@ -37,6 +37,14 @@ export class CompanionBubble {
   dropWaiting(): void {
     if (this.current?.waiting) this.dismiss(this.current.utteranceId);
   }
+  showUsage(id: string, text: string, openUsage: () => void): boolean {
+    if (this.busy || (this.current && this.current.mode !== "automatic")) return false;
+    this.replace({ utteranceId: id, text, mode: "usage", openUsage }, 6000);
+    return true;
+  }
+  dropUsage(): void {
+    if (this.current?.mode === "usage") this.dismiss(this.current.utteranceId);
+  }
   showExternal(id:string,text:string,duration:number):void {
     if (!this.busy && (!this.current || this.current.mode === "automatic" || this.current.mode === "external")) {
       this.replace({utteranceId:id,text,mode:"external"},duration);
@@ -44,7 +52,7 @@ export class CompanionBubble {
   }
   dropExternal():void {if(this.current?.mode==="external")this.dismiss(this.current.utteranceId);}
   showFeedback(id:string,text:string):void {this.replace({utteranceId:id,text,mode:"manual"},4000);}
-  setUserBusy(value:boolean):void {this.busy=value;if(value&&(this.current?.mode==="automatic"||this.current?.mode==="important"||this.current?.mode==="external"))this.dismiss(this.current.utteranceId);}
+  setUserBusy(value:boolean):void {this.busy=value;if(value&&this.current&&this.current.mode!=="manual")this.dismiss(this.current.utteranceId);}
   dropAutomatic():void {if(this.current?.mode==="automatic")this.dismiss(this.current.utteranceId);}
   private replace(value: BubbleValue, duration: number): void {
     clearTimeout(this.timer);

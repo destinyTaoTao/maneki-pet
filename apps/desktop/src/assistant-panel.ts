@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
-  assistantCall, assistantToken, localCall, AssistantClientError,
+  assistantCall, assistantToken, localCall, readCodexUsage, AssistantClientError,
   type AssistantSettingsView, type AssistantSnapshot, type PairedClient,
 } from "./assistant-client.js";
 import { assistantText as t } from "./assistant-text.js";
@@ -8,8 +8,8 @@ import { petVariantForPack } from "./pet-wardrobe.js";
 import * as runtime from "./runtime-client.js";
 import { isTauriRuntime } from "./window-drag.js";
 import { canReturnToCodex, isCodexSession, returnToCodex, findWaitingSession, type WaitingTarget } from "./session-return.js";
-import { observationHostLabel, sessionPhaseText, type CodexUsageView } from "@maneki-pet/core";
-import { createCodexUsageCard } from "./codex-usage-card.js";
+import { observationHostLabel, sessionPhaseText } from "@maneki-pet/core";
+import { createCodexUsageCard, type UsageAlertSettings } from "./codex-usage-card.js";
 import "./assistant.css";
 import "./pet-settings.css";
 
@@ -77,6 +77,7 @@ export function createAssistantPanel(
   appearance: HTMLElement,
   companion: CompanionDisplay,
   runtimeInfo?: HTMLElement,
+  usageAlerts?: UsageAlertSettings,
 ) {
   let token: string | undefined;
   let snapshot: AssistantSnapshot | undefined;
@@ -140,9 +141,8 @@ export function createAssistantPanel(
   const usage = createCodexUsageCard(async (refresh) => {
     await connect(true);
     if (!token) throw new AssistantClientError("assistant_credential_pairing_required");
-    return localCall<CodexUsageView>(token, refresh ? "/usage/codex/refresh" : "/usage/codex",
-      undefined, refresh ? "POST" : "GET");
-  });
+    return readCodexUsage(token, refresh);
+  }, usageAlerts);
   views.set("usage", usage.root);
   content.append(usage.root);
   const openUsage = button(t.viewUsage, () => void showUsage());

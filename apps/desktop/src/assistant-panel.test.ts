@@ -11,6 +11,8 @@ vi.mock("@tauri-apps/api/core", async (original) => ({
 vi.mock("./assistant-client.js", async (original) => ({
   ...(await original<typeof import("./assistant-client.js")>()),
   assistantToken: credential, assistantCall: call, localCall: local,
+  readCodexUsage: (token: string, refresh: boolean) => local(token,
+    refresh ? "/usage/codex/refresh" : "/usage/codex", undefined, refresh ? "POST" : "GET"),
 }));
 vi.mock("./runtime-client.js", () => ({
   connectEvents: async () => () => undefined,

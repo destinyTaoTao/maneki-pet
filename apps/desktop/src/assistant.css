@@ -363,6 +363,8 @@
 .codex-usage meter::-webkit-meter-bar { background: var(--tonal); border: 0; }
 .codex-usage meter::-webkit-meter-optimum-value { background: var(--accent); }
 .codex-usage-status { color: var(--muted); font-size: 12px; }
+.codex-usage .codex-usage-alert-option { display: flex; flex-direction: row-reverse; justify-content: flex-end; align-items: center; margin: 14px 0 2px; }
+.codex-usage #codex-usage-alert-hint { display: block; margin: 0 0 14px; }
 
 .assistant-panel[data-tab="sessions"] .assistant-command button[type="submit"] {
   background: transparent;

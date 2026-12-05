@@ -15,7 +15,9 @@ import { listen } from "@tauri-apps/api/event";
 import { createAssistantPanel, type AssistantTarget } from "./assistant-panel.js";
 import { createPetWardrobe, petVariantForPack } from "./pet-wardrobe.js";
 import { assistantText } from "./assistant-text.js";
-import { AssistantClientError } from "./assistant-client.js";
+import { AssistantClientError, assistantToken, readCodexUsage } from "./assistant-client.js";
+import { CodexUsageAlerts } from "./codex-usage-alerts.js";
+import { codexUsageAlertText } from "./codex-usage-card.js";
 import { PetPlayer } from "./player.js";
 import { CompanionClient } from "./companion-client.js";
 import { bindCompanionInputFocus, CompanionPresence } from "./companion-presence.js";
@@ -144,6 +146,27 @@ let companionPresence:CompanionPresence|undefined;
 let companionBubble:CompanionBubble|undefined;
 let nativeVisible=false;
 let visibilityGeneration=0;
+let usageDnd: boolean | undefined;
+let usageExpressionReady = false;
+const usageAlerts = isTauriRuntime() ? new CodexUsageAlerts({
+  storage: localStorage,
+  read: async () => readCodexUsage(await assistantToken(false), true),
+  show: (usage) => {
+    const id = crypto.randomUUID();
+    return companionBubble?.showUsage(id, codexUsageAlertText(usage), () => {
+      companionBubble?.dismiss(id);
+      void openAssistant("usage").catch(() => showBubble(uiText.runtimeUnavailable));
+    }) ?? false;
+  },
+  hide: () => companionBubble?.dropUsage(),
+}) : undefined;
+
+function syncUsageAlertAvailability(): void {
+  const presence = companionPresence?.snapshot();
+  usageAlerts?.setAvailable(Boolean(presence?.visible && !presence.busyReasons.length &&
+    usageExpressionReady && usageDnd === false && !runtimeDnd && latestExpression !== "waiting_input"));
+}
+
 const companionPower = new CompanionPowerGuard(
   () => invoke<number>("companion_power_generation"),
   () => companionPresence?.resume(),
@@ -177,7 +200,7 @@ const assistantPanel=createAssistantPanel(assistantHost,()=>{
     if(event.kind==="assistant.companion")void refreshCompanionVisibility().then(visible=>{if(visible)companionClient?.onEvent(event);});
     else companionClient?.onEvent(event);
   },
-}, runtimeInfo);
+}, runtimeInfo, usageAlerts);
 async function openAssistant(target: AssistantTarget = "sessions", waiting?: WaitingTarget, message?: string): Promise<void> {
   setQuickOpen(false);
   if (isTauriRuntime()) {
@@ -241,9 +264,9 @@ const player = new PetPlayer(playerRoot, () => {
 window.addEventListener("pagehide", () => player.dispose(), { once: true });
 companionBubble=new CompanionBubble({
   render:(value)=>{
-    const waitingHadFocus = status.contains(document.activeElement) && !!status.querySelector(".waiting-action");
+    const actionHadFocus = status.contains(document.activeElement) && !!status.querySelector(".waiting-action, .usage-action");
     status.replaceChildren();
-    if (waitingHadFocus && assistantHost.hidden) petButton.focus({ preventScroll: true });
+    if (actionHadFocus && assistantHost.hidden) petButton.focus({ preventScroll: true });
     queueMicrotask(syncWaitingReading);
     status.dataset.visible=value?"true":"false";status.inert=!assistantHost.hidden&&!value?.utterance;
     companionPresence?.setBusy("important",value?.mode==="important" || value?.mode==="external");
@@ -272,6 +295,14 @@ companionBubble=new CompanionBubble({
         others.addEventListener("click", value.waiting.others.activate);
         status.append(others);
       }
+    } else if (value.openUsage) {
+      status.dataset.interactive = "true";
+      const action = document.createElement("button");
+      action.type = "button";
+      action.className = "usage-action";
+      action.textContent = assistantText.viewUsage;
+      action.addEventListener("click", value.openUsage);
+      status.append(action);
     } else if(value.utterance){
       status.dataset.interactive="true";
       const close=document.createElement("button");close.type="button";close.textContent=assistantText.companionClose;close.addEventListener("click",()=>companionBubble?.dismiss(value.utteranceId));status.append(close);
@@ -288,11 +319,15 @@ companionClient=new CompanionClient({
   onPolicy:(policy)=>assistantPanel.setCompanionAvailability(policy.healthy?null:assistantText.companionUnavailable),
   onUnavailable:()=>assistantPanel.setCompanionAvailability(assistantText.companionUnavailable),
 });
-companionPresence=new CompanionPresence(state=>{companionClient?.setDisplayState(state);companionBubble?.setUserBusy(state.busyReasons.some(reason=>reason!=="important"));},()=>companionClient?.invalidate());
+companionPresence=new CompanionPresence(state=>{
+  companionClient?.setDisplayState(state);
+  companionBubble?.setUserBusy(state.busyReasons.some(reason=>reason!=="important"));
+  syncUsageAlertAvailability();
+},()=>companionClient?.invalidate());
 const visibilityTimer=setInterval(()=>{companionClient?.checkClock();void refreshCompanionVisibility();},2000);
 document.addEventListener("visibilitychange",()=>{if(document.hidden){nativeVisible=false;companionPresence?.setVisible(false);companionPresence?.resume();}else{companionPresence?.resume();void refreshCompanionVisibility();}});
 window.addEventListener("pageshow",()=>{companionPresence?.resume();void refreshCompanionVisibility();});
-window.addEventListener("pagehide",()=>{clearInterval(visibilityTimer);companionPresence?.dispose();companionClient?.dispose();companionBubble?.dispose();},{once:true});
+window.addEventListener("pagehide",()=>{clearInterval(visibilityTimer);usageAlerts?.setAvailable(false);companionPresence?.dispose();companionClient?.dispose();companionBubble?.dispose();},{once:true});
 void refreshCompanionVisibility();
 app.addEventListener("pointerdown",()=>companionPresence?.noteInteraction());
 app.addEventListener("keydown",()=>companionPresence?.noteInteraction());
@@ -614,6 +649,7 @@ function setRuntimeDnd(enabled: boolean): void {
     companionBubble?.dropAutomatic();
     companionBubble?.dropExternal();
   }
+  syncUsageAlertAvailability();
 }
 
 function showBubble(text: string): void {
@@ -678,11 +714,14 @@ async function connectRuntime(): Promise<void> {
   });
   await refreshRuntimePanel(token);
   let stateRevision = 0;
+  let dndRevision = 0;
   const applyExpressionState = (state: unknown): void => {
     if (typeof state === "string" && petStates.includes(state as PetState)) {
       latestExpression = state as PetState;
+      usageExpressionReady = true;
       player.setState(latestExpression);
       stateSelect.value = state;
+      syncUsageAlertAvailability();
     }
   };
   const stopEvents = await runtimeClient.connectEvents(
@@ -717,6 +756,8 @@ async function connectRuntime(): Promise<void> {
       }
       if (event.kind === "dnd.changed") {
         if (typeof event.payload.enabled === "boolean") {
+          dndRevision += 1;
+          usageDnd = event.payload.enabled;
           setRuntimeDnd(event.payload.enabled);
           void runtimeClient.syncRuntimeDnd(event.payload.enabled).catch(() => {
             runtimeStateLine.textContent = uiText.dndSyncFailure;
@@ -732,9 +773,19 @@ async function connectRuntime(): Promise<void> {
     (connected) => {
       runtimeStateLine.textContent = connected ? uiText.runtimeConnected : uiText.runtimeDisconnected;
       stateRevision += 1;
+      dndRevision += 1;
+      usageExpressionReady = false;
+      usageDnd = undefined;
+      syncUsageAlertAvailability();
       if (!connected) waitingNotices.clear();
       if (connected) {
         const revision = stateRevision;
+        const dndAtConnect = dndRevision;
+        if (usageAlerts) void runtimeClient.getDnd(token).then(enabled => {
+          if (dndRevision !== dndAtConnect) return;
+          usageDnd = enabled;
+          setRuntimeDnd(enabled);
+        }).catch(() => undefined);
         void runtimeClient.getExpressionState(token).then((state) => {
           // 订阅先就绪；快照请求期间的新事件优先，断线的旧请求也不能覆盖新连接。
           if (stateRevision === revision) applyExpressionState(state);

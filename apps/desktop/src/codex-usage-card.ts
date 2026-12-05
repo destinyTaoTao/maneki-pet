@@ -1,18 +1,29 @@
 import type { CodexUsageView } from "@maneki-pet/core";
 import { assistantText as t } from "./assistant-text.js";
+import type { UsageAlertWindow } from "./codex-usage-alerts.js";
 
 const staleAfterMs = 5 * 60_000;
 const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
 const percent = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 1 });
 
-function windowLabel(minutes: number | null, index: number): string {
-  if (minutes === null) return t.usageWindow(index + 1);
+function windowLabel(minutes: number | null, index?: number): string {
+  if (minutes === null) return index === undefined ? t.usageGenericWindow : t.usageWindow(index + 1);
   if (minutes % 1440 === 0) return t.usageDays(minutes / 1440);
   if (minutes % 60 === 0) return t.usageHours(minutes / 60);
   return t.usageMinutes(minutes);
 }
 
-export function createCodexUsageCard(read: (refresh: boolean) => Promise<CodexUsageView>) {
+export function codexUsageAlertText(window: UsageAlertWindow): string {
+  return t.usageAlertMessage(windowLabel(window.durationMinutes), percent.format((100 - window.usedPercent) / 100),
+    dateTime.format(window.resetsAt));
+}
+
+export interface UsageAlertSettings {
+  isEnabled(): boolean;
+  setEnabled(enabled: boolean): void;
+}
+
+export function createCodexUsageCard(read: (refresh: boolean) => Promise<CodexUsageView>, alerts?: UsageAlertSettings) {
   const root = document.createElement("section");
   root.className = "codex-usage";
   const status = document.createElement("p");
@@ -20,6 +31,21 @@ export function createCodexUsageCard(read: (refresh: boolean) => Promise<CodexUs
   status.setAttribute("role", "status");
   const windows = document.createElement("div");
   root.append(windows, status);
+  if (alerts) {
+    const label = document.createElement("label");
+    label.className = "codex-usage-alert-option";
+    label.textContent = t.usageAlerts;
+    const toggle = document.createElement("input");
+    toggle.type = "checkbox";
+    toggle.checked = alerts.isEnabled();
+    toggle.setAttribute("aria-describedby", "codex-usage-alert-hint");
+    toggle.addEventListener("change", () => alerts.setEnabled(toggle.checked));
+    const hint = document.createElement("small");
+    hint.id = "codex-usage-alert-hint";
+    hint.textContent = t.usageAlertsHint;
+    label.append(toggle);
+    root.append(label, hint);
+  }
 
   let view: CodexUsageView = { status: "idle", snapshot: null };
   let loading: Promise<void> | undefined;

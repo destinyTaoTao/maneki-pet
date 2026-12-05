@@ -50,3 +50,27 @@ it("阅读待答时暂停收起，移开后恢复；提醒抢占时仍按自己�
   expect(render.mock.lastCall?.[0]).toBeNull();
   bubble.dispose();
 });
+
+it("额度气泡让位给待答、系统提醒和用户操作", () => {
+  vi.useFakeTimers();
+  const render = vi.fn();
+  const bubble = new CompanionBubble({ render, playAction: vi.fn(), restoreLatest: vi.fn() });
+  const waiting = { source: "Codex", label: "去回应", activate: vi.fn(), others: undefined };
+  const open = vi.fn();
+  expect(bubble.showUsage("usage", "额度告急", open)).toBe(true);
+  render.mock.lastCall?.[0]?.openUsage();
+  expect(open).toHaveBeenCalledOnce();
+  expect(bubble.show(sample("chatter"))).toBe(false);
+  expect(bubble.showWaiting("pending", "需确认", waiting)).toBe(true);
+  expect(bubble.showUsage("next", "额度告急", open)).toBe(false);
+  bubble.dropUsage();
+  expect(render.mock.lastCall?.[0]?.utteranceId).toBe("pending");
+  bubble.dropWaiting();
+  expect(bubble.showUsage("later", "额度告急", open)).toBe(true);
+  bubble.showImportant("system", "到点提醒");
+  bubble.dropUsage();
+  expect(render.mock.lastCall?.[0]?.utteranceId).toBe("system");
+  bubble.setUserBusy(true);
+  expect(bubble.showUsage("busy", "额度告急", open)).toBe(false);
+  bubble.dispose();
+});

@@ -118,6 +118,8 @@ notify = ["node", "C:/src/maneki-pet/packages/cli/dist/main.js", "hook", "codex"
 
 右键小招或打开守夜看板，点「查看用量」可读取本机 Codex CLI 当前登录账号的订阅额度。卡片显示宿主提供的额度窗口、剩余比例、重置时间与最近更新时间。需要本机能运行 Codex CLI 并已登录。上次读数会标明时间，刷新失败时保留为旧数据。这个入口独立于会话 Hook。
 
+在卡片内可开启「用量告急时提醒」。桌宠可见且空闲时会低频检查，额度剩余 10% 或更少时，同一窗口提醒一次。勿扰或有待答会话时，仍可手动查看用量。
+
 ### ZCode
 
 运行 `node $cli pair zcode --preset watchdog`，将输出路径设为上报进程的 `MANEKI_TOKEN_FILE`。在本机脚本中按宿主实际提供的事件调用 CLI，同一会话使用稳定的 ID：
