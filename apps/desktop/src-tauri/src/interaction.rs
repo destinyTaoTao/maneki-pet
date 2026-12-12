@@ -1,10 +1,12 @@
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 const GRID: usize = 128;
 const MASK_BYTES: usize = GRID * GRID / 8;
+const MAX_CONTROLS: usize = 20;
 const LEASE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Deserialize)]
@@ -49,6 +51,13 @@ pub struct HitMap {
 }
 
 impl HitMap {
+    fn valid(&self) -> bool {
+        self.mask.len() == MASK_BYTES
+            && self.controls.len() <= MAX_CONTROLS
+            && self.pet.valid()
+            && self.controls.iter().all(Rect::valid)
+    }
+
     fn pet_contains(&self, x: f64, y: f64) -> bool {
         if !self.pet.contains(x, y) || self.pet.width <= 0.0 || self.pet.height <= 0.0 {
             return false;
@@ -61,7 +70,30 @@ impl HitMap {
 }
 
 #[derive(Default)]
-pub struct InteractionState(Mutex<Snapshot>);
+pub struct InteractionState {
+    snapshot: Mutex<Snapshot>,
+    cursor_dirty: AtomicBool,
+}
+
+impl InteractionState {
+    pub(super) fn invalidate_cursor(&self) {
+        self.cursor_dirty.store(true, Ordering::Release);
+    }
+
+    fn sync_cursor(&self, applied: &mut bool, next: bool, set: impl FnOnce(bool) -> bool) -> bool {
+        // 在调用窗口 API 前取走标记，避免覆盖调用期间另一次面板切换的失效请求。
+        if !self.cursor_dirty.swap(false, Ordering::AcqRel) && *applied == next {
+            return true;
+        }
+        if set(next) {
+            *applied = next;
+            true
+        } else {
+            self.invalidate_cursor();
+            false
+        }
+    }
+}
 
 #[derive(Default)]
 struct Snapshot {
@@ -100,15 +132,14 @@ impl Snapshot {
 
 #[tauri::command]
 pub fn update_hit_map(app: AppHandle, map: HitMap) -> Result<(), String> {
-    if map.mask.len() != MASK_BYTES
-        || map.controls.len() > 8
-        || !map.pet.valid()
-        || !map.controls.iter().all(Rect::valid)
-    {
+    if !map.valid() {
         return Err("invalid pet interaction map".into());
     }
     let state = app.state::<InteractionState>();
-    let mut snapshot = state.0.lock().map_err(|_| "pet interaction unavailable")?;
+    let mut snapshot = state
+        .snapshot
+        .lock()
+        .map_err(|_| "pet interaction unavailable")?;
     snapshot.map = Some(map);
     snapshot.updated = Some(Instant::now());
     Ok(())
@@ -138,26 +169,24 @@ pub fn start(app: AppHandle) {
                     unavailable: true,
                 },
             );
+            let state = app.state::<InteractionState>();
             let (next_ignored, mut hover) = match geometry {
                 (Ok(cursor), Ok(origin), Ok(scale)) if scale.is_finite() && scale > 0.0 => {
                     let x = (cursor.x - origin.x as f64) / scale;
                     let y = (cursor.y - origin.y as f64) / scale;
                     let manual = crate::with_settings(&app, |settings| settings.click_through);
-                    let state = app.state::<InteractionState>();
                     state
-                        .0
+                        .snapshot
                         .lock()
                         .map(|snapshot| snapshot.hit_test(x, y, manual, Instant::now()))
                         .unwrap_or(unavailable)
                 }
                 _ => unavailable,
             };
-            if next_ignored != ignored {
-                if window.set_ignore_cursor_events(next_ignored).is_ok() {
-                    ignored = next_ignored;
-                } else {
-                    hover.unavailable = true;
-                }
+            if !state.sync_cursor(&mut ignored, next_ignored, |value| {
+                window.set_ignore_cursor_events(value).is_ok()
+            }) {
+                hover.unavailable = true;
             }
             // 重载后的 WebView 也需拿到当前悬停状态，即使光标没有移动。
             if last_hover != Some(hover) || last_emit.elapsed() >= Duration::from_secs(1) {
@@ -173,6 +202,67 @@ pub fn start(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_controls_are_bounded_and_validated_individually() {
+        let rect = Rect {
+            left: 20.0,
+            top: 8.0,
+            width: 42.0,
+            height: 42.0,
+            radius: 21.0,
+        };
+        let mut map = HitMap {
+            pet: rect.clone(),
+            mask: vec![0; MASK_BYTES],
+            controls: vec![rect.clone(); 20],
+            pressed: false,
+        };
+        assert!(map.valid());
+        map.controls.push(rect);
+        assert!(!map.valid());
+        map.controls.pop();
+        map.controls[19].width = -1.0;
+        assert!(!map.valid());
+        map.controls.clear();
+        map.mask.pop();
+        assert!(!map.valid());
+    }
+
+    #[test]
+    fn opening_panel_outside_window_restores_pass_through_without_cursor_motion() {
+        let state = InteractionState::default();
+        let mut ignored = true;
+        let mut actual = false; // assistant_view 已直接恢复点击，光标仍在空白处。
+        state.invalidate_cursor();
+        assert!(state.sync_cursor(&mut ignored, true, |value| {
+            actual = value;
+            true
+        }));
+        assert!(actual);
+        assert!(state.sync_cursor(&mut ignored, true, |_| panic!("redundant window call")));
+        assert!(state.sync_cursor(&mut ignored, false, |value| !value));
+        assert!(!ignored);
+    }
+
+    #[test]
+    fn failed_or_overlapping_cursor_changes_are_retried() {
+        let state = InteractionState::default();
+        let mut ignored = true;
+        state.invalidate_cursor();
+        assert!(!state.sync_cursor(&mut ignored, true, |_| false));
+        let mut calls = 0;
+        for attempt in 0..2 {
+            assert!(state.sync_cursor(&mut ignored, true, |_| {
+                calls += 1;
+                if attempt == 0 {
+                    state.invalidate_cursor();
+                }
+                true
+            }));
+        }
+        assert_eq!(calls, 2);
+    }
 
     #[test]
     fn transparent_pixels_and_letterbox_are_not_interactive() {

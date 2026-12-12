@@ -1,5 +1,8 @@
+use std::path::Path;
 use std::process::{Command, Stdio};
 use tauri::AppHandle;
+
+const ASSISTANT_EXISTING: &str = "--assistant-credential-existing";
 
 /// 固定管理模式只输出客户端凭证；root 不越过 native 边界。
 #[tauri::command]
@@ -14,10 +17,17 @@ pub async fn assistant_client_token(app: AppHandle, create: bool) -> Result<Stri
         if create {
             "--assistant-credential"
         } else {
-            "--assistant-credential-existing"
+            ASSISTANT_EXISTING
         },
     )
     .await
+}
+
+/// 启动时仅探测是否已有助理授权。存在凭证、配对锁或状态不明时仍交给管理入口校验。
+fn missing_assistant_credential(config_dir: &Path, mode: &str) -> bool {
+    mode == ASSISTANT_EXISTING
+        && super::definitely_missing(&config_dir.join("assistant-client.lock"))
+        && super::definitely_missing(&config_dir.join("assistant-client.json"))
 }
 
 async fn client_token(app: AppHandle, mode: &'static str) -> Result<String, String> {
@@ -32,10 +42,14 @@ async fn client_token(app: AppHandle, mode: &'static str) -> Result<String, Stri
         if !sidecar.is_file() || !bundle.is_file() {
             return Err(super::ui_text::runtime_error("not_installed").to_string());
         }
+        let config_dir = super::runtime_config_dir(&app)?;
+        if missing_assistant_credential(&config_dir, mode) {
+            return Err("assistant_credential_pairing_required".to_string());
+        }
         let mut cmd = Command::new(sidecar);
         cmd.arg(bundle)
             .arg("--config-dir")
-            .arg(super::runtime_config_dir(&app)?)
+            .arg(config_dir)
             .arg("--port")
             .arg(super::RUNTIME_PORT.to_string())
             .arg(mode)
@@ -79,4 +93,28 @@ async fn client_token(app: AppHandle, mode: &'static str) -> Result<String, Stri
     })
     .await
     .map_err(|_| "desktop pairing helper failed".to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_skip_existing_probe_if_both_credential_and_pairing_lock_are_absent() {
+        let dir = std::env::temp_dir().join(format!("maneki-credential-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        assert!(missing_assistant_credential(&dir, ASSISTANT_EXISTING));
+        assert!(!missing_assistant_credential(
+            &dir,
+            "--assistant-credential"
+        ));
+        assert!(!missing_assistant_credential(&dir, "--desktop-credential"));
+        for name in ["assistant-client.json", "assistant-client.lock"] {
+            let file = dir.join(name);
+            std::fs::write(&file, b"invalid fixture").unwrap();
+            assert!(!missing_assistant_credential(&dir, ASSISTANT_EXISTING));
+            std::fs::remove_file(file).unwrap();
+        }
+        std::fs::remove_dir(dir).unwrap();
+    }
 }

@@ -4,9 +4,12 @@ mod desktop_credential;
 mod interaction;
 mod session_return;
 mod companion_power;
+mod music;
 mod ui_text;
+mod watchdog_detection;
+mod window_layout;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 
@@ -33,6 +36,39 @@ struct SharedSettings(Mutex<NativeSettings>);
 struct RuntimeChild(Mutex<Option<Child>>);
 struct TrayDndItem(Mutex<Option<CheckMenuItem<tauri::Wry>>>);
 
+impl RuntimeChild {
+    /// 检查和启动必须在同一临界区内。存活只用于去重，就绪与身份仍由客户端核验。
+    fn ensure_started(
+        &self,
+        config_dir: &Path,
+        prewarm: bool,
+        launch: impl FnOnce(&Path) -> Result<Child, String>,
+    ) -> Result<(), String> {
+        // 锁文件只用于跳过预热。残锁不阻止前端健康探测失败后的正常启动。
+        if prewarm && !definitely_missing(&config_dir.join("runtime.lock")) {
+            return Ok(());
+        }
+        let mut child = self
+            .0
+            .lock()
+            .map_err(|_| ui_text::runtime_error("runtime_unavailable"))?;
+        if let Some(existing) = child.as_mut() {
+            match existing.try_wait() {
+                Ok(None) => return Ok(()),
+                Ok(Some(_)) => *child = None,
+                Err(_) => return Err(ui_text::runtime_error("runtime_unavailable").to_string()),
+            }
+        }
+        *child = Some(launch(config_dir)?);
+        Ok(())
+    }
+}
+
+/// 无法读取元数据、失效的符号链接均不视为确实缺失。
+fn definitely_missing(path: &Path) -> bool {
+    matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
 // MutexGuard 不能跨过 State 临时值返回，改为在闭包作用域内完成读写。
 fn with_settings<R>(app: &AppHandle, apply: impl FnOnce(&mut NativeSettings) -> R) -> R {
     let state = app.state::<SharedSettings>();
@@ -56,9 +92,13 @@ fn runtime_config_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// 拉起共享 Runtime sidecar（不依赖系统 Node：二进制即运行时本身）。
-/// 单实例由 Runtime 自身的实例锁与固定端口保证；重复拉起会立即退出。
-fn spawn_runtime_child(app: &AppHandle) -> Result<(), String> {
+fn spawn_runtime_child(app: &AppHandle, prewarm: bool) -> Result<(), String> {
+    app.state::<RuntimeChild>()
+        .ensure_started(&runtime_config_dir(app)?, prewarm, launch_runtime)
+}
+
+/// 跨进程单实例仍由 Runtime 自身的内核锁与固定端口保证。
+fn launch_runtime(config_dir: &Path) -> Result<Child, String> {
     let exe_dir = std::env::current_exe()
         .map_err(|e| e.to_string())?
         .parent()
@@ -72,11 +112,10 @@ fn spawn_runtime_child(app: &AppHandle) -> Result<(), String> {
     if !bundle.exists() {
         return Err(ui_text::runtime_error("not_installed").to_string());
     }
-    let config_dir = runtime_config_dir(app)?;
     let mut cmd = Command::new(&sidecar);
     cmd.arg(&bundle)
         .arg("--config-dir")
-        .arg(&config_dir)
+        .arg(config_dir)
         .arg("--port")
         .arg(RUNTIME_PORT.to_string())
         .arg("--origin-allowlist")
@@ -90,20 +129,8 @@ fn spawn_runtime_child(app: &AppHandle) -> Result<(), String> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let child = cmd
-        .spawn()
-        .map_err(|e| format!("spawn runtime failed: {e}"))?;
-    let runtime_state = app.state::<RuntimeChild>();
-    let mut state = runtime_state
-        .0
-        .lock()
-        .expect("runtime child mutex poisoned");
-    if let Some(existing) = state.as_mut() {
-        // 理论上不发生（锁保证单实例）；释放旧 stdin 管道防句柄泄漏。
-        let _ = existing.stdin.take();
-    }
-    *state = Some(child);
-    Ok(())
+    cmd.spawn()
+        .map_err(|e| format!("spawn runtime failed: {e}"))
 }
 
 #[derive(serde::Serialize)]
@@ -129,7 +156,7 @@ fn companion_window_visible(window: tauri::WebviewWindow) -> Result<bool, String
 
 #[tauri::command]
 fn spawn_runtime(app: AppHandle) -> Result<(), String> {
-    spawn_runtime_child(&app)
+    spawn_runtime_child(&app, false)
 }
 
 /// 运行时勿扰状态同步回托盘勾选（Shell 连接后对齐）。
@@ -149,36 +176,17 @@ fn sync_tray_dnd(app: AppHandle, enabled: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn assistant_view(app: AppHandle, open: bool) -> Result<(), String> {
+fn assistant_view(app: AppHandle, open: bool, compact: Option<bool>) -> Result<(), String> {
     with_settings(&app, |settings| settings.click_through = false);
     if let Some(window) = app.get_webview_window("main") {
         window
             .set_ignore_cursor_events(false)
             .map_err(|e| e.to_string())?;
-        if open {
-            let scale = window.scale_factor().map_err(|e| e.to_string())?;
-            if let Some(monitor) = window.current_monitor().map_err(|e| e.to_string())? {
-                let origin = window.outer_position().map_err(|e| e.to_string())?;
-                let monitor_origin = monitor.position();
-                let monitor_size = monitor.size();
-                let width = (760.0 * scale).round() as i32;
-                let height = (640.0 * scale).round() as i32;
-                let max_x = (monitor_origin.x + monitor_size.width as i32 - width).max(monitor_origin.x);
-                let max_y = (monitor_origin.y + monitor_size.height as i32 - height).max(monitor_origin.y);
-                window
-                    .set_position(tauri::PhysicalPosition::new(
-                        origin.x.clamp(monitor_origin.x, max_x),
-                        origin.y.clamp(monitor_origin.y, max_y),
-                    ))
-                    .map_err(|e| e.to_string())?;
-            }
-        }
-        window
-            .set_size(tauri::LogicalSize::new(
-                if open { 760.0 } else { 300.0 },
-                if open { 640.0 } else { 360.0 },
-            ))
-            .map_err(|e| e.to_string())?;
+        // 保留窗口的即时恢复；即使光标没移动，命中线程也要按当前轮廓重新同步。
+        app.state::<interaction::InteractionState>()
+            .invalidate_cursor();
+        app.state::<window_layout::WindowLayout>()
+            .apply(&window, open, compact)?;
     }
     Ok(())
 }
@@ -216,6 +224,7 @@ pub fn run() {
         .manage(RuntimeChild(Mutex::new(None)))
         .manage(TrayDndItem(Mutex::new(None)))
         .manage(interaction::InteractionState::default())
+        .manage(window_layout::WindowLayout::default())
         .setup(|app| {
             if std::env::args().any(|arg| arg == "--close-view") {
                 app.handle().exit(0);
@@ -223,7 +232,7 @@ pub fn run() {
             }
             companion_power::initialize();
             let _ = assistant_control::register_installation();
-            let _ = spawn_runtime_child(app.handle());
+            let _ = spawn_runtime_child(app.handle(), true);
             let show = MenuItem::with_id(app, "show", ui_text::SHOW, true, None::<&str>)?;
             let assistant =
                 MenuItem::with_id(app, "assistant", ui_text::ASSISTANT, true, None::<&str>)?;
@@ -333,6 +342,7 @@ pub fn run() {
             autostart::set_autostart,
             assistant_control::setup_watchdog,
             assistant_control::watchdog_status,
+            watchdog_detection::detect_watchdog_hosts,
             assistant_control::uninstall_watchdog,
             assistant_control::bot_mcp_config,
             session_return::can_return_to_codex,
@@ -340,6 +350,7 @@ pub fn run() {
             runtime_info,
             companion_window_visible,
             companion_power::companion_power_generation,
+            music::music_playing,
             desktop_credential::desktop_client_token,
             desktop_credential::assistant_client_token,
             assistant_view,
@@ -350,4 +361,72 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Maneki");
+}
+
+#[cfg(test)]
+mod runtime_startup_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// 只等待 stdin 关闭的替身。wait() 先关管道，再回收子进程，不启动真实 Runtime。
+    fn fixture_child(_: &Path) -> Result<Child, String> {
+        #[cfg(windows)]
+        let mut command = {
+            use std::os::windows::process::CommandExt;
+            let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+            let mut command = Command::new(windows.join("System32").join("cmd.exe"));
+            command.args(["/D", "/Q"]).creation_flags(CREATE_NO_WINDOW);
+            command
+        };
+        #[cfg(not(windows))]
+        let mut command = Command::new("/bin/cat");
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn concurrent_wakeups_share_a_live_child_and_retry_after_exit() {
+        let dir = std::env::temp_dir().join(format!("maneki-wake-{}", std::process::id()));
+        let state = RuntimeChild(Mutex::new(None));
+        let starts = AtomicUsize::new(0);
+        let launch = |path: &Path| {
+            starts.fetch_add(1, Ordering::SeqCst);
+            fixture_child(path)
+        };
+        let wake = |prewarm| state.ensure_started(&dir, prewarm, launch).unwrap();
+        std::thread::scope(|scope| {
+            for prewarm in [true, false, false, true] {
+                scope.spawn(move || wake(prewarm));
+            }
+        });
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+        let wait = || state.0.lock().unwrap().as_mut().unwrap().wait().unwrap();
+        wait();
+        state.ensure_started(&dir, false, launch).unwrap();
+        assert_eq!(starts.load(Ordering::SeqCst), 2);
+        wait();
+    }
+
+    #[test]
+    fn lock_skips_only_prewarm_and_failed_launch_can_retry() {
+        let dir = std::env::temp_dir().join(format!("maneki-lock-{}", std::process::id()));
+        let lock = dir.join("runtime.lock");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(&lock, b"fixture").unwrap();
+        let state = RuntimeChild(Mutex::new(None));
+        state
+            .ensure_started(&dir, true, |_| panic!("prewarm"))
+            .unwrap();
+        let failure = state.ensure_started(&dir, false, |_| Err("fixture".into()));
+        assert_eq!(failure.unwrap_err(), "fixture");
+        assert!(state.0.lock().unwrap().is_none());
+        std::fs::remove_file(lock).unwrap();
+        state.ensure_started(&dir, true, fixture_child).unwrap();
+        state.0.lock().unwrap().as_mut().unwrap().wait().unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 }

@@ -1,6 +1,7 @@
 ; Tauri CLI 2.12.4 template, upstream MIT license in TAURI-LICENSE-MIT.
 ; Upstream SHA256 d00089d3b1a2c4a30d7b6e098079100cb8f25e980f84d4515aca4597b95e967d.
 ; Maneki changes: guard before legacy uninstall; replace force-close checks with guards.
+; Interactive finish opens the session board for optional agent setup.
 Unicode true
 ManifestDPIAware true
 ; Add in `dpiAwareness` `PerMonitorV2` to manifest for Windows 10 1607+ (note this should not affect lower versions since they should be able to ignore this and pick up `dpiAware` `true` set by `ManifestDPIAware true`)
@@ -443,12 +444,13 @@ Var AppStartMenuFolder
 !define MUI_FINISHPAGE_SHOWREADME_FUNCTION CreateOrUpdateDesktopShortcut
 ; Show run app after installation.
 !define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_TEXT "Open Maneki to choose your agents"
 !define MUI_FINISHPAGE_RUN_FUNCTION RunMainBinary
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_FINISH
 
 Function RunMainBinary
-  nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
+  nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "--assistant-view"
 FunctionEnd
 
 ; Uninstaller Pages

@@ -24,6 +24,10 @@ fn executable() -> Result<PathBuf, String> {
 pub(crate) enum WatchdogHost {
     Codex,
     ClaudeCode,
+    GeminiCli,
+    CopilotCli,
+    Cursor,
+    Opencode,
 }
 
 impl WatchdogHost {
@@ -31,6 +35,10 @@ impl WatchdogHost {
         match self {
             Self::Codex => "codex",
             Self::ClaudeCode => "claude-code",
+            Self::GeminiCli => "gemini-cli",
+            Self::CopilotCli => "copilot-cli",
+            Self::Cursor => "cursor",
+            Self::Opencode => "opencode",
         }
     }
 }
@@ -350,6 +358,15 @@ pub fn dispatch_cli() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn watchdog_commands_only_accept_known_host_ids() {
+        for name in ["codex", "claude-code", "gemini-cli", "copilot-cli", "cursor", "opencode"] {
+            let host: WatchdogHost = serde_json::from_value(serde_json::json!(name)).unwrap();
+            assert_eq!(host.as_str(), name);
+        }
+        assert!(serde_json::from_str::<WatchdogHost>(r#""copilot-cli --uninstall""#).is_err());
+    }
+
     #[test]
     fn unregister_only_removes_its_own_installation() {
         let dir = std::env::temp_dir().join(format!("maneki-unregister-{}", std::process::id()));
