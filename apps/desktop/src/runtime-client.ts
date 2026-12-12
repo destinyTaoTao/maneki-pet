@@ -53,7 +53,7 @@ async function fetchJson(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const signal = init.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
-    const response = await fetch(`${BASE}${path}`, { ...init, signal });
+    const response = await fetch(`${BASE}${path}`, { ...init, signal, redirect: "error" });
     const body = (await response.json().catch(() => null)) as unknown;
     return { status: response.status, body };
   } finally {
@@ -84,7 +84,8 @@ async function checkOrStartRuntime(): Promise<boolean> {
   await invoke("spawn_runtime");
   for (let attempt = 0; attempt < 20; attempt += 1) {
     if (await checkHealth()) return true;
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    // 原生预热通常已接近就绪，避免前几轮固定空等半秒；慢机仍有约十秒的重试窗口。
+    await new Promise((resolve) => setTimeout(resolve, attempt === 0 ? 150 : attempt === 1 ? 300 : 500));
   }
   return false;
 }
@@ -137,7 +138,7 @@ export async function synchronizeRuntimeState<T>(
   }
 }
 
-export async function setDnd(token: string, enabled: boolean): Promise<void> {
+export async function setDnd(token: string, enabled: boolean): Promise<boolean> {
   const revision = dndRevision;
   const { status, body } = await fetchJson("/v1/dnd", {
     method: "POST",
@@ -149,6 +150,7 @@ export async function setDnd(token: string, enabled: boolean): Promise<void> {
     confirmedDnd = enabled;
     dndRevision += 1;
   }
+  return confirmedDnd ?? enabled;
 }
 
 export async function getLimits(token: string): Promise<LimitsView> {
@@ -172,12 +174,16 @@ export async function connectEvents(
 ): Promise<() => void> {
   const subscription = new AbortController();
   let socket: WebSocket | undefined;
+  let offline = false;
   // 只有等待鉴权或重连时需要计时，连接存续期间由 close 事件驱动。
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   function retry(): void {
     if (subscription.signal.aborted) return;
     timer = setTimeout(() => void open(), RECONNECT_MS);
+    // 同一段离线期只清理一次界面，取票失败仍按原间隔继续重连。
+    if (offline) return;
+    offline = true;
     onStateChange?.(false);
   }
 
@@ -219,6 +225,7 @@ export async function connectEvents(
       if (!authed) {
         if (message.type !== "ready") return;
         authed = true;
+        offline = false;
         clearTimeout(timer);
         onReady?.({
           ...(typeof message.connectionId === "string" ? { connectionId: message.connectionId } : {}),

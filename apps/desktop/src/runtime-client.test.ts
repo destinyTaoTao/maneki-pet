@@ -93,6 +93,17 @@ it("勿扰写入被撤销或拒绝时明确失败，不能返回成功", async (
   await expect(getDnd("client")).rejects.toThrow(/403/);
 });
 
+it("快捷开关写入的响应晚于另一个入口的勿扰事件时，以最后确认的状态为准", async () => {
+  let respond!: (value: Response) => void;
+  vi.stubGlobal("fetch", vi.fn().mockReturnValue(new Promise<Response>(resolve => { respond = resolve; })));
+  native.invoke.mockResolvedValue(undefined);
+  const enabling = setDnd("client", true);
+  await syncRuntimeDnd(true);
+  await syncRuntimeDnd(false);
+  respond(new Response(JSON.stringify({ enabled: true })));
+  await expect(enabling).resolves.toBe(false);
+});
+
 it("托盘提交失败后回滚到已确认状态，并向界面报告错误", async () => {
   const fetcher = vi.fn()
     .mockResolvedValueOnce(new Response(JSON.stringify({ enabled: false })))
@@ -221,10 +232,14 @@ it("取票被拒或票据无效时不打开连接，退避后重新取票", asyn
   await vi.advanceTimersByTimeAsync(6000);
   expect(sockets).toHaveLength(1);
   expect(fetcher).toHaveBeenCalledTimes(3);
+  // 重试期间不反复清空面板，也不每三秒从头播放空闲动画。
+  expect(state.mock.calls).toEqual([[true], [false]]);
   await vi.advanceTimersByTimeAsync(3000);
   sockets[1]!.authenticate("second");
-  expect(state).toHaveBeenLastCalledWith(true);
+  expect(state.mock.calls).toEqual([[true], [false], [true]]);
   expect(vi.getTimerCount()).toBe(0);
+  sockets[1]!.dispatchEvent(new Event("close"));
+  expect(state.mock.calls).toEqual([[true], [false], [true], [false]]);
   stop();
 });
 
