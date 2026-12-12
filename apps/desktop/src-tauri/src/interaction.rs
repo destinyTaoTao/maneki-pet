@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WindowEvent};
 
 const GRID: usize = 128;
 const MASK_BYTES: usize = GRID * GRID / 8;
@@ -145,9 +145,73 @@ pub fn update_hit_map(app: AppHandle, map: HitMap) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct Geometry {
+    origin: PhysicalPosition<i32>,
+    scale: f64,
+    checked: Instant,
+}
+
+/// 光标仍逐帧读取。窗口位置和 DPI 只在变化时重取，兜底复核避免漏掉系统事件。
+fn geometry(
+    saved: &mut Option<Geometry>,
+    dirty: &AtomicBool,
+    now: Instant,
+    read: impl FnOnce() -> Option<(PhysicalPosition<i32>, f64)>,
+) -> Option<Geometry> {
+    if !dirty.swap(false, Ordering::AcqRel)
+        && saved.is_some_and(|g| now.duration_since(g.checked) < Duration::from_millis(250))
+    {
+        return *saved;
+    }
+    *saved = read().and_then(|(origin, scale)| {
+        (scale.is_finite() && scale > 0.0).then_some(Geometry {
+            origin,
+            scale,
+            checked: now,
+        })
+    });
+    *saved
+}
+
+#[cfg(windows)]
+fn cursor_position(_window: &tauri::WebviewWindow) -> Option<PhysicalPosition<f64>> {
+    use windows::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
+
+    // 与 tao 的 Windows 实现使用相同的屏幕坐标，避免每帧往返 Tauri 主线程。
+    let mut point = POINT::default();
+    // SAFETY: 系统只在调用期间写入此线程栈上的 POINT，读取失败时沿用穿透降级。
+    unsafe { GetCursorPos(&mut point) }.ok()?;
+    Some(PhysicalPosition::new(
+        f64::from(point.x),
+        f64::from(point.y),
+    ))
+}
+
+#[cfg(not(windows))]
+fn cursor_position(window: &tauri::WebviewWindow) -> Option<PhysicalPosition<f64>> {
+    window.cursor_position().ok()
+}
+
 /// 原生读取光标，不依赖已穿透窗口继续收到 pointermove；不记录或广播桌面坐标。
 pub fn start(app: AppHandle) {
+    let Some(main) = app.get_webview_window("main") else {
+        return;
+    };
+    let dirty = Arc::new(AtomicBool::new(true));
+    let changed = dirty.clone();
+    main.on_window_event(move |event| {
+        if matches!(
+            event,
+            WindowEvent::Moved(_)
+                | WindowEvent::Resized(_)
+                | WindowEvent::ScaleFactorChanged { .. }
+        ) {
+            changed.store(true, Ordering::Release);
+        }
+    });
     std::thread::spawn(move || {
+        let mut saved = None;
         let mut ignored = false;
         let mut last_hover = None;
         let mut last_emit = Instant::now();
@@ -156,11 +220,9 @@ pub fn start(app: AppHandle) {
             let Some(window) = app.get_webview_window("main") else {
                 break;
             };
-            let geometry = (
-                window.cursor_position(),
-                window.inner_position(),
-                window.scale_factor(),
-            );
+            let placement = geometry(&mut saved, &dirty, Instant::now(), || {
+                Some((window.inner_position().ok()?, window.scale_factor().ok()?))
+            });
             let unavailable = (
                 true,
                 Hover {
@@ -170,8 +232,8 @@ pub fn start(app: AppHandle) {
                 },
             );
             let state = app.state::<InteractionState>();
-            let (next_ignored, mut hover) = match geometry {
-                (Ok(cursor), Ok(origin), Ok(scale)) if scale.is_finite() && scale > 0.0 => {
+            let (next_ignored, mut hover) = match (cursor_position(&window), placement) {
+                (Some(cursor), Some(Geometry { origin, scale, .. })) => {
                     let x = (cursor.x - origin.x as f64) / scale;
                     let y = (cursor.y - origin.y as f64) / scale;
                     let manual = crate::with_settings(&app, |settings| settings.click_through);
@@ -202,6 +264,29 @@ pub fn start(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placement_rechecks_changes_during_reads_and_never_reuses_a_failed_position() {
+        let mut saved = None;
+        let dirty = AtomicBool::new(false);
+        let now = Instant::now();
+        let pos = PhysicalPosition::new(120, -40);
+        geometry(&mut saved, &dirty, now, || Some((pos, 1.0))).unwrap();
+        let cached = geometry(&mut saved, &dirty, now, || panic!("repeated read")).unwrap();
+        assert_eq!(cached.origin, pos);
+        dirty.store(true, Ordering::Release);
+        let changed = geometry(&mut saved, &dirty, now, || {
+            dirty.store(true, Ordering::Release);
+            Some((PhysicalPosition::new(20, 15), 1.5))
+        })
+        .unwrap();
+        assert_eq!(changed.scale, 1.5);
+        assert!(geometry(&mut saved, &dirty, now, || None).is_none());
+        assert!(geometry(&mut saved, &dirty, now, || Some((pos, f64::NAN))).is_none());
+        geometry(&mut saved, &dirty, now, || Some((pos, 1.0))).unwrap();
+        let later = now + Duration::from_millis(250);
+        assert!(geometry(&mut saved, &dirty, later, || None).is_none());
+    }
 
     #[test]
     fn compact_controls_are_bounded_and_validated_individually() {
