@@ -211,12 +211,19 @@ function exists(absolute) {
 }
 
 export function readPackJson(absolute) {
+  return JSON.parse(readPackFile(absolute, 1024 * 1024, "Pack JSON").toString("utf8"));
+}
+
+/** 固定校验对象及字节上限。构建时散列和分发直接复用同一次读取。 */
+export function readPackFile(absolute, maxBytes, label = "Pack asset") {
   const expected = lstatSync(absolute);
-  if (!expected.isFile() || expected.isSymbolicLink() || expected.size > 1024 * 1024) throw new Error("Pack JSON file type or size exceeds limit");
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 || !expected.isFile() || expected.isSymbolicLink() || expected.size > maxBytes) {
+    throw new Error(label + " file type or size exceeds limit");
+  }
   const handle = openSync(absolute, "r");
   try {
     const opened = fstatSync(handle);
-    if (!opened.isFile() || opened.size !== expected.size || opened.dev !== expected.dev || opened.ino !== expected.ino) throw new Error("Pack JSON changed before read");
+    if (!opened.isFile() || opened.size !== expected.size || opened.dev !== expected.dev || opened.ino !== expected.ino) throw new Error(label + " changed before read");
     const buffer = Buffer.alloc(expected.size + 1);
     let offset = 0;
     while (offset < buffer.length) {
@@ -224,8 +231,8 @@ export function readPackJson(absolute) {
       if (!bytes) break;
       offset += bytes;
     }
-    if (offset !== expected.size) throw new Error("Pack JSON changed during bounded read");
-    return JSON.parse(buffer.subarray(0, offset).toString("utf8"));
+    if (offset !== expected.size) throw new Error(label + " changed during bounded read");
+    return buffer.subarray(0, offset);
   } finally { closeSync(handle); }
 }
 
