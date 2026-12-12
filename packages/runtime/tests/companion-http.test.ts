@@ -27,6 +27,7 @@ it("authenticated display and silent manual say honor schemas, identity, idempot
     const admin = runtime.rootToken;
     const status = await call("/v1/assistant/companion/status", client.token);
     expect(status.status).toBe(200);
+    expect(status.body.characterTemplates).toBe(true);
     expect(status.body.automaticBlock).toBe("no_display");
     expect((await call("/v1/assistant/companion/status", observer.token)).status).toBe(403);
     const ticket = (await call("/v1/ws-ticket", client.token, {})).body.ticket;
@@ -52,6 +53,9 @@ it("authenticated display and silent manual say honor schemas, identity, idempot
     const url = "/v1/assistant/companion/display/acquire";
     expect((await call(url, admin, acquire)).status).toBe(403);
     expect((await call(url, client.token, { ...acquire, unknown: true })).status).toBe(400);
+    for (const character of [null, "custom", "toString", ["dragon"]]) {
+      expect((await call(url, client.token, { ...acquire, state: { ...acquire.state, character } })).status).toBe(400);
+    }
     const lease = await call(url, client.token, acquire);
     expect(lease.status).toBe(200);
     expect((await call("/v1/assistant/companion/status", client.token)).body.automaticBlock).toBe("warming_up");
@@ -61,6 +65,16 @@ it("authenticated display and silent manual say honor schemas, identity, idempot
     const first = await call("/v1/assistant/companion/say", client.token, request);
     expect(first.status).toBe(200);
     expect(first.body.utterance.mode).toBe("manual");
+    expect(first.body.utterance).not.toHaveProperty("character");
+    const renew = {
+      protocolVersion: 1, runtimeEpoch: ready.runtimeEpoch, leaseId: lease.body.leaseId, stateSeq: 1,
+      state: { ...acquire.state, character: "dragon" },
+    };
+    const renewal = "/v1/assistant/companion/display/renew";
+    expect((await call(renewal, client.token, { ...renew, state: { ...renew.state, character: "wolf" } })).status).toBe(400);
+    expect((await call(renewal, client.token, renew)).body.stateSeq).toBe(1);
+    expect((await call(renewal, client.token, { ...renew, state: { ...renew.state, character: "cat" } })).status).toBe(409);
+    // 切换角色不改变已完成请求的幂等结果，过期的台词由桌面端丢弃。
     expect((await call("/v1/assistant/companion/say", client.token, request)).body).toEqual(first.body);
     expect((await call("/v1/assistant/companion/say", client.token, { ...request, requestId: "other" })).status).toBe(409);
     expect((await call("/v1/assistant/companion/say", observer.token, request)).status).toBe(403);

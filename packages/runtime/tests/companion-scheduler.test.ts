@@ -27,6 +27,32 @@ it("warms up for two hours, then claims budget before targeted delivery",()=>{
  expect(f.store.readState().budget.attempts[0]?.utteranceId).toBe(delivery?.[0].payload.utteranceId);
  } finally {f.service.stop();f.runtime.close();}
 });
+it("切换角色后自动和手动按最新租约选句，不重置历史或自动预算", () => {
+  const f = fixture(), events = vi.fn();
+  f.feed.subscribe(events);
+  try {
+    const lease = f.acquire();
+    const renew = (stateSeq: number, character: "monkey" | "dragon") => f.service.renew("alice", {
+      protocolVersion: 1, runtimeEpoch: f.epoch, leaseId: lease.leaseId, stateSeq,
+      state: { visible: true, busyReasons: [], activitySeq: 0, character },
+    });
+    for (let i = 1; i <= 1440; i++) { f.tick(5000); renew(i, "monkey"); }
+    const announcement = events.mock.calls.find(([event]) => event.kind === "assistant.companion")?.[0].payload;
+    expect(announcement).toMatchObject({ character: "monkey", templateId: expect.stringMatching(/^monkey_/) });
+    const changed = renew(1441, "dragon");
+    expect(renew(1441, "dragon")).toEqual(changed);
+    expect(() => renew(1441, "monkey")).toThrow();
+    const request = { protocolVersion: 1 as const, runtimeEpoch: f.epoch, leaseId: lease.leaseId, requestId: "r1", requestSeq: 1 };
+    const reply = f.service.say("alice", request);
+    expect(reply.utterance).toMatchObject({ character: "dragon", templateId: expect.stringMatching(/^dragon_/) });
+    renew(1442, "monkey");
+    expect(f.service.say("alice", request)).toEqual(reply);
+    const budget = f.store.readState().budget;
+    expect(budget.attempts).toHaveLength(1);
+    expect(budget.usedTemplates.map(item => item.templateId)).toEqual([announcement.templateId, reply.utterance.templateId]);
+  } finally { f.service.stop(); f.runtime.close(); }
+});
+
 it("manual retries return the same utterance and do not consume automatic attempts",()=>{
  const f=fixture();try{const lease=f.acquire();const request={protocolVersion:1 as const,runtimeEpoch:f.epoch,leaseId:lease.leaseId,requestId:"r1",requestSeq:1};
  const first=f.service.say("alice",request);expect(f.service.say("alice",request)).toEqual(first);

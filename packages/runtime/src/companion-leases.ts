@@ -14,7 +14,7 @@ interface Entry {
   activity: number;
   order: number;
 }
-const stateKey = (state: CompanionDisplayState) => [state.visible, [...state.busyReasons].sort(), state.activitySeq];
+const stateKey = (state: CompanionDisplayState) => [state.visible, [...state.busyReasons].sort(), state.activitySeq, state.character];
 interface Dependencies {
   runtimeEpoch: string;
   now: () => number;
@@ -105,9 +105,10 @@ export class CompanionLeases {
     state: CompanionDisplayState;
   } { const e = this.find(clientId, leaseId); return { lease: structuredClone(e.lease), state: structuredClone(e.state) }; }
   owner(leaseId: string): string | undefined { return [...this.entries.values()].find(e => e.lease.leaseId === leaseId && this.alive(e))?.clientId; }
-  selectEligible(): CompanionLease | null {
+  selectEligible(): (CompanionLease & Pick<CompanionDisplayState, "character">) | null {
     const e = [...this.entries.values()].filter(e => this.alive(e) && e.state.visible && e.state.busyReasons.length === 0).sort((a, b) => b.activity - a.activity || a.order - b.order)[0];
-    return e ? structuredClone(e.lease) : null;
+    if (!e) return null;
+    return { ...e.lease, ...(e.state.character ? { character: e.state.character } : {}) };
   }
   invalidateConnection(connectionId: string): void { this.entries.delete(connectionId); }
   invalidateClient(clientId: string): void {

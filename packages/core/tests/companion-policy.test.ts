@@ -1,5 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { companionTemplates, evaluateCompanion, selectCompanionTemplate, type CompanionPolicyInput, type CompanionBudget } from "../src/index.js";
+import { companionTemplates, companionTemplatesFor, evaluateCompanion, selectCompanionTemplate, type CompanionPolicyInput, type CompanionBudget } from "../src/index.js";
+
+it("三套台词独立去重，主题、动作和时段与原目录一致", () => {
+  expect(companionTemplatesFor()).toBe(companionTemplates);
+  const schedule = (rows: typeof companionTemplates) => rows.map(({ theme, hours, actionId }) => ({ theme, hours, actionId }));
+  const all = (["cat", "monkey", "dragon"] as const).flatMap(character => {
+    const lines = companionTemplatesFor(character);
+    expect(lines).toHaveLength(24);
+    expect(schedule(lines)).toEqual(schedule(companionTemplates));
+    for (const line of lines) {
+      expect(line.id).toMatch(/^[a-z0-9_]{1,64}$/);
+      expect(line.text.trim().length).toBeGreaterThan(0);
+      expect(line.text.length).toBeLessThanOrEqual(80);
+      if (character !== "cat") expect(line.text).not.toMatch(/猫|喵|鱼干|呼噜噜/);
+    }
+    return lines;
+  });
+  expect(new Set(all.map(line => line.id)).size).toBe(72);
+  expect(new Set(all.map(line => line.text)).size).toBe(72);
+});
 const H = 3600000;
 const now = Date.UTC(2026, 10, 14, 12);
 const budget = (): CompanionBudget => ({ formatVersion: 1, initializedAt: now - 3 * H, firstEligibleAt: now - 2 * H, lastTrustedWallAt: now, lastAutomaticAttemptAt: null, attempts: [], usedTemplates: [], lastAutomaticTheme: null });

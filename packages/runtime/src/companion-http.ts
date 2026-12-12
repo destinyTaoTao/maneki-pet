@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { companionCharacters } from "@maneki-pet/core";
 import type { CompanionAcquireRequest, CompanionRenewRequest, CompanionReleaseRequest, CompanionSayRequest, CompanionAckRequest } from "@maneki-pet/core";
 import { AssistantError } from "./assistant-settings.js";
 import type { CompanionService } from "./companion-service.js";
@@ -7,7 +8,9 @@ const number=(v:unknown)=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0;
 const id=(v:unknown)=>typeof v==="string"&&/^[A-Za-z0-9_-]{1,80}$/.test(v);
 function exact(value:unknown,keys:string[]):value is Record<string,unknown>{return typeof value==="object"&&value!==null&&!Array.isArray(value)&&Object.keys(value).length===keys.length&&keys.every(k=>Object.hasOwn(value,k));}
 function state(value:unknown):boolean{
- if(!exact(value,["visible","busyReasons","activitySeq"])||typeof value.visible!=="boolean"||!number(value.activitySeq)||!Array.isArray(value.busyReasons)||value.busyReasons.length>5)return false;
+ const keys = ["visible", "busyReasons", "activitySeq"];
+ if (!exact(value, keys) && !(exact(value, [...keys, "character"]) && companionCharacters.some(key => key === value.character))) return false;
+ if(typeof value.visible!=="boolean"||!number(value.activitySeq)||!Array.isArray(value.busyReasons)||value.busyReasons.length>5)return false;
  return new Set(value.busyReasons).size===value.busyReasons.length&&value.busyReasons.every(v=>typeof v==="string"&&["input","drag","panel","important"].includes(v));
 }
 function checked(path:string,body:Record<string,unknown>):void {

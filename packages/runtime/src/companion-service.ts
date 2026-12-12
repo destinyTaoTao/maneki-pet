@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import { companionDayKey, companionLimits, companionTemplates, evaluateCompanion, selectCompanionTemplate,
+import { companionDayKey, companionLimits, companionTemplatesFor, evaluateCompanion, selectCompanionTemplate,
   type CompanionAcquireRequest, type CompanionRenewRequest, type CompanionReleaseRequest,
   type CompanionSayRequest, type CompanionSayResponse, type CompanionAckRequest, type CompanionReplyTo,
-  type CompanionReference, type CompanionUtterance, type CompanionStatus, type CompanionLease } from "@maneki-pet/core";
+  type CompanionCharacter, type CompanionReference, type CompanionUtterance, type CompanionStatus, type CompanionLease } from "@maneki-pet/core";
 import { AssistantError } from "./assistant-settings.js";
 import { CompanionClock } from "./companion-clock.js";
 import type { CompanionStore } from "./companion-store.js";
@@ -32,7 +32,7 @@ export class CompanionService {
   private health:"healthy"|"storage_unavailable"|"clock_untrusted"|undefined;
   private writeFailed=false;
   private nextHealthProbe=0;
-  private unavailableDay:string|null=null;
+  private readonly unavailableDay = new Map<CompanionCharacter, string>();
   private closed=false;
   constructor(private readonly deps:Deps){this.now=deps.now??Date.now;this.mono=deps.mono??(()=>performance.now());this.clock=new CompanionClock(this.now,this.mono);}
   policyRevision():number{return this.revision;}
@@ -76,11 +76,11 @@ export class CompanionService {
     const lease=this.deps.leases.selectEligible();
     const trusted=state?this.clock.sample(state.budget.lastTrustedWallAt).trusted:false;
     const currentHealth=!state?"storage_unavailable":!trusted?"clock_untrusted":"healthy";
-    const verdict=state?evaluateCompanion({nowMs:now,timeZone:settings.timeZone,preferences:state.preferences,budget:state.budget,dnd:this.deps.dnd(),storageHealthy:true,clockTrusted:trusted,displayAvailable:!!lease,contentAvailable:this.unavailableDay!==companionDayKey(now,settings.timeZone)}):{allowed:false,reason:"storage_unavailable" as const,nextEligibleAt:null};
+    const verdict=state?evaluateCompanion({nowMs:now,timeZone:settings.timeZone,preferences:state.preferences,budget:state.budget,dnd:this.deps.dnd(),storageHealthy:true,clockTrusted:trusted,displayAvailable:!!lease,contentAvailable:this.unavailableDay.get(lease?.character ?? "cat")!==companionDayKey(now,settings.timeZone)}):{allowed:false,reason:"storage_unavailable" as const,nextEligibleAt:null};
     const changed=this.health===undefined?currentHealth!=="healthy":this.health!==currentHealth;
     this.health=currentHealth;
     if(changed){this.revision++;this.invalidatePending();}
-    const result:CompanionStatus={protocolVersion:1,runtimeEpoch:this.deps.runtimeEpoch,serverNow:now,policyRevision:this.revision,settingsVersion:settings.version,historyEpoch:this.deps.historyEpoch(),dnd:this.deps.dnd(),companion:state?.preferences??null,automaticBlock:verdict.reason,nextEligibleAt:verdict.nextEligibleAt,limits:companionLimits};
+    const result:CompanionStatus={protocolVersion:1,characterTemplates:true,runtimeEpoch:this.deps.runtimeEpoch,serverNow:now,policyRevision:this.revision,settingsVersion:settings.version,historyEpoch:this.deps.historyEpoch(),dnd:this.deps.dnd(),companion:state?.preferences??null,automaticBlock:verdict.reason,nextEligibleAt:verdict.nextEligibleAt,limits:companionLimits};
     if(changed)this.publishPolicy(result,currentHealth==="healthy");
     return result;
   }
@@ -104,7 +104,7 @@ export class CompanionService {
     this.wake();return lease;
   }
   release(client:string,request:CompanionReleaseRequest):{released:true}{const result=this.deps.leases.release(client,request);this.wake();return result;}
-  private makeUtterance(client:string,lease:CompanionLease,mode:"manual"|"automatic"):CompanionUtterance {
+  private makeUtterance(client:string,lease:CompanionLease,mode:"manual"|"automatic",character?:CompanionCharacter):CompanionUtterance {
     const now=this.now(),settings=this.deps.settings();
     if(!this.hasCapacity(client,lease.displayInstanceId))return this.fail(429,"companion_capacity");
     try { return this.deps.store.transaction(()=>{
@@ -117,12 +117,13 @@ export class CompanionService {
       const day=companionDayKey(now,settings.timeZone);
       const recent=budget.usedTemplates.filter(u=>companionDayKey(u.lastUsedAt,settings.timeZone)===day||u.lastUsedAt>now-86400000);
       const excludedHashes=new Set(recent.map(u=>u.contentHash));
-      const excludedIds=new Set(companionTemplates.filter(t=>excludedHashes.has(hash(t.text))).map(t=>t.id));
+      const templates = companionTemplatesFor(character);
+      const excludedIds=new Set(templates.filter(t=>excludedHashes.has(hash(t.text))).map(t=>t.id));
       const template=selectCompanionTemplate({
         mode, dayKey: day, hour: hour(now, settings.timeZone), excludedIds,
         lastTheme: budget.lastAutomaticTheme,
         lastTemplateId: mode === "manual" ? this.lastManualTemplate : null,
-      }, companionTemplates);
+      }, templates);
       if(!template)return this.fail(503,"companion_content_unavailable");
       const digest=hash(template.text),utteranceId=randomUUID();
       budget.attempts=budget.attempts.filter(a=>a.at>now-72*3600000);
@@ -133,7 +134,7 @@ export class CompanionService {
       this.deps.store.writeBudget(budget);
       // Find the day boundary without assuming a fixed local day length.
       let lo=now,hi=now+27*3600000;while(hi-lo>1){const mid=Math.floor((lo+hi)/2);if(companionDayKey(mid,settings.timeZone)===day)lo=mid;else hi=mid;}
-      return {runtimeEpoch:this.deps.runtimeEpoch,displayInstanceId:lease.displayInstanceId,leaseId:lease.leaseId,utteranceId,protocolVersion:1,mode,templateId:template.id,theme:template.theme,text:template.text,actionId:template.actionId,createdAt:now,expiresAt:Math.min(now+15000,hi-1),replyExpiresAt:now+600000,displayStateSeq:lease.stateSeq,policyRevision:this.revision,settingsVersion:settings.version,historyEpoch:this.deps.historyEpoch(),displayDurationMs:6000};
+      return {runtimeEpoch:this.deps.runtimeEpoch,displayInstanceId:lease.displayInstanceId,leaseId:lease.leaseId,utteranceId,protocolVersion:1,mode,...(character ? { character } : {}),templateId:template.id,theme:template.theme,text:template.text,actionId:template.actionId,createdAt:now,expiresAt:Math.min(now+15000,hi-1),replyExpiresAt:now+600000,displayStateSeq:lease.stateSeq,policyRevision:this.revision,settingsVersion:settings.version,historyEpoch:this.deps.historyEpoch(),displayDurationMs:6000};
     }); } catch(error) {
       if(error instanceof AssistantError){
         if(error.code==="companion_state_unavailable")this.storageFailure();
@@ -155,7 +156,7 @@ export class CompanionService {
     const last=this.lastManual.get(client);if(last!==undefined&&this.now()-last<3000)return this.fail(429,"companion_rate_limited");
     const old=[...this.items.values()].find(i=>i.clientId===client&&i.utterance.leaseId===lease.leaseId&&i.utterance.mode==="automatic"&&!i.invalid&&!i.result);
     if(old)old.invalid=true;
-    const utterance=this.makeUtterance(client,lease,"manual");
+    const utterance=this.makeUtterance(client,lease,"manual",display.character);
     this.lastManualTemplate=utterance.templateId;this.lastManual.set(client,this.now());
     const response:CompanionSayResponse={utterance,supersedes:old?[old.utterance.utteranceId]:[]};
     this.items.set(utterance.utteranceId,{clientId:client,utterance,createdMono:this.mono(),invalid:false});
@@ -185,12 +186,12 @@ export class CompanionService {
   wake():void {
     if(this.closed)return;if(this.timer){clearTimeout(this.timer);this.timer=undefined;}
     const lease=this.deps.leases.selectEligible(),status=this.status();
-    if(lease&&status.automaticBlock===null&&this.unavailableDay!==companionDayKey(this.now(),this.deps.settings().timeZone)){
+    if(lease&&status.automaticBlock===null){
       const client=this.deps.leases.owner(lease.leaseId);
       if(client&&this.hasCapacity(client,lease.displayInstanceId))try{
-        const utterance=this.makeUtterance(client,lease,"automatic");this.items.set(utterance.utteranceId,{clientId:client,utterance,createdMono:this.mono(),invalid:false});
+        const utterance=this.makeUtterance(client,lease,"automatic",lease.character);this.items.set(utterance.utteranceId,{clientId:client,utterance,createdMono:this.mono(),invalid:false});
         this.deps.feed.publish("assistant.companion",{...utterance},{clientId:client,connectionId:lease.connectionId});
-      }catch(error){if(error instanceof AssistantError&&error.code==="companion_content_unavailable")this.unavailableDay=companionDayKey(this.now(),this.deps.settings().timeZone);}
+      }catch(error){if(error instanceof AssistantError&&error.code==="companion_content_unavailable")this.unavailableDay.set(lease.character ?? "cat", companionDayKey(this.now(),this.deps.settings().timeZone));}
     }
     if(this.deps.timers!==false){const next=this.status().nextEligibleAt;if(next!==null&&next>this.now()){
       this.timer=setTimeout(()=>this.wake(),Math.min(next-this.now(),2147483647));this.timer.unref();}}

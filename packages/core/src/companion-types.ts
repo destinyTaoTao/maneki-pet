@@ -27,10 +27,13 @@ export interface CompanionBudget {
   lastAutomaticTheme: string | null;
 }
 export type CompanionBusyReason = "input" | "drag" | "panel" | "important";
+export const companionCharacters = ["cat", "monkey", "dragon"] as const;
+export type CompanionCharacter = typeof companionCharacters[number];
 export interface CompanionDisplayState {
   visible: boolean;
   busyReasons: CompanionBusyReason[];
   activitySeq: number;
+  character?: CompanionCharacter;
 }
 export interface CompanionLease {
   runtimeEpoch: string;
@@ -44,6 +47,7 @@ export interface CompanionLease {
   policyRevision: number;
 }
 export interface CompanionUtterance {
+  character?: CompanionCharacter;
   runtimeEpoch: string;
   displayInstanceId: string;
   leaseId: string;
@@ -87,6 +91,7 @@ export interface CompanionPolicyEvent {
 }
 export interface CompanionStatus extends Omit<CompanionPolicyEvent, "healthy"> {
   protocolVersion: 1;
+  characterTemplates?: true;
   serverNow: number;
   automaticBlock: CompanionAutomaticBlock;
   nextEligibleAt: number | null;
