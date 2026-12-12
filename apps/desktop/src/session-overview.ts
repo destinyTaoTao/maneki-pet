@@ -87,7 +87,8 @@ export function createSessionOverview(deps: {
     runningSince = running ? runningSince ?? performance.now() : undefined;
     if (state !== lastState) empty = false;
     lastState = state;
-    available = unobstructed && (running || state === "waiting_input");
+    const active = running || state === "waiting_input";
+    available = unobstructed && active;
     const minutes = runningSince === undefined ? 0 : Math.floor((performance.now() - runningSince) / 60_000);
     const label = state === "waiting_input" ? t.overviewWaiting : minutes >= 5 ? t.overviewBusy(minutes)
       : state === "thinking" ? t.overviewPhases.thinking : t.overviewPhases.working;
@@ -96,6 +97,9 @@ export function createSessionOverview(deps: {
       entry.setAttribute("aria-label", `${t.overview}，${label}`);
     }
     entry.hidden = !available || empty || !root.hidden;
+    // 首次配对升级事件流时会重新同步快照。暂时未知只隐藏入口，保留用户已打开的概览。
+    // 真正断线或窗口隐藏时，主页面会另行关闭概览并取消读取。
+    if (state !== undefined && !active && !root.hidden) close(root.contains(document.activeElement));
   }
 
   function render(sources: SessionObservationSource[]) {

@@ -277,7 +277,9 @@ const overview = createSessionOverview({
   locate: target => void locateSession(target),
   presented: targets => waitingNotices.presented(targets),
   onToggle: () => { navigation++; syncPanelBusy(); },
-  focusPet: () => petButton.focus({ preventScroll: true }),
+  focusPet: () => {
+    if (nativeVisible && document.hasFocus()) petButton.focus({ preventScroll: true });
+  },
 });
 app.append(overview.entry, overview.root);
 
@@ -285,11 +287,6 @@ function syncOverviewEntry(): void {
   const state = usageExpressionReady && nativeVisible ? latestExpression : undefined;
   const free = !openingPanels && quickMenu.hidden && assistantHost.hidden && status.dataset.visible !== "true";
   overview.setEntry(state, free);
-  if (!overview.root.hidden && (!state || !["thinking", "working", "waiting_input"].includes(state))) {
-    const focused = overview.root.contains(document.activeElement);
-    overview.close();
-    if (focused && nativeVisible && document.hasFocus()) petButton.focus({ preventScroll: true });
-  }
 }
 function clearTransientSessions(): void {
   navigation++;

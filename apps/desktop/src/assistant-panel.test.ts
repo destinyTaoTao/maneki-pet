@@ -1093,6 +1093,31 @@ it("后台会话进度更新不替换待办按钮，待办本身的更新仍能�
   } finally { panel.dispose(); }
 });
 
+it("首次配对升级共享连接时保留正在打开的概览，确认任务结束后才收起", async () => {
+  const snapshot = pendingResult();
+  const read = vi.fn().mockReturnValue(snapshot.promise);
+  const focusPet = vi.fn();
+  const overview = createSessionOverview({
+    read, canReturn: () => true, openBoard: vi.fn(), locate: vi.fn(), presented: vi.fn(), onToggle: vi.fn(), focusPet,
+  });
+  overview.setEntry("working", true);
+  overview.open();
+  const signal = read.mock.calls[0]![0] as AbortSignal;
+  overview.setEntry(undefined, true);
+  expect(overview.root.hidden).toBe(false);
+  expect(overview.entry.hidden).toBe(true);
+  expect(signal.aborted).toBe(false);
+  expect(focusPet).not.toHaveBeenCalled();
+  overview.setEntry("working", true);
+  snapshot.resolve(sessionData().observations);
+  const root = overview.root as unknown as PanelNode;
+  await vi.waitFor(() => expect(root.all().some(n => n.className === "overview-session")).toBe(true));
+  overview.setEntry("idle", true);
+  expect(overview.root.hidden).toBe(true);
+  expect(overview.entry.hidden).toBe(true);
+  expect(focusPet).toHaveBeenCalledOnce();
+});
+
 it("概览关闭即停止读取；重开不接收上次响应，等待解除后焦点回到收起按钮", async () => {
   const stale = pendingResult();
   const focusPet = vi.fn();
