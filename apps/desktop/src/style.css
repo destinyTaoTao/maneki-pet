@@ -43,6 +43,9 @@
   --spark: #34a897;
 }
 :root {
+  /* 透明窗口上用实线和短投影分层，避免为大面积模糊保留额外的绘制表面。 */
+  --paper-shadow: 0 3px 0 color-mix(in srgb, var(--ink) 12%, transparent);
+  --paper-lift: 0 0 0 1px var(--rule), var(--paper-shadow);
   font-family: "Microsoft YaHei UI", system-ui, sans-serif;
   color: var(--ink);
   background: transparent;
@@ -82,6 +85,7 @@ body,
 }
 
 .pet-button {
+  position: relative;
   width: 224px;
   height: 224px;
   padding: 0;
@@ -97,7 +101,17 @@ body,
 }
 
 .pet-button:focus { outline: none; }
-.pet-button:focus-visible { filter: drop-shadow(0 0 2px var(--focus)); }
+/* 让键盘焦点保持静止，避免视频每帧都参与滤镜计算。 */
+.pet-button:focus-visible::after {
+  content: "";
+  position: absolute;
+  inset: auto 37% 3px;
+  height: 4px;
+  border-radius: 4px;
+  background: var(--focus);
+  outline: 2px solid var(--field);
+  pointer-events: none;
+}
 
 .player-root,
 .pet-media,
@@ -133,7 +147,7 @@ body,
   border: 1px solid var(--rule);
   border-radius: 14px;
   background: var(--paper);
-  box-shadow: 0 5px 20px rgb(63 45 26 / 12%);
+  box-shadow: var(--paper-shadow);
   font-size: 12px;
   line-height: 1.5;
   opacity: 0;
@@ -224,7 +238,7 @@ body,
   border: 0;
   color: var(--ink);
   background: var(--paper);
-  box-shadow: 0 4px 14px color-mix(in srgb, var(--ink) 16%, transparent);
+  box-shadow: var(--paper-lift);
   font: 13px/1.4 "Microsoft YaHei UI", system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
 }

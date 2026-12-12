@@ -29,7 +29,7 @@
 }
 .assistant-panel .settings-categories { display: none; }
 .assistant-panel[data-compact="true"] {
-  --lift: 0 2px 5px #28160618, 0 6px 14px #2816061a;
+  --lift: 0 1px 0 var(--rule), var(--paper-shadow);
   --edge: 1px solid color-mix(in srgb, var(--rule) 70%, var(--field));
   --wing: clamp(92px, 24vw, 116px);
   --indent: max(8px, calc(50% - 224px));

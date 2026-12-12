@@ -234,7 +234,7 @@
   width: min(480px, calc(100% - 32px));
   grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
   gap: 11px;
-  --lift: 0 6px 16px color-mix(in srgb, var(--ink) 14%, transparent);
+  --lift: var(--paper-lift);
   --inset: 26px;
 }
 .assistant-paper {
