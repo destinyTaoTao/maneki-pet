@@ -56,6 +56,54 @@ it("失联保留最后事实，重复报告不续租，新报告可恢复", () =
   expect(feed.snapshot()[0]!.connected).toBe(true);
 });
 
+it("dsh 心跳断续只恢复原待答，不重复招手；离线期间的新等待仍提示", () => {
+  const { feed, advance, onWaitingInput, onWaitingCleared } = setup();
+  feed.report("owner", report());
+  const selection = feed.snapshot()[0]!.sessions[0]!.selectionId;
+  advance(15_001);
+  feed.report("owner", report(2));
+  expect(onWaitingCleared).toHaveBeenCalledOnce();
+  expect(feed.aggregatePetState()).toBe("waiting_input");
+  expect(feed.briefing().waiting).toHaveLength(1);
+  expect(feed.snapshot()[0]!.sessions[0]!.selectionId).not.toBe(selection);
+  expect(onWaitingInput).toHaveBeenCalledOnce();
+  feed.report("owner", { ...report(3), connected: false });
+  feed.report("owner", report(4, rows("waiting_input", 4)));
+  expect(onWaitingInput).toHaveBeenCalledTimes(2);
+  feed.report("owner", report(5, rows("working", 5)));
+  feed.report("owner", report(6, rows("waiting_input", 6)));
+  expect(onWaitingInput).toHaveBeenCalledTimes(3);
+});
+
+it("首次收到离线快照不招手，相同记录首次上线才提示", () => {
+  const { feed, onWaitingInput } = setup();
+  feed.report("owner", { ...report(), connected: false });
+  expect(onWaitingInput).not.toHaveBeenCalled();
+  feed.report("owner", report(2));
+  expect(onWaitingInput).toHaveBeenCalledOnce();
+});
+
+it("只在存在在线租约时检查过期，最后一个来源离线、过期或撤销后停止唤醒", () => {
+  vi.useFakeTimers();
+  const { feed, advance, onWaitingCleared } = setup();
+  feed.report("owner", { ...report(), connected: false });
+  expect(vi.getTimerCount()).toBe(0);
+  feed.report("owner", report(2));
+  feed.report("other", report());
+  expect(vi.getTimerCount()).toBe(1);
+  feed.report("other", { ...report(2), connected: false });
+  expect(vi.getTimerCount()).toBe(1);
+  advance(15_001);
+  vi.advanceTimersByTime(1_000);
+  expect(onWaitingCleared).toHaveBeenCalledTimes(2);
+  expect(vi.getTimerCount()).toBe(0);
+  expect(feed.snapshot()).toHaveLength(2);
+  feed.reportEvent("owner", { host: "codex", sessionId: "new", projectName: "demo", phase: "working" });
+  expect(vi.getTimerCount()).toBe(1);
+  feed.revokeClient("owner");
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it("倒退或同序号变更整批拒绝，来源相同的不同客户端仍隔离", () => {
   const { feed } = setup();
   feed.report("owner", report());

@@ -32,6 +32,7 @@ interface Observation {
   row: ObservedSession;
   host: ObservationHost;
   online: boolean;
+  repeatedWait?: boolean;
 }
 
 interface ObservationView {
@@ -105,7 +106,7 @@ export class SessionObservations {
   private readonly dispositions = new Map<string, LocalDisposition>();
   private waiting = new Map<string, { identity: WaitingIdentity; acknowledged: boolean }>();
   // 只在尚有物理观测时保留水位，防止短租约的终态过期后旧等待复活。
-  private readonly latest = new Map<string, { observedAt: number; phase: SessionPhase; sourceId: string; expiredTerminal?: true }>();
+  private readonly latest = new Map<string, { observedAt: number; phase: SessionPhase; sourceId: string; sequence?: number; expiredTerminal?: true }>();
   private timer: ReturnType<typeof setInterval> | undefined;
   private lastReport: { host: ObservationHost; receivedAt: number } | undefined;
   private readonly now: () => number;
@@ -222,7 +223,6 @@ export class SessionObservations {
       previous.connected !== next.connected ||
       previous.truncated !== next.truncated ||
       JSON.stringify(previous.sessions) !== JSON.stringify(rows);
-    this.ensureTimer();
     if (changed) {
       const results = previous?.connected && next.connected ? rows.filter((row) => {
         const prior = priorRows.get(row.sessionId);
@@ -348,7 +348,6 @@ export class SessionObservations {
       sessions: existingSessions,
     };
     this.sources.set(key, next);
-    this.ensureTimer();
     this.notifyReport(host, next, phase === "completed" || phase === "failed" ? [updated] : []);
     return updated;
   }
@@ -471,8 +470,7 @@ export class SessionObservations {
   }
 
   close(): void {
-    clearInterval(this.timer);
-    this.timer = undefined;
+    this.syncTimer(false);
     this.sources.clear();
     this.selections.clear();
     this.latest.clear();
@@ -490,8 +488,12 @@ export class SessionObservations {
     this.sources.delete(offline[0]);
   }
 
-  private ensureTimer(): void {
-    if (!this.timer) {
+  private syncTimer(online: boolean): void {
+    // 离线快照只用来展示最后事实，没有需要定期检查的租约。
+    if (!online) {
+      clearInterval(this.timer);
+      this.timer = undefined;
+    } else if (!this.timer) {
       this.timer = setInterval(() => this.refresh(), 1_000);
       this.timer.unref();
     }
@@ -551,7 +553,8 @@ export class SessionObservations {
       for (const key of this.latest.keys()) if (!rows.has(key)) this.latest.delete(key);
       for (const key of this.dispositions.keys()) if (!rows.has(key)) this.dispositions.delete(key);
     }
-    for (const [key, { row, source, online }] of rows) {
+    for (const [key, observation] of rows) {
+      const { row, source, online } = observation;
       const latest = this.latest.get(key);
       const older = latest && (row.observedAt < latest.observedAt ||
         (row.observedAt === latest.observedAt && source.sourceId < latest.sourceId));
@@ -562,7 +565,14 @@ export class SessionObservations {
         continue;
       }
       if (updateHistory) {
-        if (online && !older) this.latest.set(key, { phase: row.phase, observedAt: row.observedAt, sourceId: source.sourceId });
+        if (online && !older) {
+          // 心跳超时会撤回气泡和选择标识。恢复同一条已在线的观察时只还原状态，不补招手。
+          if (source.mode === "snapshot" && row.phase === "waiting_input" && latest?.phase === row.phase &&
+              latest.sourceId === source.sourceId && latest.sequence === row.sequence && latest.observedAt === row.observedAt) {
+            observation.repeatedWait = true;
+          }
+          this.latest.set(key, { phase: row.phase, observedAt: row.observedAt, sourceId: source.sourceId, sequence: row.sequence });
+        }
         if (online && this.dispositions.get(key)?.phase !== row.phase) this.dispositions.delete(key);
       }
     }
@@ -590,17 +600,18 @@ export class SessionObservations {
 
   private notifyChange(): ObservationView {
     const view = this.view(true);
+    this.syncTimer(view.online.size > 0);
     for (const key of this.selections.keys()) if (!view.rows.has(key)) this.selections.delete(key);
     for (const [key, observation] of view.rows) this.selectionId(key, observation);
     this.deps.onAggregateState?.(this.aggregate(view));
     const next = new Map<string, { identity: WaitingIdentity; acknowledged: boolean }>();
     const newNotices: Array<WaitingIdentity & { projectName: string; summary?: string }> = [];
-    for (const [waitingId, { row, source, online, host }] of view.rows) {
+    for (const [waitingId, { row, source, online, host, repeatedWait }] of view.rows) {
       if (!online || row.phase !== "waiting_input" || this.hidden(waitingId, row)) continue;
       const acknowledged = this.dispositions.get(waitingId)?.action === "ack";
       const identity = { waitingId, clientId: source.clientId, sourceId: source.sourceId, host, sessionId: row.sessionId };
       next.set(waitingId, { identity, acknowledged });
-      if (!acknowledged && !this.waiting.has(waitingId)) {
+      if (!acknowledged && !repeatedWait && !this.waiting.has(waitingId)) {
         newNotices.push({ ...identity, projectName: row.projectName, ...(row.summary ? { summary: row.summary } : {}) });
       }
     }
