@@ -12,7 +12,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { createAssistantPanel, type AssistantTarget } from "./assistant-panel.js";
-import { bindPopupDismiss, createLayoutController } from "./assistant-layout.js";
+import { bindPopupDismiss, createLayoutController, createSessionNavigation } from "./assistant-layout.js";
 import { createMotionPicker } from "./pet-motion.js";
 import { createPetWardrobe, petPortrait, petVariantForPack, preferredPackOrder } from "./pet-wardrobe.js";
 import { assistantText } from "./assistant-text.js";
@@ -233,7 +233,7 @@ const setQuickOpen = (open: boolean): void => {
   petButton.setAttribute("aria-expanded", String(open));
   if (open) quickCommand.focus();
 };
-let navigation = 0;
+const navigation = createSessionNavigation();
 const layout = createLayoutController(
   async target => {
     if (isTauriRuntime()) await invoke("assistant_view", { open: target !== "closed", compact: target === "compact" });
@@ -244,7 +244,7 @@ const layout = createLayoutController(
   },
 );
 function closeAssistant(): void {
-  navigation++;
+  navigation.cancel();
   assistantPanel.close();
   setQuickOpen(false);
   app!.dataset.assistantOpen="false";
@@ -282,7 +282,7 @@ const overview = createSessionOverview({
   openBoard: () => void openAssistant().catch(() => showBubble(uiText.runtimeUnavailable)),
   locate: target => void locateSession(target),
   presented: targets => waitingNotices.presented(targets),
-  onToggle: () => { navigation++; syncPanelBusy(); },
+  onToggle: () => { navigation.cancel(); syncPanelBusy(); },
   focusPet: () => {
     if (nativeVisible && document.hasFocus()) petButton.focus({ preventScroll: true });
   },
@@ -295,7 +295,7 @@ function syncOverviewEntry(): void {
   overview.setEntry(state, free);
 }
 function clearTransientSessions(): void {
-  navigation++;
+  navigation.cancel();
   overview.close();
   waitingNotices.clear();
   motion.stop();
@@ -303,7 +303,7 @@ function clearTransientSessions(): void {
 
 async function openAssistant(target: AssistantTarget = "sessions", waiting?: SessionTarget, message?: string): Promise<void> {
   // 切换窗口期间维持占用，否则会在菜单收起与面板出现之间消耗待答通知。
-  navigation++;
+  navigation.cancel();
   openingPanels++;
   overview.close();
   setQuickOpen(false);
@@ -471,7 +471,7 @@ const showQuickMenu = (): void => {
   if (!windowShown) void refreshCompanionVisibility();
   if (assistantHost.hidden && !openingPanels) setQuickOpen(true);
 };
-window.addEventListener("blur", () => { navigation++; });
+window.addEventListener("blur", navigation.blur);
 const stopPopupDismiss = bindPopupDismiss(window, () => {
   overview.close();
   if (!quickMenu.hidden) setQuickOpen(false);
@@ -611,20 +611,19 @@ let codexLinksAvailable = false;
 if (isTauriRuntime()) void canReturnToCodex().then(available => { codexLinksAvailable = available; });
 
 async function locateSession(target?: SessionTarget): Promise<void> {
-  const origin = ++navigation;
-  const isCurrent = () => origin === navigation;
+  const request = navigation.begin();
   let message: string | undefined;
   if (target && codexLinksAvailable && isCodexSession(target.host, target.sessionId)) {
     try {
-      if (await assistantPanel.returnIfCurrent(target, isCurrent)) {
-        if (isCurrent()) overview.close();
+      if (await assistantPanel.returnIfCurrent(target, request.canReturn)) {
+        if (request.canReturn()) overview.close();
         return;
       }
     } catch {
       message = assistantText.errors.session_return_failed;
     }
   }
-  if (isCurrent()) await openAssistant("sessions", target, message).catch(() => showBubble(uiText.runtimeUnavailable));
+  if (request.canOpenBoard()) await openAssistant("sessions", target, message).catch(() => showBubble(uiText.runtimeUnavailable));
 }
 
 // 心跳恢复同一待答时不会再招手。即便最后一次通知只含一项，也要能主动查看最新会话。

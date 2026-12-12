@@ -3,6 +3,29 @@ export type AssistantLayout = "closed" | "compact" | "panel";
 const BLUR_DELAY_MS = 60;
 const FOCUS_TRANSFER_MS = 2_500;
 
+/** 仅容忍辅助功能点击附近的一次焦点抖动。直接跳转前仍需由调用方重新校验会话和轮次。 */
+export function createSessionNavigation() {
+  let active: { started: number; blurred?: number } | undefined;
+  return {
+    begin() {
+      const request = { started: performance.now() };
+      active = request;
+      return {
+        canReturn() {
+          if (active !== request) return false;
+          const { started, blurred } = active;
+          // 读取很慢才失焦时立即放弃。连续失焦不延长首个失焦事件的截止时间。
+          return blurred === undefined ||
+            (blurred - started < BLUR_DELAY_MS && performance.now() - blurred < BLUR_DELAY_MS);
+        },
+        canOpenBoard: () => active === request && active.blurred === undefined,
+      };
+    },
+    blur() { if (active) active.blurred ??= performance.now(); },
+    cancel() { active = undefined; },
+  };
+}
+
 /** WebView2 的辅助功能操作可能先连续失焦再派发点击，也可能在概览刚展开后单次失焦。 */
 export function bindPopupDismiss(
   view: EventTarget,

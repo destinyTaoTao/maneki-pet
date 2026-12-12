@@ -1,7 +1,43 @@
 import { describe, expect, it, vi } from "vitest";
-import { bindPopupDismiss, createLayoutController, type AssistantLayout } from "./assistant-layout.js";
+import { bindPopupDismiss, createLayoutController, createSessionNavigation, type AssistantLayout } from "./assistant-layout.js";
 
 describe("桌宠窗口切换", () => {
+  it("点击后 34ms 失焦仍允许本次直达，禁止在后台打开兜底面板", () => {
+    vi.useFakeTimers();
+    try {
+      const navigation = createSessionNavigation();
+      const current = navigation.begin();
+      vi.advanceTimersByTime(34);
+      navigation.blur();
+      vi.advanceTimersByTime(16);
+      expect(current.canReturn()).toBe(true);
+      expect(current.canOpenBoard()).toBe(false);
+      navigation.blur();
+      vi.advanceTimersByTime(44);
+      expect(current.canReturn()).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("长请求遇到失焦立即取消，主动关闭或下一次定位也不能借用前一次的保护时间", () => {
+    vi.useFakeTimers();
+    try {
+      const navigation = createSessionNavigation();
+      const slow = navigation.begin();
+      vi.advanceTimersByTime(100);
+      expect(slow.canReturn()).toBe(true);
+      navigation.blur();
+      expect(slow.canReturn()).toBe(false);
+      const old = navigation.begin();
+      navigation.blur();
+      const next = navigation.begin();
+      expect(old.canReturn()).toBe(false);
+      expect(next.canOpenBoard()).toBe(true);
+      navigation.cancel();
+      expect(next.canReturn()).toBe(false);
+      expect(next.canOpenBoard()).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("刚点开概览后失焦，先保留初次阅读时间，已打开一段时间时仍及时收起", () => {
     vi.useFakeTimers();
     const view = new EventTarget();
