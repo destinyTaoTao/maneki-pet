@@ -2,6 +2,23 @@ import { afterEach,expect,it,vi } from "vitest";
 import { CompanionBubble } from "./companion-bubble.js";
 import type { CompanionUtterance } from "@maneki-pet/core";
 afterEach(()=>vi.useRealTimers());
+it("换角色撤下自动和手动台词，不打断系统提醒或外部消息", () => {
+  vi.useFakeTimers();
+  const render = vi.fn();
+  const bubble = new CompanionBubble({ render, playAction: vi.fn(), restoreLatest: vi.fn() });
+  for (const mode of ["manual", "automatic"] as const) {
+    bubble.show({ ...sample(mode), mode });
+    bubble.dropCharacterLine();
+    expect(render.mock.lastCall?.[0]).toBeNull();
+  }
+  bubble.showExternal("bot", "外部消息", 6000);
+  bubble.dropCharacterLine();
+  expect(render.mock.lastCall?.[0]?.text).toBe("外部消息");
+  bubble.showImportant("reminder", "提醒");
+  bubble.dropCharacterLine();
+  expect(render.mock.lastCall?.[0]?.text).toBe("提醒");
+  bubble.dispose();
+});
 function sample(id:string):CompanionUtterance{return {utteranceId:id,mode:"automatic",protocolVersion:1,runtimeEpoch:"e",displayInstanceId:"d",leaseId:"l",templateId:"a",theme:"b",text:id,actionId:null,createdAt:0,expiresAt:15000,replyExpiresAt:600000,displayStateSeq:0,policyRevision:0,settingsVersion:0,historyEpoch:0,displayDurationMs:6000};}
 it("old timers cannot hide a newer bubble",()=>{vi.useFakeTimers();const render=vi.fn();const b=new CompanionBubble({render,playAction:()=>undefined,restoreLatest:()=>undefined});b.show(sample("a"));vi.advanceTimersByTime(3000);b.show(sample("b"));vi.advanceTimersByTime(3000);expect(render.mock.lastCall?.[0]?.utteranceId).toBe("b");vi.advanceTimersByTime(3000);expect(render.mock.lastCall?.[0]).toBeNull();b.dispose();});
 it("busy and important messages preempt automatic chatter",()=>{vi.useFakeTimers();const render=vi.fn(),restore=vi.fn();const b=new CompanionBubble({render,playAction:()=>undefined,restoreLatest:restore});b.show(sample("a"));b.setUserBusy(true);expect(render.mock.lastCall?.[0]).toBeNull();expect(b.show(sample("b"))).toBe(false);b.setUserBusy(false);b.showImportant("reminder","提醒");expect(b.show(sample("c"))).toBe(false);expect(render.mock.lastCall?.[0]?.text).toBe("提醒");expect(restore).toHaveBeenCalled();b.dispose();});

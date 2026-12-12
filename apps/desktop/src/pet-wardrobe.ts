@@ -1,8 +1,9 @@
+import type { CompanionCharacter } from "@maneki-pet/core";
 import packIds from "../config/builtin-packs.json" with { type: "json" };
 import { button, el } from "./panel-elements.js";
 import { uiText } from "./ui-text.js";
 
-const variants = new Map<string, string>([
+const variants = new Map<string, CompanionCharacter>([
   ["mikan-cat", "cat"],
   ["momo-monkey", "monkey"],
   ["taro-dragon", "dragon"],

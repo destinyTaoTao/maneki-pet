@@ -15,6 +15,18 @@ interface Dependencies { call:Call; beforeShow?:()=>Promise<boolean>; show:(utte
 /** 展示端只采纳已确认 lease/策略的候选，任何身份或时钟不确定均保守丢弃。 */
 export class CompanionClient {
   private state:CompanionDisplayState={visible:false,busyReasons:[],activitySeq:0};
+  private characterTemplates = false;
+
+  // 旧 Runtime 严格校验 v1 字段。只在本次连接明确支持时附带角色。
+  private stateForRuntime(state: CompanionDisplayState): CompanionDisplayState {
+    if (this.characterTemplates) return state;
+    const { visible, busyReasons, activitySeq } = state;
+    return { visible, busyReasons, activitySeq };
+  }
+
+  private matchesCharacter(value: CompanionUtterance): boolean {
+    return !this.characterTemplates || value.character === this.state.character;
+  }
   private epoch=""; private connection=""; private instance="";
   private lease:CompanionLease|undefined; private deadline=0; private anchorMono=0; private anchorServer=0;
   private policy:CompanionPolicyEvent|undefined; private timer:ReturnType<typeof setTimeout>|undefined;
@@ -39,9 +51,10 @@ export class CompanionClient {
       const status=await this.deps.call("/companion/status") as CompanionStatus;
       if(generation!==this.generation||this.closed)return;
       if(status.protocolVersion!==1||status.runtimeEpoch!==this.epoch){this.deps.onUnavailable?.("companion_protocol_unsupported");return;}
+      this.characterTemplates = status.characterTemplates === true;
       const policy={runtimeEpoch:status.runtimeEpoch,policyRevision:status.policyRevision,settingsVersion:status.settingsVersion,historyEpoch:status.historyEpoch,dnd:status.dnd,companion:status.companion,healthy:status.companion!==null&&status.automaticBlock!=="storage_unavailable"&&status.automaticBlock!=="clock_untrusted"};
       this.applyPolicy(policy);this.instance=crypto.randomUUID();const submittedState={...this.state,busyReasons:[...this.state.busyReasons]};const start=this.deps.monoNow();this.lastClock={wall:this.deps.wallNow(),mono:start};
-      const lease=await this.deps.call("/companion/display/acquire",{protocolVersion:1,runtimeEpoch:this.epoch,connectionId:this.connection,displayInstanceId:this.instance,state:submittedState}) as CompanionLease;
+      const lease=await this.deps.call("/companion/display/acquire",{protocolVersion:1,runtimeEpoch:this.epoch,connectionId:this.connection,displayInstanceId:this.instance,state:this.stateForRuntime(submittedState)}) as CompanionLease;
       if(generation!==this.generation||this.closed)return;
       if(!this.adopt(lease,start,0)){this.invalidate();return;}this.retryAttempt=0;this.confirmedState=JSON.stringify(submittedState);if(this.confirmedState!==JSON.stringify(this.state))void this.renew();else this.schedule();
     } catch(error) {
@@ -80,7 +93,7 @@ export class CompanionClient {
   private async renewOnce():Promise<void>{
     if(this.renewing||!this.lease||!this.checkClock())return;this.renewing=true;clearTimeout(this.timer);
     const l=this.lease,generation=this.generation,start=this.deps.monoNow(),seq=l.stateSeq+1,state={...this.state,busyReasons:[...this.state.busyReasons]};
-    try {const next=await this.deps.call("/companion/display/renew",{protocolVersion:1,runtimeEpoch:this.epoch,leaseId:l.leaseId,stateSeq:seq,state}) as CompanionLease;
+    try {const next=await this.deps.call("/companion/display/renew",{protocolVersion:1,runtimeEpoch:this.epoch,leaseId:l.leaseId,stateSeq:seq,state:this.stateForRuntime(state)}) as CompanionLease;
       if(generation!==this.generation)return;
       if(!this.adopt(next,start,seq)){this.invalidate();return;}this.confirmedState=JSON.stringify(state);this.schedule();
     }catch{if(generation===this.generation)this.invalidate();}finally{this.renewing=false;}
@@ -96,7 +109,7 @@ export class CompanionClient {
     // 候选一经观察即终结；交互状态变化后不能重放先前丢弃的候选。
     this.remember(value.utteranceId);
     if(!p||!this.checkClock()||value.protocolVersion!==1||value.runtimeEpoch!==this.epoch||value.leaseId!==l.leaseId||value.displayInstanceId!==this.instance||value.displayStateSeq!==l.stateSeq||value.policyRevision!==p.policyRevision||value.historyEpoch!==p.historyEpoch||value.settingsVersion!==p.settingsVersion||!this.state.visible||this.state.busyReasons.length>0||!p.healthy||p.dnd||!p.companion?.murmurEnabled||(p.companion.murmurSnoozedUntil??0)>now||now>=value.expiresAt||mono>=this.anchorMono+(value.expiresAt-this.anchorServer)||typeof value.text!=="string"||!value.text.trim()||value.text.length>80||this.manualInFlight||value.createdAt<=this.suppressAutomaticThrough){void this.ack(value.utteranceId,"discarded");return false;}
-    const shown=this.deps.show(value);void this.ack(value.utteranceId,shown?"displayed":"discarded");return shown;
+    const shown=this.matchesCharacter(value) && this.deps.show(value);void this.ack(value.utteranceId,shown?"displayed":"discarded");return shown;
   }
   private remember(id:string):void {this.seen.add(id);while(this.seen.size>256)this.seen.delete(this.seen.values().next().value!);}
   async say():Promise<CompanionSayResponse>{
@@ -121,7 +134,7 @@ export class CompanionClient {
     const visible = !this.deps.beforeShow || await this.deps.beforeShow();
     const now=this.deps.wallNow();
     const eligible=visible&&!this.seen.has(u.utteranceId)&&generation===this.generation&&this.lease?.leaseId===l.leaseId&&this.checkClock()&&u.runtimeEpoch===this.epoch&&u.leaseId===l.leaseId&&u.displayInstanceId===this.instance&&u.displayStateSeq===this.lease.stateSeq&&u.policyRevision===this.policy?.policyRevision&&this.policy.healthy&&u.settingsVersion===this.policy.settingsVersion&&u.historyEpoch===this.policy.historyEpoch&&now<u.expiresAt&&this.deps.monoNow()<this.anchorMono+(u.expiresAt-this.anchorServer)&&this.state.visible&&!this.state.busyReasons.some(v=>v==="drag");
-    const shown=eligible&&this.deps.show(u);
+    const shown=eligible&&this.matchesCharacter(u)&&this.deps.show(u);
     this.remember(u.utteranceId);
     if(generation===this.generation&&this.lease?.leaseId===l.leaseId)void this.ack(u.utteranceId,shown?"displayed":"discarded");
     if(!shown)throw new AssistantClientError("companion_display_not_shown");

@@ -88,6 +88,9 @@ export class CompanionBubble {
   showFeedback(id:string,text:string):void {this.replace({utteranceId:id,text,mode:"manual"},4000);}
   setUserBusy(value:boolean):void {this.busy=value;if(value&&this.current&&this.current.mode!=="manual")this.dismiss(this.current.utteranceId);}
   dropAutomatic():void {if(this.current?.mode==="automatic")this.dismiss(this.current.utteranceId);}
+  dropCharacterLine(): void {
+    if (this.current?.utterance) this.dismiss(this.current.utteranceId);
+  }
   private replace(value: BubbleValue, duration: number): void {
     clearTimeout(this.timer);
     this.reading = false;

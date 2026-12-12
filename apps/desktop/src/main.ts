@@ -3,6 +3,7 @@ import {
   observationHostLabel,
   observationHosts,
   type ObservationHost,
+  type CompanionDisplayState,
   petStates,
   type PetState,
   type ValidatedPetPack,
@@ -167,6 +168,11 @@ function setUsageAlertAvailability(available: boolean): void {
   for (const alerts of Object.values(usageAlerts)) alerts.setAvailable(available);
 }
 
+function syncCompanionDisplay(presence: CompanionDisplayState): void {
+  const display = companionDisplayState(presence, companionIdle);
+  const character = petVariantForPack(selectedPack ?? packOrder[0]!);
+  companionClient?.setDisplayState(character === "custom" ? display : { ...display, character });
+}
 function syncProactiveAvailability(): void {
   syncOverviewEntry();
   const presence = companionPresence?.snapshot();
@@ -176,7 +182,7 @@ function syncProactiveAvailability(): void {
   const idle = synchronized && latestExpression === "idle" && !companionBubble?.showingUsage;
   if (companionIdle !== idle) {
     companionIdle = idle;
-    if (presence) companionClient?.setDisplayState(companionDisplayState(presence, idle));
+    if (presence) syncCompanionDisplay(presence);
   }
   if (!canAnimateBubble(presence, idle, reducedMotion.matches)) player.stopBubbleAction();
   setUsageAlertAvailability(ready && latestExpression !== "waiting_input");
@@ -398,7 +404,7 @@ companionClient=new CompanionClient({
   onUnavailable:()=>assistantPanel.setCompanionAvailability(assistantText.companionUnavailable),
 });
 companionPresence=new CompanionPresence(state=>{
-  companionClient?.setDisplayState(companionDisplayState(state, companionIdle));
+  syncCompanionDisplay(state);
   companionBubble?.setUserBusy(state.busyReasons.some(reason=>reason!=="important"));
   syncProactiveAvailability();
   if (state.visible && !state.busyReasons.length) queueMicrotask(() => waitingNotices.resumePending());
@@ -557,7 +563,9 @@ petButton.addEventListener("click", () => {
 function applyPack(id: string): void {
   const pack = packs.get(id);
   if (!pack) return;
+  if (id !== selectedPack) companionBubble?.dropCharacterLine();
   selectedPack = id;
+  if (companionPresence) syncCompanionDisplay(companionPresence.snapshot());
   document.documentElement.dataset.petTheme = petVariantForPack(id);
   player.loadPack(pack.pack, id, pack.manifest);
   assistantPanel.setPetAppearance(id);

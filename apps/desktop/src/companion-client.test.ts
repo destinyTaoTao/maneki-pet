@@ -6,6 +6,78 @@ import type { CompanionUtterance } from "@maneki-pet/core";
 const epoch="11111111-1111-4111-8111-111111111111", connection="22222222-2222-4222-8222-222222222222", leaseId="33333333-3333-4333-8333-333333333333";
 const status={protocolVersion:1,runtimeEpoch:epoch,serverNow:1000,policyRevision:0,settingsVersion:1,historyEpoch:0,dnd:false,companion:{murmurEnabled:true,murmurSnoozedUntil:null},automaticBlock:null,nextEligibleAt:null,limits:{minIntervalMs:7200000,maxPerLocalDay:4,maxPerRolling24h:4,leaseMs:15000,renewEveryMs:5000,candidateTtlMs:15000,replyTtlMs:600000}};
 afterEach(()=>vi.useRealTimers());
+it("切换角色后，即使租约尚未续期也丢弃上一只的手动台词", async () => {
+  const { client, call, show, instance } = setup();
+  call.mockResolvedValueOnce({ ...status, characterTemplates: true });
+  const state = { visible: true, busyReasons: [], activitySeq: 0 };
+  client.setDisplayState({ ...state, character: "monkey" });
+  await client.connected({ connectionId: connection, runtimeEpoch: epoch });
+  const utteranceId = crypto.randomUUID();
+  let respond!: (value: unknown) => void;
+  let finishRenewal!: () => void;
+  call.mockReturnValueOnce(new Promise((resolve) => { respond = resolve; }))
+    .mockReturnValueOnce(new Promise<void>((resolve) => { finishRenewal = resolve; }));
+  const pending = client.say();
+  expect(call).toHaveBeenLastCalledWith("/companion/say", expect.anything());
+  client.setDisplayState({ ...state, character: "dragon" });
+  respond({
+    supersedes: [],
+    utterance: {
+      protocolVersion: 1, runtimeEpoch: epoch, displayInstanceId: instance(), leaseId, utteranceId,
+      mode: "manual", templateId: "monkey_test", character: "monkey", theme: "play", text: "你好",
+      actionId: null, createdAt: 1000, expiresAt: 16000, replyExpiresAt: 601000, displayStateSeq: 0,
+      policyRevision: 0, settingsVersion: 1, historyEpoch: 0, displayDurationMs: 6000,
+    },
+  });
+  await expect(pending).rejects.toMatchObject({ code: "companion_display_not_shown" });
+  expect(show).not.toHaveBeenCalled();
+  expect(call).toHaveBeenCalledWith("/companion/ack", expect.objectContaining({ utteranceId, result: "discarded" }));
+  client.dispose();
+  finishRenewal();
+});
+it("旧 Runtime 仍收到精确的 v1 展示状态，新连接依据能力重新协商", async () => {
+  const { client, call } = setup();
+  const state = { visible: true, busyReasons: [], activitySeq: 0 };
+  client.setDisplayState({ ...state, character: "monkey" });
+  await client.connected({ connectionId: connection, runtimeEpoch: epoch });
+  expect(call.mock.calls[1]![1].state).toEqual(state);
+  client.setDisplayState({ ...state, character: "dragon" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(call.mock.calls[2]![1].state).toEqual(state);
+  client.disconnected();
+  call.mockResolvedValueOnce({ ...status, characterTemplates: true });
+  await client.connected({ connectionId: connection, runtimeEpoch: epoch });
+  expect(call.mock.lastCall![1].state).toEqual({ ...state, character: "dragon" });
+  client.disconnected();
+  await client.connected({ connectionId: connection, runtimeEpoch: epoch });
+  expect(call.mock.lastCall![1].state).toEqual(state);
+  client.dispose();
+});
+
+it("换角色时拒绝在途旧台词，续期后显示新角色台词", async () => {
+  const { client, call, instance, show } = setup();
+  call.mockResolvedValueOnce({ ...status, characterTemplates: true });
+  const state = { visible: true, busyReasons: [], activitySeq: 0 };
+  client.setDisplayState({ ...state, character: "monkey" });
+  await client.connected({ connectionId: connection, runtimeEpoch: epoch });
+  const candidate = (character: string, displayStateSeq: number) => ({
+    protocolVersion: 1, runtimeEpoch: epoch, displayInstanceId: instance(), leaseId, utteranceId: crypto.randomUUID(),
+    mode: "automatic", templateId: "test", character, theme: "play", text: "你好", actionId: null, createdAt: 1000,
+    expiresAt: 16000, replyExpiresAt: 601000, displayStateSeq, policyRevision: 0, settingsVersion: 1,
+    historyEpoch: 0, displayDurationMs: 6000,
+  });
+  client.setDisplayState({ ...state, character: "dragon" });
+  const send = (character: string, seq: number) => client.onEvent({
+    eventId: "1", occurredAt: "", kind: "assistant.companion", payload: candidate(character, seq),
+  });
+  send("monkey", 0);
+  await vi.advanceTimersByTimeAsync(0);
+  send("monkey", 1);
+  expect(show).not.toHaveBeenCalled();
+  send("dragon", 1);
+  expect(show).toHaveBeenCalledOnce();
+  client.dispose();
+});
 function setup(){vi.useFakeTimers();vi.setSystemTime(1000);let instance="";const show=vi.fn((_utterance:CompanionUtterance)=>true),reconnect=vi.fn();const call=vi.fn(async(path:string,body?:any):Promise<unknown>=>{if(path==="/companion/status")return status;if(path==="/companion/display/acquire"){instance=body.displayInstanceId;return {runtimeEpoch:epoch,connectionId:connection,displayInstanceId:instance,leaseId,stateSeq:0,serverNow:1000,expiresAt:16000,leaseMs:15000,policyRevision:0};}if(path==="/companion/display/renew")return {runtimeEpoch:epoch,connectionId:connection,displayInstanceId:instance,leaseId,stateSeq:body.stateSeq,serverNow:Date.now(),expiresAt:Date.now()+15000,leaseMs:15000,policyRevision:0};return {recorded:true};});const client=new CompanionClient({call,show,reconnect,wallNow:Date.now,monoNow:()=>Date.now()});return {client,call,show,reconnect,instance:()=>instance};}
 it("old ready and old runtime never register displays",async()=>{const {client,call}=setup();await client.connected({});expect(call).not.toHaveBeenCalled();call.mockRejectedValueOnce(new AssistantClientError("not_found"));await client.connected({connectionId:connection,runtimeEpoch:epoch});expect(call).toHaveBeenCalledTimes(1);client.dispose();});
 it("accepts only matching active lease, state and policy; busy blocks locally",async()=>{const {client,show,instance}=setup();client.setDisplayState({visible:true,busyReasons:[],activitySeq:0});await client.connected({connectionId:connection,runtimeEpoch:epoch});const payload={protocolVersion:1,runtimeEpoch:epoch,connectionId:connection,displayInstanceId:instance(),leaseId,utteranceId:crypto.randomUUID(),mode:"automatic",templateId:"a",theme:"a",text:"你好",actionId:null,createdAt:1000,expiresAt:16000,replyExpiresAt:601000,displayStateSeq:0,policyRevision:0,settingsVersion:1,historyEpoch:0,displayDurationMs:6000};client.onEvent({eventId:"1",occurredAt:"",kind:"assistant.companion",payload});expect(show).toHaveBeenCalledTimes(1);client.onEvent({eventId:"1",occurredAt:"",kind:"assistant.companion",payload});expect(show).toHaveBeenCalledTimes(1);client.setDisplayState({visible:true,busyReasons:["drag"],activitySeq:1});client.onEvent({eventId:"2",occurredAt:"",kind:"assistant.companion",payload:{...payload,utteranceId:crypto.randomUUID()}});expect(show).toHaveBeenCalledTimes(1);client.dispose();});
