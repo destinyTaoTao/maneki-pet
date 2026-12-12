@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,7 +12,8 @@ const readJson = path => JSON.parse(readFileSync(path, "utf8"));
 let root, dist;
 
 beforeAll(async () => {
-  root = mkdtempSync(join(tmpdir(), "maneki-builtin-"));
+  // Windows 的 TEMP 可能是 8.3 短路径，Vite 解析入口后使用长路径，两者必须指向同一构建根。
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), "maneki-builtin-")));
   dist = join(root, "dist");
   writeFileSync(join(root, "index.html"), "<!doctype html><title>Fixture</title>");
   // 使用实际构建配置和 public，入口与产物仅放在测试目录。
