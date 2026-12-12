@@ -28,6 +28,145 @@ function setup(...ids: string[]) {
   return { player, current, finish, render };
 }
 
+function character(id: string, hour = 12) {
+  vi.setSystemTime(new Date(2026, 11, 12, hour, 0));
+  const test = setup();
+  const pack = fixture("stretch", "knead", "rub-face", "scratch-ear", "yawn", "look-around", "head-tilt", "wave",
+    "click-response", "nose-boop", "finger-heart", "jump", "clap");
+  test.player.loadPack(pack, id, manifest);
+  test.player.setIdleAvailable(true);
+  return test;
+}
+
+it.each([
+  ["mikan-cat", 110, "stretch", "nose-boop", "click-response", "clap"],
+  ["momo-monkey", 70, "scratch-ear", "wave", "wave", "jump"],
+  ["taro-dragon", 85, "look-around", "head-tilt", "nose-boop", "clap"],
+] as const)("%s 按角色在片尾回应靠近、空闲、轻点和完成", (id, seconds, idle, nearby, tap, cheer) => {
+  const { player, current, finish } = character(id);
+  player.respondToTap();
+  expect(current().actionId).toBe(tap);
+  finish();
+  vi.advanceTimersByTime(seconds * 1000 - 1);
+  finish();
+  expect(current().actionId).toBeUndefined();
+  vi.advanceTimersByTime(1);
+  finish();
+  expect(current().actionId).toBe(idle);
+  finish();
+  player.setNearby(true);
+  vi.advanceTimersByTime(650);
+  expect(current().actionId).toBeUndefined();
+  finish();
+  expect(current().actionId).toBe(nearby);
+  finish();
+  player.playBubbleAction("clap", "jump");
+  expect(current().actionId).toBe(cheer);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("短暂路过、原生轮廓重发、冷却与勿扰恢复不会重复触发靠近动作", () => {
+  const { player, finish, current } = character("taro-dragon");
+  player.setNearby(true);
+  vi.advanceTimersByTime(640);
+  finish();
+  player.setNearby(false);
+  vi.advanceTimersByTime(1000);
+  finish();
+  expect(current().actionId).toBeUndefined();
+  player.setNearby(true);
+  vi.advanceTimersByTime(700);
+  finish();
+  expect(current().actionId).toBe("head-tilt");
+  finish();
+  player.setNearby(true);
+  player.setNearby(false);
+  player.setNearby(true);
+  vi.advanceTimersByTime(31_000);
+  player.setNearby(true);
+  finish();
+  expect(current().actionId).toBeUndefined();
+  player.setNearby(false);
+  player.setNearby(true);
+  player.setIdleAvailable(false);
+  player.setIdleAvailable(true);
+  vi.advanceTimersByTime(2000);
+  finish();
+  expect(current().actionId).toBeUndefined();
+  player.setNearby(false);
+  player.setNearby(true);
+  vi.advanceTimersByTime(800);
+  finish();
+  expect(current().actionId).toBe("look-around");
+});
+
+it.each([23, 0, 6])("本地 %s 点空闲频率减半，深夜动作不影响主动点播", hour => {
+  const { player, finish, current } = character("momo-monkey", hour);
+  vi.advanceTimersByTime(139_999);
+  finish();
+  expect(current().actionId).toBeUndefined();
+  vi.advanceTimersByTime(1);
+  finish();
+  expect(current().actionId).toBe("yawn");
+  player.playAction("jump");
+  expect(current().actionId).toBe("jump");
+  finish();
+  player.setNearby(true);
+  vi.advanceTimersByTime(1000);
+  finish();
+  expect(current().actionId).toBe("head-tilt");
+});
+
+it("一串轻点最多追加一次不同的回应，不抢占工作或让旧动作在恢复时回放", () => {
+  const { player, finish, current, render } = character("momo-monkey");
+  const start = render.mock.calls.length;
+  for (let i = 0; i < 12; i++) player.respondToTap();
+  expect(render).toHaveBeenCalledTimes(start + 1);
+  expect(current().actionId).toBe("wave");
+  finish();
+  expect(current().actionId).toBe("finger-heart");
+  finish();
+  expect(current().actionId).toBeUndefined();
+  player.respondToTap();
+  player.respondToTap();
+  const old = current().id;
+  player.setState("working");
+  finish(old);
+  vi.advanceTimersByTime(600_000);
+  finish();
+  player.setState("idle");
+  finish();
+  expect(current().actionId).toBeUndefined();
+  player.respondToTap();
+  player.respondToTap();
+  player.setVisible(false);
+  player.setVisible(true);
+  finish();
+  expect(current().actionId).toBeUndefined();
+});
+
+it("多个待答不会连续打断招手，勿扰只停自动招手，减少动态效果保留主动点播", () => {
+  const { player, current, render } = character("mikan-cat");
+  player.setState("waiting_input");
+  player.waveWhileWaiting();
+  const count = render.mock.calls.length;
+  player.waveWhileWaiting();
+  expect(render).toHaveBeenCalledTimes(count);
+  player.stopWaitingWave();
+  expect(current().actionId).toBeUndefined();
+  player.playAction("wave");
+  player.stopWaitingWave();
+  expect(current().actionId).toBe("wave");
+  player.setReducedMotion(true);
+  player.waveWhileWaiting();
+  expect(current().actionId).toBeUndefined();
+  player.setState("idle");
+  player.respondToTap();
+  expect(current().actionId).toBeUndefined();
+  player.playAction("wave");
+  expect(current().actionId).toBe("wave");
+});
+
 it.each(["click-response", "nose-boop"])("轻点按包能力交替播放 %s 和招手，换包回到首选动作", preferred => {
   const { player, current, finish } = setup("wave", preferred);
   for (const expected of [preferred, "wave", preferred]) {

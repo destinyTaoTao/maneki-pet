@@ -8,6 +8,7 @@ import {
 } from "@maneki-pet/core";
 
 import { petPortrait } from "./pet-wardrobe.js";
+import { idleBehavior, petBehavior } from "./pet-behavior.js";
 import { AssetCache } from "./asset-cache.js";
 import { withinPixelBudget } from "./media-budget.js";
 import { verifiedMediaUrl } from "./pack-assets.js";
@@ -23,7 +24,14 @@ export class PetPlayer {
   private disposed = false;
   private reducedMotion = false;
   private latestState: PetState = "idle";
-  private automaticAction: "music" | "bubble" | "idle" | undefined;
+  private automaticAction: "music" | "bubble" | "idle" | "waiting" | undefined;
+  private character = petBehavior("");
+  private nearby = false;
+  private approachedAt: number | undefined;
+  private lastApproach = -Infinity;
+  private approachIndex = 0;
+  private lastReaction: string | undefined;
+  private tap: "playing" | "again" | undefined;
   private idleAvailable = false;
   private idleSince = 0;
   private idleIndex = 0;
@@ -74,6 +82,8 @@ export class PetPlayer {
     this.visible = visible;
     if (!visible) {
       this.setIdleAvailable(false);
+      this.tap = undefined;
+      this.setNearby(false);
       this.automaticAction = undefined;
       this.releaseMedia();
     } else if (this.chain) {
@@ -95,6 +105,7 @@ export class PetPlayer {
   loadPack(pack: PetPack, packId: string, manifest: ValidatedPetPack["manifest"]): void {
     if (this.disposed) return;
     this.resetIdle();
+    this.character = petBehavior(packId);
     this.manifest = manifest;
     this.automaticAction = undefined;
     this.musicVariation = false;
@@ -110,6 +121,8 @@ export class PetPlayer {
 
   setState(state: PetState): void {
     this.automaticAction = undefined;
+    this.tap = undefined;
+    this.approachedAt = undefined;
     this.latestState = state;
     this.idleSince = performance.now();
     if (this.visible && this.chain) {
@@ -121,6 +134,11 @@ export class PetPlayer {
     this.idleSince = performance.now();
     this.idleIndex = 0;
     this.tapIndex = 0;
+    this.tap = undefined;
+    this.approachIndex = 0;
+    this.lastApproach = -Infinity;
+    this.lastReaction = undefined;
+    this.approachedAt = undefined;
   }
 
   setIdleAvailable(available: boolean): void {
@@ -128,20 +146,39 @@ export class PetPlayer {
     if (this.idleAvailable === enabled) return;
     this.idleAvailable = enabled;
     this.idleSince = performance.now();
+    this.approachedAt = undefined;
+    if (!enabled && this.tap === "again") this.tap = "playing";
     if (!enabled && this.automaticAction === "idle") this.setState(this.latestState);
+  }
+
+  // 原生轮廓每秒也会重发。同一次停留只回应一次；短暂路过和冷却期间不排队。
+  setNearby(nearby: boolean): void {
+    if (this.nearby === nearby) return;
+    this.nearby = nearby;
+    const now = performance.now();
+    this.approachedAt = nearby && this.idleAvailable && this.canPlayWhenIdle() &&
+      !this.automaticAction && now - this.lastApproach >= 30_000 ? now : undefined;
   }
 
   private rotation(choices: string[], index: number): string | undefined {
     const available = choices.filter(id => this.hasAction(id));
-    return available.length ? available[index % available.length] : undefined;
+    if (!available.length) return undefined;
+    const preferred = available[index % available.length];
+    return preferred === this.lastReaction ? available[(index + 1) % available.length] : preferred;
   }
 
   respondToTap(): void {
-    if (!this.visible || !this.chain || this.latestState !== "idle") return;
-    const action = this.rotation(["click-response", "nose-boop", "wave"], this.tapIndex);
+    if (!this.visible || this.reducedMotion || !this.chain || this.latestState !== "idle") return;
+    // 快速连点只在当前片段结束后接一次，不反复取消正在加载的素材。
+    if (this.tap) { this.tap = "again"; return; }
+    const action = this.rotation(this.character.tap, this.tapIndex);
     if (!action) return;
     this.playAction(action);
-    if (this.chain.current.actionId === action) this.tapIndex++;
+    if (this.chain.current.actionId === action) {
+      this.tap = "playing";
+      this.lastReaction = action;
+      this.tapIndex++;
+    }
   }
 
   playExternalAction(actionId: string): void {
@@ -155,6 +192,8 @@ export class PetPlayer {
     if (this.automaticAction && this.hasAction(actionId)) this.chain.setState(this.latestState);
     const playback = this.chain.play(actionId);
     if (playback) {
+      this.tap = undefined;
+      this.approachedAt = undefined;
       this.automaticAction = undefined;
       this.render(playback);
     }
@@ -174,17 +213,30 @@ export class PetPlayer {
     if (this.automaticAction === "idle") this.chain.setState(this.latestState);
     const playback = this.chain.play(action);
     if (!playback) return false;
+    this.approachedAt = undefined;
     this.automaticAction = owner;
     this.render(playback);
     return true;
   }
 
   playBubbleAction(...choices: string[]): void {
-    this.playWhenIdle("bubble", choices.find(id => this.hasAction(id)));
+    const cheer = this.character.cheer;
+    const preferred = choices.includes(cheer) && this.hasAction(cheer) ? cheer : choices.find(id => this.hasAction(id));
+    this.playWhenIdle("bubble", preferred);
   }
 
   stopBubbleAction(): void {
     if (this.automaticAction === "bubble") this.setState(this.latestState);
+  }
+
+  waveWhileWaiting(): void {
+    if (this.reducedMotion || this.latestState !== "waiting_input" || this.automaticAction === "waiting") return;
+    this.playAction("wave");
+    if (this.chain?.current.actionId === "wave") this.automaticAction = "waiting";
+  }
+
+  stopWaitingWave(): void {
+    if (this.automaticAction === "waiting") this.setState(this.latestState);
   }
 
   private musicAction(): string | undefined {
@@ -210,17 +262,40 @@ export class PetPlayer {
     // 借用自然片段边界，避免额外计时器，也不在其他动作刚结束时接着打扰。
     if (this.chain.current.actionId) {
       this.idleSince = performance.now();
-    } else if (this.idleAvailable && this.latestState === "idle" && performance.now() - this.idleSince >= 90_000) {
-      this.idleSince = performance.now();
-      const action = this.rotation(["stretch", "knead", "rub-face", "scratch-ear"], this.idleIndex);
-      if (this.playWhenIdle("idle", action)) {
-        this.idleIndex++;
-        return;
+    } else if (this.idleAvailable && this.latestState === "idle" && this.reactWhileIdle()) return;
+    const playback = this.chain.complete(playbackId);
+    if (!playback.actionId) {
+      this.automaticAction = undefined;
+      const again = this.tap === "again";
+      this.tap = undefined;
+      if (again) {
+        this.respondToTap();
+        if (this.chain.current.id !== playback.id) return;
       }
     }
-    const playback = this.chain.complete(playbackId);
-    if (!playback.actionId) this.automaticAction = undefined;
     if (playback.id !== playbackId) this.render(playback);
+  }
+
+  private reactWhileIdle(): boolean {
+    const now = performance.now();
+    const { idleSeconds, idle, approach } = idleBehavior(this.character, new Date().getHours());
+    if (this.approachedAt !== undefined && now - this.approachedAt >= 650) {
+      this.approachedAt = undefined;
+      const action = this.rotation(approach, this.approachIndex);
+      if (this.playWhenIdle("idle", action)) {
+        this.lastApproach = now;
+        this.lastReaction = action;
+        this.approachIndex++;
+        return true;
+      }
+    }
+    if (now - this.idleSince < idleSeconds * 1000) return false;
+    this.idleSince = now;
+    const action = this.rotation(idle, this.idleIndex);
+    if (!this.playWhenIdle("idle", action)) return false;
+    this.lastReaction = action;
+    this.idleIndex++;
+    return true;
   }
 
   private render(playback: Playback): void {

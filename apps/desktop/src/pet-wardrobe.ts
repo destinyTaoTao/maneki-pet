@@ -46,6 +46,7 @@ export function createPetWardrobe(onSelect: (id: string) => void) {
     const portrait = el("img");
     portrait.alt = "";
     portrait.draggable = false;
+    portrait.loading = "lazy";
     portrait.src = petPortrait(id);
     portrait.addEventListener("error", () => { portrait.hidden = true; });
     const name = el("span");
