@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { parseArgs } from "node:util";
 import {
+  hookHosts,
   observationHosts,
+  isHookHost,
   observationProjectParent,
   sessionPhases,
   type ObservationHost,
@@ -14,7 +16,7 @@ import { createCliClient } from "./client.js";
 import { recordHookDrop } from "./hook-diagnostics.js";
 import { readBoundedStdin } from "./bounded-stdin.js";
 
-const HOOK_TIMEOUT_MS = 1_500;
+export const HOOK_TIMEOUT_MS = 1_500;
 const HOOK_MAX_BYTES = 1024 * 1024;
 export const codexMcpHook = {
   type: "mcp_tool",
@@ -95,7 +97,7 @@ function mapLifecycleHook(host: "claude-code" | "codex", raw: Record<string, unk
       summary = "本轮任务失败";
       break;
     case "SessionEnd":
-      phase = host === "claude-code" ? "cancelled" : "completed";
+      phase = "cancelled";
       summary = "会话已结束";
       break;
     default:
@@ -107,7 +109,7 @@ function mapLifecycleHook(host: "claude-code" | "codex", raw: Record<string, unk
     sessionId: safeSessionId(raw.session_id, host),
     projectName: projectFromCwd(raw.cwd),
     phase,
-    ...(host === "claude-code" && eventName === "SessionEnd" ? { eventKind: "session_ended" as const } : {}),
+    ...(eventName === "SessionEnd" ? { eventKind: "session_ended" as const } : {}),
     ...(summary ? { summary } : {}),
     observedAt: now,
   };
@@ -115,6 +117,85 @@ function mapLifecycleHook(host: "claude-code" | "codex", raw: Record<string, unk
 
 export function mapClaudeCodeHook(raw: Record<string, unknown>, now = Date.now()): SessionObservationEventInput | null {
   return mapLifecycleHook("claude-code", raw, now);
+}
+
+/** Gemini 的提示、工具结果和通知详情不离开 Hook 进程。 */
+export function mapGeminiHook(raw: Record<string, unknown>, now = Date.now()): SessionObservationEventInput | null {
+  if (typeof raw.session_id !== "string" || !/^[A-Za-z0-9_.:-]{1,160}$/.test(raw.session_id)) return null;
+  const base = {
+    host: "gemini-cli" as const, sessionId: raw.session_id,
+    projectName: projectFromCwd(raw.cwd), observedAt: now,
+  };
+  switch (raw.hook_event_name) {
+    case "BeforeAgent": return { ...base, phase: "thinking", summary: "开始处理请求" };
+    case "Notification":
+      return raw.notification_type === "ToolPermission"
+        ? { ...base, phase: "waiting_input", summary: "等待权限确认" } : null;
+    case "AfterTool": return { ...base, phase: "working", summary: "工具执行结束，继续处理" };
+    case "AfterAgent": return { ...base, phase: "completed", summary: "本轮已回复" };
+    case "SessionEnd": return { ...base, phase: "cancelled", eventKind: "session_ended", summary: "会话已结束" };
+    default: return null;
+  }
+}
+
+/** Copilot CLI 的 PascalCase 事件自带时间，保留宿主顺序，忽略子代理和提示正文。 */
+export function mapCopilotHook(raw: Record<string, unknown>, now = Date.now()): SessionObservationEventInput | null {
+  if (Object.hasOwn(raw, "agent_id") || Object.hasOwn(raw, "agent_type") || Object.hasOwn(raw, "parent_agent_id") ||
+      typeof raw.session_id !== "string" || !/^[A-Za-z0-9_.:-]{1,160}$/.test(raw.session_id) ||
+      typeof raw.timestamp !== "string" ||
+      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(raw.timestamp)) return null;
+  const observedAt = Date.parse(raw.timestamp);
+  if (!Number.isFinite(observedAt) || observedAt < 0 || observedAt > now) return null;
+  const base = {
+    host: "copilot-cli" as const, sessionId: raw.session_id,
+    projectName: projectFromCwd(raw.cwd), observedAt,
+  };
+  switch (raw.hook_event_name) {
+    case "UserPromptSubmit": return { ...base, phase: "thinking", summary: "开始处理请求" };
+    case "PostToolUse": return { ...base, phase: "working", summary: "工具执行结束，继续处理" };
+    case "Stop": return { ...base, phase: "completed", summary: "本轮已回复" };
+    case "SessionEnd":
+      switch (raw.reason) {
+        case "complete": return { ...base, phase: "completed", summary: "会话已完成" };
+        case "error":
+        case "timeout": return { ...base, phase: "failed", summary: "会话异常结束" };
+        case "abort":
+        case "user_exit": return { ...base, phase: "cancelled", eventKind: "session_ended", summary: "会话已结束" };
+        default: return null;
+      }
+    default: return null;
+  }
+}
+
+// 用户级 Hook 的进程目录是 ~/.cursor，工具 cwd 也可能与工作区不同。
+function cursorWorkspaceRoot(raw: Record<string, unknown>): string | undefined {
+  const roots = raw.workspace_roots;
+  if (!Array.isArray(roots) || roots.length !== 1 || typeof roots[0] !== "string") return undefined;
+  const root = roots[0].replaceAll("\\", "/").replace(/^\/(?=[a-z]:\/)/i, "").replace(/\/+$/, "");
+  if (!/^(?:[a-z]:)?\/[^/]/i.test(root) || /[\x00-\x1f\x7f-\x9f]/.test(root) ||
+      root.split("/").some(part => part === "." || part === "..")) return undefined;
+  return root;
+}
+
+/** Cursor 只观察工具成功和回合结束，不响应权限、上下文或后续消息请求。 */
+export function mapCursorHook(raw: Record<string, unknown>, now = Date.now()): SessionObservationEventInput | null {
+  if (typeof raw.conversation_id !== "string" || !/^[A-Za-z0-9_.:-]{1,160}$/.test(raw.conversation_id) ||
+      raw.subagent_id != null || raw.subagent_type != null || raw.parent_conversation_id != null) return null;
+  const root = cursorWorkspaceRoot(raw);
+  const base = {
+    host: "cursor" as const, sessionId: raw.conversation_id, observedAt: now,
+    projectName: root ? projectFromCwd(root) : "Cursor 工作区",
+  };
+  if (raw.hook_event_name === "postToolUse") {
+    return { ...base, phase: "working", summary: "工具执行结束，继续处理" };
+  }
+  if (raw.hook_event_name !== "stop") return null;
+  switch (raw.status) {
+    case "completed": return { ...base, phase: "completed", summary: "本轮任务已完成" };
+    case "aborted": return { ...base, phase: "cancelled", summary: "本轮已中断" };
+    case "error": return { ...base, phase: "failed", summary: "本轮任务失败" };
+    default: return null;
+  }
 }
 
 /** Codex 支持生命周期 Hook 输入及旧版回合完成 notify JSON。 */
@@ -161,8 +242,8 @@ export async function reportHookSession(
  */
 export async function runHookCommand(argv: string[]): Promise<void> {
   const target = argv[0];
-  if (target !== "claude-code" && target !== "codex") {
-    process.stderr.write("用法：maneki hook <claude-code|codex>\n");
+  if (!isHookHost(target)) {
+    process.stderr.write(`用法：maneki hook <${hookHosts.join("|")}>\n`);
     process.exitCode = 2;
     return;
   }
@@ -194,18 +275,21 @@ export async function runHookCommand(argv: string[]): Promise<void> {
       await recordHookDrop(target, "invalid_input");
       return;
     }
-    const event =
-      target === "claude-code"
-        ? mapClaudeCodeHook(parsed as Record<string, unknown>)
-        : mapCodexHook(parsed as Record<string, unknown>);
+    const mapEvent = {
+      "claude-code": mapClaudeCodeHook, codex: mapCodexHook,
+      "gemini-cli": mapGeminiHook, "copilot-cli": mapCopilotHook, cursor: mapCursorHook,
+    }[target];
+    const raw = parsed as Record<string, unknown>;
+    const event = mapEvent(raw);
     if (!event) return;
     failure = "report_failed";
     const client = createCliClient({ tokenFile, timeoutMs: HOOK_TIMEOUT_MS });
-    await reportHookSession(client, event, (parsed as Record<string, unknown>).cwd);
+    await reportHookSession(client, event, target === "cursor" ? cursorWorkspaceRoot(raw) : raw.cwd);
   } catch {
     await recordHookDrop(target, failure);
   } finally {
     clearTimeout(deadline);
+    if (target === "gemini-cli" || target === "cursor") process.stdout.write("{}\n");
   }
 }
 

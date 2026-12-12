@@ -22,4 +22,43 @@ describe("DshSessionObserver", () => {
     expect(observer.process({ sessionId: "s2", event: { seq: 1, type: "tool/call", data: { name: "ask_user_question" } } })?.phase).toBe("waiting_input");
     expect(observer.process({ sessionId: "s2", event: { seq: 2, type: "turn/end", data: { turn: 0, reason: { kind: "blocked" } } } })?.phase).toBe("waiting_input");
   });
+
+  it("提问和授权各自匹配，最后一项响应后才解除等待，不读取问答正文", () => {
+    const observer = new DshSessionObserver();
+    let seq = 0;
+    const emit = (type: string, data: Record<string, unknown>, sessionId = "main") =>
+      observer.process({ sessionId, event: { seq: seq++, type, data } })?.phase;
+    const result = (toolCallId: string, turn = 1) => ({
+      turn, message: { toolCallId, get content() { throw new Error("不得读取回答"); } },
+    });
+    expect(emit("turn/start", { turn: 1 })).toBe("working");
+    expect(emit("tool/call", { turn: 1, name: "ask_user_question", callId: "a" })).toBe("waiting_input");
+    expect(emit("tool/call", { turn: 1, name: "ask_user_question", callId: "b" })).toBe("waiting_input");
+    expect(emit("approval/asked", { id: "b" })).toBe("waiting_input");
+    expect(emit("tool/call", { turn: 1, name: "read" })).toBe("waiting_input");
+    expect(emit("tool/result", result("a"), "other")).toBeUndefined();
+    expect(emit("tool/result", result("a", 0))).toBeUndefined();
+    expect(emit("tool/result", result("x"))).toBeUndefined();
+    expect(emit("tool/result", result("b"))).toBe("waiting_input");
+    expect(emit("approval/decided", { id: "missing" })).toBeUndefined();
+    expect(emit("approval/decided", { id: "b" })).toBe("waiting_input");
+    expect(emit("tool/result", result("a"))).toBe("working");
+    expect(emit("tool/result", result("a"))).toBeUndefined();
+  });
+
+  it("会话结束和释放后丢弃旧的等待，同一会话 ID 可重新从序号零开始", () => {
+    const observer = new DshSessionObserver();
+    const emit = (seq: number, type: string, data: Record<string, unknown>) =>
+      observer.process({ sessionId: "main", event: { seq, type, data } })?.phase;
+    expect(emit(0, "turn/start", { turn: 1 })).toBe("working");
+    expect(emit(1, "approval/asked", { id: "a" })).toBe("waiting_input");
+    expect(emit(2, "turn/end", { turn: 1, reason: { kind: "aborted" } })).toBe("cancelled");
+    expect(emit(3, "approval/decided", { id: "a" })).toBeUndefined();
+    expect(emit(3, "approval/asked", { id: "stale" })).toBeUndefined();
+    expect(emit(4, "turn/start", { turn: 2 })).toBe("working");
+    expect(emit(5, "approval/asked", { id: "b" })).toBe("waiting_input");
+    observer.release("main");
+    expect(emit(0, "turn/start", { turn: 1 })).toBe("working");
+    expect(emit(1, "approval/decided", { id: "b" })).toBeUndefined();
+  });
 });

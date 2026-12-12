@@ -115,7 +115,8 @@ export class SessionObservations {
       active(clientId: string): boolean;
       publish(): void;
       onAggregateState?: (state: PetState | null) => void;
-      onCompleted?: () => void;
+      onCompleted?: (host: ObservationHost, count: number) => void;
+      onFailed?: (host: ObservationHost, count: number) => void;
       onWaitingInput?: (notice: WaitingIdentity & { projectName: string; summary?: string; waitingCount: number }) => void;
       onWaitingCleared?: (notice: WaitingIdentity & { waitingCount: number }) => void;
       now?: () => number;
@@ -223,11 +224,11 @@ export class SessionObservations {
       JSON.stringify(previous.sessions) !== JSON.stringify(rows);
     this.ensureTimer();
     if (changed) {
-      const completed = previous?.connected && next.connected ? rows.filter((row) => {
+      const results = previous?.connected && next.connected ? rows.filter((row) => {
         const prior = priorRows.get(row.sessionId);
-        return row.phase === "completed" && prior && !isTerminal(prior.phase);
+        return (row.phase === "completed" || row.phase === "failed") && prior && !isTerminal(prior.phase);
       }) : [];
-      this.notifyReport(host, next, completed);
+      this.notifyReport(host, next, results);
     }
   }
 
@@ -260,7 +261,8 @@ export class SessionObservations {
     const profileId = v.profileId ? String(v.profileId) : host;
     if (
       !/^[A-Za-z0-9_.:-]{1,160}$/.test(sessionId) ||
-      (v.eventKind !== undefined && (host !== "claude-code" || phase !== "cancelled")) ||
+      (v.eventKind !== undefined && (phase !== "cancelled" ||
+        (host !== "codex" && host !== "claude-code" && host !== "gemini-cli" && host !== "copilot-cli"))) ||
       !isObservationProjectName(String(v.projectName)) ||
       (projectParent !== undefined && !isObservationProjectParent(projectParent)) ||
       !/^[A-Za-z0-9_-]{1,64}$/.test(sourceId) ||
@@ -347,7 +349,7 @@ export class SessionObservations {
     };
     this.sources.set(key, next);
     this.ensureTimer();
-    this.notifyReport(host, next, phase === "completed" ? [updated] : []);
+    this.notifyReport(host, next, phase === "completed" || phase === "failed" ? [updated] : []);
     return updated;
   }
 
@@ -567,14 +569,15 @@ export class SessionObservations {
     return { rows, online: onlineSources };
   }
 
-  private notifyReport(host: ObservationHost, source: Source, completed: ObservedSession[]): void {
+  private notifyReport(host: ObservationHost, source: Source, results: ObservedSession[]): void {
     this.lastReport = { host, receivedAt: this.now() };
-    const candidates = completed.map((row) => ({ row, key: observationKey(source, host, row.sessionId) }))
-      .filter(({ key }) => this.latest.get(key)?.phase !== "completed");
+    const candidates = results.map((row) => ({ row, key: observationKey(source, host, row.sessionId) }))
+      .filter(({ key, row }) => this.latest.get(key)?.phase !== row.phase);
     const view = this.notifyChange();
-    if (candidates.some(({ key, row }) => view.rows.get(key)?.row === row && !this.hidden(key, row))) {
-      this.deps.onCompleted?.();
-    }
+    const visible = candidates.filter(({ key, row }) => view.rows.get(key)?.row === row && !this.hidden(key, row));
+    const failed = visible.filter(({ row }) => row.phase === "failed").length;
+    if (failed) this.deps.onFailed?.(host, failed);
+    if (visible.length > failed) this.deps.onCompleted?.(host, visible.length - failed);
   }
 
   private selectionId(key: string, { source, row, online }: Observation): string {

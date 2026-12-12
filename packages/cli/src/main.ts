@@ -2,19 +2,20 @@
 /** Maneki v2 统一 CLI：`maneki <pair|revoke|mcp|hook|report|state|say|play|briefing|remind|...>` */
 import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
+import { hookHosts, watchdogHosts } from "@maneki-pet/core";
 import { isExpressionState } from "@maneki-pet/sdk";
 import { createCliClient, safeError } from "./client.js";
 import { runHookCommand, runReportCommand } from "./hooks.js";
 
 const usage = `Maneki v2 CLI
 用法：
-  maneki setup <claude-code|codex> [--uninstall|--check [--json]|--post-tool-use <command|mcp>]
+  maneki setup <${watchdogHosts.join("|")}> [--uninstall|--check [--json]|--post-tool-use <command|mcp>]
   maneki setup-claude-usage [--uninstall|--print-command|--wrap]
   maneki claude-usage --token-file <path> [--port <n>]
   maneki pair <name> [--preset watchdog|bot|full | --scopes ...] [--config-dir <dir>] [--port <n>] [--mcp-config] [--unique-name]
   maneki revoke <name|clientId> [--config-dir <dir>] [--port <n>]
   maneki mcp [--codex-hook]
-  maneki hook <claude-code|codex> [--token-file <path>]
+  maneki hook <${hookHosts.join("|")}> [--token-file <path>]
   maneki report --host <host> --session <id> [--project <name>] --phase <phase> [--summary <text>]
   maneki state get | set <state> [--source-id <uuid>]
   maneki say <text> [--ttl <ms>]
@@ -39,6 +40,10 @@ async function main(): Promise<void> {
     case "claude-usage": {
       const { runClaudeUsageReporter } = await import("./claude-usage.js");
       return runClaudeUsageReporter(rest);
+    }
+    case "opencode-event": {
+      const { runOpenCodeEvent } = await import("./opencode-setup.js");
+      return runOpenCodeEvent(rest);
     }
     case "setup": {
       const { runSetupCommand } = await import("./setup.js");

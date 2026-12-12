@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { DailyQuotaPolicy, type SystemNotifier } from "@maneki-pet/core";
+import { DailyQuotaPolicy, observationHostLabel, type ObservationHost, type SystemNotifier } from "@maneki-pet/core";
 import { AssistantService } from "./assistant-service.js";
 import { readAssistantSettings } from "./assistant-settings.js";
 import { generateToken, hashToken, TicketIssuer } from "./auth.js";
@@ -130,7 +130,17 @@ export async function startRuntime(options: RuntimeOptions): Promise<StartedRunt
       },
     };
 
-    let nextCompletionNoticeAt = 0;
+    let nextResultNoticeAt = 0;
+    const publishResult = (host: ObservationHost, count: number, failed: boolean) => {
+      const now = Date.now();
+      if (now < nextResultNoticeAt || dnd.get() || expressions.current() === "waiting_input") return;
+      nextResultNoticeAt = now + 15_000;
+      const name = observationHostLabel[host];
+      const text = failed
+        ? (count === 1 ? `${name} 这轮出错了。` : `${name} 有 ${count} 个会话出错了。`)
+        : (count === 1 ? `${name} 这轮完成啦。` : `${name} 有 ${count} 个会话完成了。`);
+      feed.publish("expression.say", { text, ttlMs: 4_000, reason: failed ? "session_failed" : "session_completed" });
+    };
     const observations = new SessionObservations({
       active: (clientId) => {
         const client = store.findClient(clientId);
@@ -144,12 +154,8 @@ export async function startRuntime(options: RuntimeOptions): Promise<StartedRunt
         if (!dnd.get()) feed.publish("observations.waiting", notice);
       },
       onWaitingCleared: (notice) => feed.publish("observations.waiting_cleared", notice),
-      onCompleted: () => {
-        const now = Date.now();
-        if (now < nextCompletionNoticeAt || dnd.get() || expressions.current() === "waiting_input") return;
-        nextCompletionNoticeAt = now + 15_000;
-        feed.publish("expression.say", { text: "有会话已完成。", ttlMs: 4_000 });
-      },
+      onFailed: (host, count) => publishResult(host, count, true),
+      onCompleted: (host, count) => publishResult(host, count, false),
     });
     cleanup.observations = () => observations.close();
 

@@ -119,6 +119,64 @@ describe("WS 一次性票据鉴权", () => {
     for (const client of clients) socketOf(client).close();
   });
 
+  it("先发布回到空闲再发布完成标记，等待、勿扰和冷却期不庆祝，外部消息不能伪造标记", async () => {
+    const { runtime, clientId } = await makeRuntime();
+    const post = (path: string, body: object) => fetch(`http://127.0.0.1:${runtime.port}${path}`, {
+      method: "POST", headers: { authorization: `Bearer ${runtime.rootToken}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const events: Record<string, unknown>[] = [];
+    const stop = runtime.feed.subscribe(({ kind, payload }) => {
+      if (kind === "expression.state" || kind === "expression.say") events.push(payload);
+    });
+    const report = (sessionId: string, phase: string) => runtime.observations.reportEvent(clientId, {
+      host: "codex", projectName: "demo", sessionId, phase,
+    });
+    report("a", "waiting_input");
+    report("b", "completed");
+    expect(events).toEqual([{ state: "waiting_input" }]);
+    expect((await post("/v1/dnd", { enabled: true })).status).toBe(200);
+    report("a", "completed");
+    expect(events).toEqual([{ state: "waiting_input" }, { state: "idle" }]);
+    expect((await post("/v1/dnd", { enabled: false })).status).toBe(200);
+    events.length = 0;
+    report("c", "working");
+    report("c", "completed");
+    report("d", "completed");
+    expect(events).toEqual([
+      { state: "working" }, { state: "idle" },
+      { text: "Codex 这轮完成啦。", ttlMs: 4000, reason: "session_completed" },
+    ]);
+    expect((await post("/v1/expressions/say", { text: "Codex 这轮完成啦。", reason: "session_completed" })).status).toBe(400);
+    expect((await post("/v1/expressions/say", { text: "Codex 这轮完成啦。" })).status).toBe(202);
+    expect(events).toHaveLength(4);
+    expect(events.at(-1)).not.toHaveProperty("reason");
+    stop();
+  });
+
+  it("dsh 同批结果优先反馈失败，丢弃正文，初始快照、重复心跳和冷却中的完成不再打扰", async () => {
+    const { runtime, clientId } = await makeRuntime();
+    const notices: Record<string, unknown>[] = [];
+    const stop = runtime.feed.subscribe(({ kind, payload }) => {
+      if (kind === "expression.say") notices.push(payload);
+    });
+    const sourceId = "00000000-0000-4000-8000-000000000123";
+    const report = (reportSequence: number, phases: string[]) => runtime.observations.report(clientId, {
+      sourceId, connected: true, truncated: false, profileId: "desktop", reportSequence,
+      sessions: phases.map((phase, index) => ({
+        sessionId: "session-" + index, phase, sequence: reportSequence,
+        projectName: "private-project", observedAt: Date.now(),
+      })),
+    });
+    report(1, ["working", "working", "working", "failed", "thinking"]);
+    expect(notices).toEqual([]);
+    report(2, ["completed", "failed", "failed", "failed", "thinking"]);
+    report(3, ["completed", "failed", "failed", "failed", "thinking"]);
+    report(4, ["completed", "failed", "failed", "failed", "completed"]);
+    expect(notices).toEqual([{ text: "dsh 有 2 个会话出错了。", ttlMs: 4000, reason: "session_failed" }]);
+    stop();
+  });
+
   it("票据精确绑定签发 Origin，即使两个来源都在白名单也不能互换", async () => {
     const origin = "http://tauri.localhost";
     const otherOrigin = "http://localhost:5173";

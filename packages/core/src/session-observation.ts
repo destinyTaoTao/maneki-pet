@@ -1,9 +1,21 @@
-export const observationHosts = ["claude-code", "codex", "dsh", "zcode", "orca", "custom"] as const;
+export const hookHosts = ["codex", "claude-code", "gemini-cli", "copilot-cli", "cursor"] as const;
+export type HookHost = typeof hookHosts[number];
+export function isHookHost(value: unknown): value is HookHost {
+  return hookHosts.some(host => host === value);
+}
+/** 桌面可管理的宿主包括命令 Hook 与独立的 OpenCode 2 插件。 */
+export const watchdogHosts = [...hookHosts, "opencode"] as const;
+export type WatchdogHost = typeof watchdogHosts[number];
+export const observationHosts = [...watchdogHosts, "dsh", "zcode", "orca", "custom"] as const;
 export type ObservationHost = typeof observationHosts[number];
 
 export const observationHostLabel: Record<ObservationHost, string> = {
   "claude-code": "Claude Code",
   codex: "Codex",
+  "gemini-cli": "Gemini CLI",
+  "copilot-cli": "GitHub Copilot CLI",
+  cursor: "Cursor",
+  opencode: "OpenCode",
   dsh: "dsh",
   zcode: "ZCode",
   orca: "Orca",

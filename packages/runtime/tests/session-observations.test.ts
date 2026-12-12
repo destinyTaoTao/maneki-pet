@@ -306,6 +306,51 @@ it("Claude SessionEnd 保留本来源已确认的终态，仍清除正在等待�
   expect(onWaitingCleared).toHaveBeenCalledTimes(1);
 });
 
+it("Codex 退出不等于完成，保留已知终态并撤掉未回应的等待", () => {
+  const { feed, advance, onWaitingCleared, onCompleted } = setup();
+  const closing = { ...wait, host: "codex", phase: "cancelled", eventKind: "session_ended", summary: "会话已结束" };
+  for (const phase of ["completed", "failed", "cancelled"]) {
+    const before = feed.reportEvent("owner", { ...wait, host: "codex", sessionId: phase, phase, summary: "原有终态" });
+    advance(1);
+    expect(feed.reportEvent("owner", { ...closing, sessionId: phase })).toEqual(before);
+  }
+  feed.reportEvent("owner", { ...wait, host: "codex" });
+  expect(feed.reportEvent("owner", closing).phase).toBe("cancelled");
+  expect(onWaitingCleared).toHaveBeenCalledTimes(1);
+  expect(onCompleted.mock.calls).toEqual([["codex", 1]]);
+});
+
+it("同一批只汇总本次进入完成态的可见会话，首次快照和重复上报不庆祝", () => {
+  const { feed, onCompleted } = setup();
+  const before = rows().map(item => ({ ...item, phase: "working" }));
+  const after = before.map(item => ({ ...item, phase: "completed", sequence: item.sequence + 1 }));
+  feed.report("owner", report(1, before));
+  feed.report("owner", report(2, after));
+  feed.report("owner", report(3, after));
+  expect(onCompleted.mock.calls).toEqual([["dsh", 2]]);
+});
+
+it("Copilot CLI 的 Stop 和 SessionEnd 只庆祝一次，关闭保留终态，来源隔离", () => {
+  const { feed, advance, onCompleted, onWaitingInput } = setup();
+  const event = { ...wait, host: "copilot-cli", sourceId: "a", phase: "working" };
+  const end = { ...event, eventKind: "session_ended", phase: "cancelled" };
+  feed.reportEvent("owner", event);
+  feed.reportEvent("owner", { ...event, phase: "completed" });
+  advance(20);
+  const completed = feed.reportEvent("owner", { ...event, phase: "completed" });
+  expect(feed.reportEvent("owner", end)).toEqual(completed);
+  expect(feed.reportEvent("owner", { ...end, sourceId: "b" }).phase).toBe("cancelled");
+  expect(feed.snapshot().flatMap(source => source.sessions)).toHaveLength(2);
+  feed.reportEvent("owner", event);
+  const failed = feed.reportEvent("owner", { ...event, phase: "failed" });
+  expect(feed.reportEvent("owner", end)).toEqual(failed);
+  expect(onCompleted).toHaveBeenCalledTimes(1);
+  expect(onCompleted).toHaveBeenCalledWith("copilot-cli", 1);
+  expect(onWaitingInput).not.toHaveBeenCalled();
+  expect(() => feed.reportEvent("owner", { ...end, phase: "working" })).toThrow("observation_report_invalid");
+  expect(() => feed.reportEvent("owner", { ...end, host: "cursor" })).toThrow("observation_report_invalid");
+});
+
 it("dsh 的未知目录与已知目录可混合上报，事件和其他宿主仍拒绝空目录名", () => {
   const { feed } = setup();
   const mixed = [{ ...rows()[0]!, projectName: "" }, rows()[1]!];
@@ -390,7 +435,10 @@ it("展示摘要不会改变取消语义，关停标记受宿主和阶段约束�
   const cancelled = feed.reportEvent("owner", { ...claude, phase: "cancelled", summary: "会话已结束" });
   expect(cancelled.phase).toBe("cancelled");
   const end = { ...claude, phase: "cancelled", eventKind: "session_ended" };
-  for (const invalid of [{ ...end, host: "codex" }, { ...end, phase: "failed" }, { ...end, eventKind: "other" }]) {
+  for (const invalid of [
+    ...["dsh", "opencode", "zcode", "orca", "custom"].map(host => ({ ...end, host })),
+    { ...end, phase: "failed" }, { ...end, host: "codex", phase: "completed" }, { ...end, eventKind: "other" },
+  ]) {
     expect(() => feed.reportEvent("owner", invalid)).toThrow("observation_report_invalid");
   }
   feed.reportEvent("owner", claude);

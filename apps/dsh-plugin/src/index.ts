@@ -3,7 +3,7 @@ import { readFileSync, statSync } from "node:fs";
 import { win32 } from "node:path";
 
 import { DshSessionObserver, type DshSessionEvent } from "@maneki-pet/adapter-dsh";
-import { observationProjectParent, type ObservedSession, type PetState } from "@maneki-pet/core";
+import { isObservationProjectName, observationProjectParent, type ObservedSession, type PetState } from "@maneki-pet/core";
 import { controlAssistant, type ControlAction } from "./assistant-control.js";
 
 interface DshLifecycle {
@@ -16,9 +16,15 @@ function onUnload(ctx: DshLifecycle, release: () => Promise<void>): void {
   else ctx.on("dispose", release);
 }
 
+export interface DshSession {
+  id: string;
+  header?: { cwd?: string; origin?: string; parentSession?: string };
+}
+
 /** 仅使用已安装 dsh 的只读事件订阅面，无工程执行钩子或语音宿主。 */
 export interface DshPluginContext extends DshLifecycle {
-  on(event: "session/event", listener: (session: { id: string; header?: { cwd?: string } }, event: DshSessionEvent["event"]) => void): () => void;
+  on(event: "session/event", listener: (session: DshSession, event: DshSessionEvent["event"]) => void): () => void;
+  on(event: "session/disposed", listener: (session: DshSession) => void): () => void;
   on(event: "dispose", listener: () => Promise<void>): () => void;
   commands: {
     register(definition: {
@@ -74,12 +80,13 @@ export async function apply(ctx: DshPluginContext, config: Config = {}): Promise
   const endpoint = new URL("/v1/expressions/state", base).href;
   const observationEndpoint = new URL("/v1/observations/sessions", base).href;
   const controller = new AbortController();
+  let delivery = new AbortController();
   const observer = new DshSessionObserver();
   const sessions = new Map<string, ObservedSession>();
-  const projects = new Map<string, string>();
   let reportSequence = 0;
   let truncated = false;
-  let observationsSupported: boolean | undefined;
+  let fallbackStatus: 403 | 404 | undefined;
+  let expressionActive = false;
   let projectParentsSupported = true;
   let pulse: PetState = "idle";
   let pulseTimer: ReturnType<typeof setTimeout> | undefined;
@@ -94,7 +101,7 @@ export async function apply(ctx: DshPluginContext, config: Config = {}): Promise
     return (["waiting_input", "working", "thinking"] as const).find((state) => states.has(state)) ?? pulse;
   };
 
-  const postObservations = async (connected: boolean, signal: AbortSignal): Promise<void> => {
+  const postObservations = async (connected: boolean, signal: AbortSignal): Promise<202 | 403 | 404> => {
     const rows = [...sessions.values()];
     const sendSnapshot = (snapshot: ObservedSession[]) => fetch(observationEndpoint, {
       method: "POST",
@@ -115,21 +122,18 @@ export async function apply(ctx: DshPluginContext, config: Config = {}): Promise
     const includeParents = projectParentsSupported && rows.some((row) => row.projectParent !== undefined);
     const response = await sendSnapshot(projectParentsSupported ? rows : withoutParents());
     await response.body?.cancel();
+    signal.throwIfAborted();
     let status = response.status;
     if (status === 202 && response.headers.get("x-maneki-project-parent") === "1") projectParentsSupported = true;
     if (status === 400 && includeParents) {
       const fallback = await sendSnapshot(withoutParents());
       await fallback.body?.cancel();
+      signal.throwIfAborted();
       status = fallback.status;
       if (status === 202) projectParentsSupported = false;
     }
-    if (status === 404) {
-      if (observationsSupported !== false) console.error("[maneki] 当前 Runtime 尚不支持逐会话进度，请更新 Runtime 和桌面；状态表情继续联动");
-      observationsSupported = false;
-      return;
-    }
-    if (status !== 202) throw new Error("session observations unavailable");
-    observationsSupported = true;
+    if (status === 202 || status === 403 || status === 404) return status;
+    throw new Error("session observations unavailable");
   };
 
   const postState = async (state: PetState, signal: AbortSignal): Promise<void> => {
@@ -141,7 +145,30 @@ export async function apply(ctx: DshPluginContext, config: Config = {}): Promise
       redirect: "error",
     });
     await response.body?.cancel();
+    signal.throwIfAborted();
     if (response.status !== 202) throw new Error("expression state unavailable");
+    expressionActive = state !== "idle";
+  };
+
+  const report = async (signal: AbortSignal): Promise<void> => {
+    const deadline = () => AbortSignal.any([signal, AbortSignal.timeout(2_000)]);
+    const status = await postObservations(true, deadline());
+    if (status !== 202) {
+      await postState(current(), deadline());
+      if (status !== fallbackStatus) console.error(status === 404
+        ? "[maneki] 当前 Runtime 尚不支持逐会话进度，请更新 Runtime 和桌面；状态表情继续联动"
+        : "[maneki] 当前凭证缺少 observe 权限，请重新配对；状态表情继续联动");
+      fallbackStatus = status;
+      return;
+    }
+    // 现代 Runtime 统一按会话派生状态。仅在从兼容模式恢复时撤回旧租约。
+    fallbackStatus = undefined;
+    clearTimeout(pulseTimer);
+    pulse = "idle";
+    if (expressionActive) {
+      expressionActive = false;
+      await postState("idle", deadline()).catch(() => undefined);
+    }
   };
 
   const send = (): void => {
@@ -149,15 +176,16 @@ export async function apply(ctx: DshPluginContext, config: Config = {}): Promise
     dirty = true;
     if (pending) return;
     pending = (async () => {
-      while (dirty && !closed) {
+      while (dirty && !closed && token) {
         dirty = false;
+        const { signal } = delivery;
         try {
-          await postState(current(), AbortSignal.any([controller.signal, AbortSignal.timeout(2_000)]));
-          await postObservations(true, AbortSignal.any([controller.signal, AbortSignal.timeout(2_000)]));
+          await report(signal);
+          if (signal.aborted) return;
           if (online === false) console.error("[maneki] 已恢复共享 Runtime 状态联动");
           online = true;
         } catch {
-          if (closed) return;
+          if (signal.aborted) return;
           if (online !== false) console.error("[maneki] Runtime 不可用或凭证失效，状态联动暂不可用；dsh 继续运行");
           online = false;
           clearTimeout(pulseTimer);
@@ -171,15 +199,12 @@ export async function apply(ctx: DshPluginContext, config: Config = {}): Promise
   };
 
   const stopEvents = ctx.on("session/event", (session, event) => {
-    const directory = win32.basename(session.header?.cwd ?? "").replace(/[\r\n]/g, " ").slice(0, 80);
-    projects.delete(session.id);
-    projects.set(session.id, directory);
-    if (projects.size > 128) projects.delete(projects.keys().next().value!);
-
+    // 历史普通分支也可能带 parentSession，只有 origin 明确标识子代理。
+    if (closed || session.header?.origin === "subagent") return;
     const update = observer.process({ sessionId: session.id, event });
     if (!update) return;
 
-    if (update.phase === "completed" || update.phase === "failed" || update.phase === "cancelled") {
+    if (fallbackStatus && (update.phase === "completed" || update.phase === "failed" || update.phase === "cancelled")) {
       clearTimeout(pulseTimer);
       pulse = update.phase === "completed" ? "celebrating" : update.phase === "failed" ? "error" : "idle";
       pulseTimer = setTimeout(() => {
@@ -201,16 +226,23 @@ export async function apply(ctx: DshPluginContext, config: Config = {}): Promise
       sessions.delete(settled.sessionId);
     }
 
+    const directory = win32.basename(session.header?.cwd ?? "").trim().slice(0, 80);
     const projectParent = observationProjectParent(session.header?.cwd);
     sessions.set(update.sessionId, {
       sessionId: update.sessionId,
-      projectName: projects.get(update.sessionId) ?? "",
+      projectName: isObservationProjectName(directory) ? directory : "",
       ...(projectParent ? { projectParent } : {}),
       phase: update.phase,
       sequence: update.sequence,
       observedAt: update.observedAt,
     });
     send();
+  });
+
+  const stopDisposals = ctx.on("session/disposed", (session) => {
+    if (closed || session.header?.origin === "subagent") return;
+    observer.release(session.id);
+    if (sessions.delete(session.id)) send();
   });
 
   const heartbeat = setInterval(send, 5_000);
@@ -222,6 +254,8 @@ export async function apply(ctx: DshPluginContext, config: Config = {}): Promise
     const result = await controlAssistant(action, profileId, AbortSignal.any([controller.signal, signal]));
     if (closed) return "插件已停用";
     if (action === "connect" || action === "pair") {
+      delivery.abort();
+      delivery = new AbortController();
       token = result.token;
       online = undefined;
       send();
@@ -229,7 +263,13 @@ export async function apply(ctx: DshPluginContext, config: Config = {}): Promise
       return "已连接共享小招 Runtime，仅启用 dsh 只读会话观察";
     }
     if (action === "quit") {
+      delivery.abort();
+      dirty = false;
       token = undefined;
+      fallbackStatus = undefined;
+      expressionActive = false;
+      truncated = false;
+      observer.clear();
       sessions.clear();
       clearTimeout(pulseTimer);
       pulse = "idle";
@@ -280,13 +320,15 @@ export async function apply(ctx: DshPluginContext, config: Config = {}): Promise
     closed = true;
     unregister();
     stopEvents();
+    stopDisposals();
     observer.clear();
     clearInterval(heartbeat);
     clearTimeout(pulseTimer);
     controller.abort();
+    delivery.abort();
     await controlPending?.catch(() => undefined);
     await pending;
-    if (token) {
+    if (token && !fallbackStatus) {
       try {
         await postObservations(false, AbortSignal.timeout(2_000));
       } catch {
@@ -294,8 +336,7 @@ export async function apply(ctx: DshPluginContext, config: Config = {}): Promise
       }
     }
     sessions.clear();
-    projects.clear();
-    if (token) {
+    if (token && expressionActive) {
       try {
         await postState("idle", AbortSignal.timeout(2_000));
       } catch {

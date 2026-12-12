@@ -9,7 +9,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { startRuntime } from "@maneki-pet/runtime";
 import { clientCredential } from "@maneki-pet/runtime/client-management";
 import { ManekiClientError } from "@maneki-pet/sdk";
-import { mapClaudeCodeHook, mapCodexHook, reportHookSession } from "../src/hooks.js";
+import { mapClaudeCodeHook, mapCodexHook, mapGeminiHook, reportHookSession } from "../src/hooks.js";
 
 const execFileAsync = promisify(execFile);
 const CLI_BIN = resolve(import.meta.dirname, "../dist/main.js");
@@ -23,6 +23,12 @@ afterEach(async () => {
 });
 
 describe("Hook 事件映射", () => {
+  it("Gemini 不以普通通知、缺失或无效会话 ID 生成等待", () => {
+    const input = { hook_event_name: "Notification", notification_type: "ToolPermission" };
+    expect(mapGeminiHook(input)).toBeNull();
+    expect(mapGeminiHook({ ...input, session_id: "a/b" })).toBeNull();
+    expect(mapGeminiHook({ ...input, session_id: "abc", notification_type: "other" })).toBeNull();
+  });
   it("Claude Code 仅接受等待通知且不转发通知正文", () => {
     const raw = { hook_event_name: "Notification", session_id: "s1", message: "private" };
     for (const notification_type of ["idle_prompt", "auth_success", undefined, null, ["permission_prompt"]]) {
@@ -38,11 +44,11 @@ describe("Hook 事件映射", () => {
     expect(mapClaudeCodeHook({ ...raw, hook_event_name: "Stop" })).toMatchObject({ phase: "completed", summary: "本轮任务已完成" });
     expect(mapClaudeCodeHook({ ...raw, hook_event_name: "StopFailure" })).toMatchObject({ phase: "failed", summary: "本轮任务失败" });
     expect(mapClaudeCodeHook({ ...raw, hook_event_name: "SessionEnd" })).toMatchObject({ phase: "cancelled", summary: "会话已结束", eventKind: "session_ended" });
-    expect(mapCodexHook({ ...raw, hook_event_name: "SessionEnd" })?.phase).toBe("completed");
+    expect(mapCodexHook({ ...raw, hook_event_name: "SessionEnd" })).toMatchObject({ phase: "cancelled", summary: "会话已结束", eventKind: "session_ended" });
     expect(mapCodexHook({ ...raw, hook_event_name: "StopFailure" })).toBeNull();
   });
-  it("旧 Runtime 拒绝扩展字段时，用同一会话重发基础关停事件", async () => {
-    const event = mapClaudeCodeHook({ hook_event_name: "SessionEnd", session_id: "fixture", cwd: "/" })!;
+  it.each([mapClaudeCodeHook, mapCodexHook])("旧 Runtime 拒绝扩展字段时，用同一会话重发基础关停事件 %p", async map => {
+    const event = map({ hook_event_name: "SessionEnd", session_id: "fixture", cwd: "/" })!;
     const reportSession = vi.fn().mockRejectedValueOnce(new ManekiClientError("unknown field", 400)).mockResolvedValue({});
     await reportHookSession({ reportSession }, event, "/");
     expect(reportSession).toHaveBeenCalledTimes(2);
@@ -314,6 +320,59 @@ describe("统一 CLI 配对、Hook 上报与单 MCP 桥集成", () => {
     expect(JSON.parse(revoke.stdout).name).toBe("orca-bot");
   }, 15_000);
 });
+
+it("Gemini CLI 独立配对、按真实配置执行 Hook、保留终态并可无损卸载", async () => {
+  const home = mkdtempSync(join(tmpdir(), "maneki gemini fixture-"));
+  cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+  const configDir = join(home, "runtime");
+  const settings = join(home, ".gemini", "settings.json");
+  mkdirSync(join(home, ".gemini"));
+  const existing = { hooks: { BeforeAgent: [{ hooks: [{ type: "command", command: "echo existing" }] }] }, ui: { hideTips: true } };
+  writeFileSync(settings, JSON.stringify(existing));
+  const runtime = await startRuntime({ configDir, port: 0 });
+  cleanups.push(() => runtime.stop());
+  const env = { ...process.env, GEMINI_CLI_HOME: home, MANEKI_RUNTIME_PORT: String(runtime.port), MANEKI_CONFIG_DIR: configDir };
+  const setup = (...args: string[]) => execFileAsync(process.execPath, [CLI_BIN, "setup", "gemini-cli", ...args], { env });
+  const check = async () => JSON.parse((await setup("--check", "--json")).stdout);
+  expect(await check()).toMatchObject({ configured: false, totalEvents: 5, installedEvents: 0 });
+  await setup();
+  const installed = readFileSync(settings, "utf8");
+  const config = JSON.parse(installed);
+  expect(config.hooks.BeforeAgent[0]).toEqual(existing.hooks.BeforeAgent[0]);
+  expect(JSON.parse(readFileSync(join(configDir, "clients", "gemini-cli-watchdog.json"), "utf8")).scopes).toEqual(["observe"]);
+  await setup();
+  expect(readFileSync(settings, "utf8")).toBe(installed);
+  expect(readdirSync(join(home, ".gemini")).filter(file => file.endsWith(".bak"))).toHaveLength(1);
+  expect(await check()).toMatchObject({ configured: true, installedEvents: 5, mode: "command" });
+  const send = async (event: string, sessionId = "fixture") => {
+    const handler = config.hooks[event].at(-1).hooks[0];
+    expect(handler.timeout).toBe(1500);
+    const shell = process.platform === "win32" ? "powershell.exe" : "/bin/sh";
+    const args = process.platform === "win32" ? ["-NoProfile", "-NonInteractive", "-Command"] : ["-c"];
+    const call = execFileAsync(shell, [...args, handler.command], { env, timeout: 5000 });
+    call.child.stdin!.end(JSON.stringify({
+      hook_event_name: event, session_id: sessionId, cwd: "C:/projects/sample", notification_type: "ToolPermission",
+      message: "PRIVATE", prompt: "PRIVATE", prompt_response: "PRIVATE", tool_response: { text: "PRIVATE" },
+    }));
+    const { stdout, stderr } = await call;
+    expect(stdout.trim()).toBe("{}");
+    expect(stderr).toBe("");
+    const session = runtime.observations.snapshot().flatMap(source => source.sessions).find(item => item.sessionId === sessionId);
+    expect(session).toMatchObject({ host: "gemini-cli", projectName: "sample" });
+    expect(JSON.stringify(session)).not.toContain("PRIVATE");
+    return session!.phase;
+  };
+  expect(await send("BeforeAgent")).toBe("thinking");
+  expect(await send("Notification")).toBe("waiting_input");
+  expect(await send("AfterTool")).toBe("working");
+  expect(await send("AfterAgent")).toBe("completed");
+  expect(await send("SessionEnd")).toBe("completed");
+  expect(await send("Notification", "early")).toBe("waiting_input");
+  expect(await send("SessionEnd", "early")).toBe("cancelled");
+  await setup("--uninstall");
+  expect(JSON.parse(readFileSync(settings, "utf8"))).toEqual(existing);
+  expect(await check()).toMatchObject({ configured: false, installedEvents: 0 });
+}, 25_000);
 
 it.each([
   { host: "codex", configName: "hooks.json", matcher: "^(request_user_input|AskUserQuestion)$" },

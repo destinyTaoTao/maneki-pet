@@ -16,7 +16,7 @@ _Avoid_: 将动作包称为可执行插件
 **共享 Runtime（Shared Runtime）**：每个用户配置目录唯一运行的本机 Node 后台进程，拥有 SQLite 存储、OS 单实例锁、鉴权、观察聚合与提醒调度。
 _Avoid_: 把 Runtime 生命周期绑定到某一个桌宠窗口或宿主进程
 
-**守夜来源（Observation Source）**：向 Runtime 上报本机开发会话状态的已授权客户端，分为常驻心跳型（如 dsh 插件）与事件 Hook 型（如 Claude Code / Codex / ZCode）。
+**守夜来源（Observation Source）**：向 Runtime 上报本机开发会话状态的已授权客户端，分为常驻心跳型（如 dsh 插件）与事件上报型（如 Claude Code / Codex / Gemini CLI / GitHub Copilot CLI / Cursor 的 Hook、OpenCode 2 插件或 ZCode 脚本）。
 _Avoid_: 将观察来源等同于会话接管或任务派发权限
 
 **会话观察（Session Observation）**：只读记录外部 Coding Agent 某会话的宿主标识（`host`）、项目目录名、会话 ID、阶段、可选简短摘要与最后观测时间。

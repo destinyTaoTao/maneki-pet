@@ -1,8 +1,8 @@
 import { mkdir, open, stat } from "node:fs/promises";
 import { join } from "node:path";
+import type { HookHost } from "@maneki-pet/core";
 import { defaultConfigDir } from "./client.js";
 
-type HookHost = "claude-code" | "codex";
 export const dropReasons = {
   input_too_large: "输入超过 1 MiB",
   invalid_input: "输入格式无效",

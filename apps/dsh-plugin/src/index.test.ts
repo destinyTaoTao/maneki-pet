@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { apply, type DshPluginContext } from "./index.js";
+import { apply, type DshPluginContext, type DshSession } from "./index.js";
 import { controlAssistant } from "./assistant-control.js";
 import type { DshSessionEvent } from "@maneki-pet/adapter-dsh";
 vi.mock("./assistant-control.js", () => ({ controlAssistant: vi.fn() }));
@@ -7,18 +7,86 @@ vi.mock("./assistant-control.js", () => ({ controlAssistant: vi.fn() }));
 type Command = Parameters<DshPluginContext["commands"]["register"]>[0];
 let dispose: (() => Promise<void>) | undefined;
 let command: Command | undefined;
-let sessionListener: ((session: { id: string; header?: { cwd?: string } }, event: DshSessionEvent["event"]) => void) | undefined;
+let sessionListener: ((session: DshSession, event: DshSessionEvent["event"]) => void) | undefined;
+let sessionDisposed: ((session: DshSession) => void) | undefined;
 const unregister = vi.fn();
 const removeEvents = vi.fn();
 const context: DshPluginContext = {
   commands: { register: (definition) => { command = definition; return unregister; } },
   on: (event, listener) => {
     if (event === "dispose") dispose = listener as () => Promise<void>;
+    else if (event === "session/disposed") sessionDisposed = listener as NonNullable<typeof sessionDisposed>;
     else sessionListener = listener as NonNullable<typeof sessionListener>;
     return removeEvents;
   },
 };
-afterEach(async () => { await dispose?.(); dispose = undefined; command = undefined; vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
+afterEach(async () => {
+  await dispose?.();
+  dispose = undefined;
+  sessionDisposed = undefined;
+  sessionListener = undefined;
+  command = undefined;
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+it("仅 observe 的现代连接直接上报会话，无独立表情租约，跳过子代理并释放离场会话", async () => {
+  const snapshots: Array<{ connected: boolean; sessions: Array<{ sessionId: string; phase: string }> }> = [];
+  vi.mocked(controlAssistant).mockResolvedValue({ state: "ready", token: "client-test-token-that-is-long-enough" });
+  vi.stubGlobal("fetch", vi.fn(async (url, options) => {
+    if (String(url).endsWith("/expressions/state")) return new Response(null, { status: 403 });
+    snapshots.push(JSON.parse(options.body));
+    return new Response(null, { status: 202 });
+  }));
+  await apply(context, { showOnConnect: false });
+  await vi.waitFor(() => expect(snapshots).toHaveLength(1));
+  const main = { id: "main", header: { parentSession: "legacy-fork" } };
+  const child = { id: "child", header: { origin: "subagent", parentSession: "main" } };
+  const ask = { seq: 0, type: "tool/call", data: { name: "ask_user_question", callId: "q", turn: 1 } };
+  sessionListener!(child, ask);
+  sessionListener!(main, ask);
+  sessionListener!(child, { seq: 1, type: "tool/result", data: { message: { toolCallId: "q" }, turn: 1 } });
+  sessionDisposed!(child);
+  await vi.waitFor(() => expect(snapshots.at(-1)?.sessions).toMatchObject([{ sessionId: "main", phase: "waiting_input" }]));
+  sessionDisposed!(main);
+  await vi.waitFor(() => expect(snapshots.at(-1)?.sessions).toEqual([]));
+  sessionListener!(main, { seq: 0, type: "turn/start", data: { turn: 1 } });
+  sessionListener!(main, { seq: 1, type: "turn/end", data: { turn: 1, reason: { kind: "completed" } } });
+  await vi.waitFor(() => expect(snapshots.at(-1)?.sessions[0]?.phase).toBe("completed"));
+  await dispose!(); dispose = undefined;
+  expect(snapshots.at(-1)?.connected).toBe(false);
+  expect(vi.mocked(fetch).mock.calls.every(([url]) => String(url).endsWith("/observations/sessions"))).toBe(true);
+  expect(removeEvents).toHaveBeenCalledTimes(2);
+});
+
+it("旧 express 凭证只维持兼容表情，恢复快照时撤回活动租约，后续不再发送表情", async () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const states: string[] = [];
+  const snapshots: boolean[] = [];
+  let supported = false;
+  vi.mocked(controlAssistant).mockResolvedValue({ state: "ready", token: "client-test-token-that-is-long-enough" });
+  vi.stubGlobal("fetch", vi.fn(async (url, options) => {
+    if (String(url).endsWith("/observations/sessions")) {
+      if (!supported) return new Response(null, { status: 403 });
+      snapshots.push(JSON.parse(options.body).connected);
+    } else states.push(JSON.parse(options.body).state);
+    return new Response(null, { status: 202 });
+  }));
+  await apply(context, { showOnConnect: false });
+  await vi.waitFor(() => expect(states).toEqual(["idle"]));
+  sessionListener!({ id: "s" }, { seq: 0, type: "approval/asked", data: { id: "q" } });
+  await vi.waitFor(() => expect(states).toEqual(["idle", "waiting_input"]));
+  expect(log).toHaveBeenCalledWith(expect.stringContaining("observe"));
+  supported = true;
+  sessionListener!({ id: "s" }, { seq: 1, type: "approval/decided", data: { id: "q" } });
+  await vi.waitFor(() => expect(states).toEqual(["idle", "waiting_input", "idle"]));
+  sessionListener!({ id: "s" }, { seq: 2, type: "turn/end", data: { turn: 0, reason: { kind: "completed" } } });
+  await vi.waitFor(() => expect(snapshots).toEqual([true, true]));
+  await dispose!(); dispose = undefined;
+  expect(snapshots).toEqual([true, true, false]);
+  expect(states).toEqual(["idle", "waiting_input", "idle"]);
+});
 
 it("新版宿主以 Cordis effect 卸载观察插件，立即将来源标为离线", async () => {
   let release: (() => Promise<void>) | undefined;
@@ -138,6 +206,46 @@ it("旧 Runtime 缺少会话路由时仍发送原表情，并提示版本能力"
   await apply(context, { showOnConnect: false });
   await vi.waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining("状态表情继续联动")));
   expect(urls.some((url) => url.endsWith("/expressions/state"))).toBe(true);
+});
+
+it.each(["quit", "dispose"])("%s 中断在途上报并丢弃排队的心跳", async (action) => {
+  const connected: boolean[] = [];
+  let inFlight: AbortSignal | undefined;
+  vi.mocked(controlAssistant).mockResolvedValueOnce({ state: "ready", token: "client-test-token-that-is-long-enough" })
+    .mockResolvedValue({ state: "stopped" });
+  vi.stubGlobal("fetch", vi.fn(async (_url, options) => {
+    connected.push(JSON.parse(options.body).connected);
+    if (!connected.at(-1)) return new Response(null, { status: 202 });
+    inFlight = options.signal;
+    return new Promise<Response>((_, reject) => {
+      inFlight!.addEventListener("abort", () => reject(new Error("cancelled")), { once: true });
+    });
+  }));
+  await apply(context, { showOnConnect: false });
+  await vi.waitFor(() => expect(inFlight).toBeDefined());
+  await new Promise<void>(resolve => setImmediate(resolve));
+  sessionListener!({ id: "s" }, { seq: 0, type: "turn/start", data: { turn: 1 } });
+  if (action === "quit") {
+    const result = await command!.handler({ rawInput: "quit", signal: new AbortController().signal });
+    expect(result.kind).toBe("success");
+    expect(inFlight?.aborted).toBe(true);
+  }
+  await dispose!(); dispose = undefined;
+  expect(inFlight?.aborted).toBe(true);
+  expect(connected).toEqual(action === "quit" ? [true] : [true, false]);
+});
+
+it("凭证撤销时不回退到表情端点，恢复时只报告一次联动已恢复", async () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  vi.mocked(controlAssistant).mockResolvedValue({ state: "ready", token: "client-test-token-that-is-long-enough" });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(null, { status: 401 }))
+    .mockResolvedValue(new Response(null, { status: 202 })));
+  await apply(context, { showOnConnect: false });
+  await vi.waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining("凭证失效")));
+  sessionListener!({ id: "s" }, { seq: 0, type: "turn/start", data: { turn: 1 } });
+  await vi.waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining("已恢复")));
+  expect(log).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(fetch).mock.calls.every(([url]) => String(url).endsWith("/observations/sessions"))).toBe(true);
 });
 
 it("明确退出后不会自动重启 Runtime，卸载释放命令与事件订阅", async () => {
