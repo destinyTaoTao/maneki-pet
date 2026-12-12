@@ -200,14 +200,18 @@ export function mapCursorHook(raw: Record<string, unknown>, now = Date.now()): S
 
 /** Codex 支持生命周期 Hook 输入及旧版回合完成 notify JSON。 */
 export function mapCodexHook(raw: Record<string, unknown>, now = Date.now()): SessionObservationEventInput | null {
-  if (typeof raw.hook_event_name === "string") {
+  // 提问与解除必须能原样关联。随机补 ID 会留下八小时的孤立待答，替换字符则可能合并两条会话。
+  const lifecycle = typeof raw.hook_event_name === "string";
+  const id = lifecycle ? raw.session_id : raw["thread-id"] ?? raw.session_id;
+  if (typeof id !== "string" || !/^[A-Za-z0-9_.:-]{1,160}$/.test(id)) return null;
+  if (lifecycle) {
     if (raw.hook_event_name === "PermissionRequest" && raw.permission_mode === "bypassPermissions") return null;
     return mapLifecycleHook("codex", raw, now);
   }
   if (raw.type !== "agent-turn-complete") return null;
   return {
     host: "codex",
-    sessionId: safeSessionId(raw["thread-id"] ?? raw.session_id, "codex"),
+    sessionId: id,
     projectName: projectFromCwd(raw.cwd ?? process.cwd()),
     phase: "completed",
     summary: "Codex 回合已完成",

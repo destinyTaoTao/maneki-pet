@@ -107,6 +107,15 @@ describe("Hook 事件映射", () => {
       phase: "working", summary: "使用工具 request_user_input",
     });
   });
+
+  it("Codex 缺失或非法会话标识不能制造不可清除的待答或冒充另一会话", () => {
+    for (const id of [undefined, null, 42, "", "abc/def", "uuid\n", "a".repeat(161)]) {
+      expect(mapCodexHook({ hook_event_name: "PreToolUse", tool_name: "request_user_input", session_id: id })).toBeNull();
+      expect(mapCodexHook({ hook_event_name: "Interrupt", session_id: id })).toBeNull();
+      expect(mapCodexHook({ type: "agent-turn-complete", "thread-id": id })).toBeNull();
+    }
+    expect(mapCodexHook({ type: "agent-turn-complete", session_id: "legacy:abc_1" })?.sessionId).toBe("legacy:abc_1");
+  });
 });
 
 describe("统一 CLI 配对、Hook 上报与单 MCP 桥集成", () => {
