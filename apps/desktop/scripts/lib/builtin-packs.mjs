@@ -23,7 +23,7 @@ function approvedFile(path, expectedHash, maxBytes = 1024 * 1024) {
 }
 
 function* approvedPacks(packsRoot) {
-  const delivery = JSON.parse(readFileSync(new URL("../../recipes/animals-delivery-v1.json", import.meta.url), "utf8"));
+  const delivery = JSON.parse(readFileSync(new URL("../../recipes/animals-delivery-v2.json", import.meta.url), "utf8"));
   if (packIds.length !== 3 || optionalIds.length || delivery.length !== packIds.length ||
       delivery.some(({ id }, index) => id !== packIds[index])) {
     throw new Error("Built-in roster does not match the approved three required animals");

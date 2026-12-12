@@ -35,7 +35,7 @@ export function friendPack(species) {
   const friend = friends.find(item => item.species === species);
   if (!friend) throw new Error("未知角色");
   return {
-    schemaVersion: 1, id: friend.id, name: friend.name, version: "1.0.0", permissions: [],
+    schemaVersion: 1, id: friend.id, name: friend.name, version: "2.0.0", permissions: [],
     clips: Object.fromEntries(Object.entries({ ...states, ...actions }).map(([id, frameCount]) => [id, {
       sources: [
         { renderer: "video-alpha", path: "assets/" + id + ".webm", mimeType: "video/webm" },

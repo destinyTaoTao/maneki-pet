@@ -43,7 +43,9 @@ it.each([
   const pack = JSON.parse(readFileSync(join(dir, "pet-pack.json"), "utf8"));
   const manifest = JSON.parse(readFileSync(join(dir, "assets.manifest.json"), "utf8"));
   expect(pack).toEqual(friendPack(species));
-  expect(pack).toMatchObject({ id, name, permissions: [] });
+  expect(pack).toMatchObject({ schemaVersion: 1, version: "2.0.0", id, name, permissions: [] });
+  const original = JSON.parse(readFileSync(join(root, "../recipes/animals-v1/packs", id, "pet-pack.json"), "utf8"));
+  expect({ ...original, version: "2.0.0" }).toEqual(pack);
   expect(validatePetPack(pack, manifest).success).toBe(true);
   expect(Object.keys(pack.states)).toEqual(petStates);
   expect(pack.states.waiting_input.clips).toEqual(["waiting"]);
@@ -72,7 +74,13 @@ it.each([
     }
     const cycle = [0, 0.125, 0.375, 0.5, 0.75].map(t => renderFriend(species, clip, t));
     expect(new Set(cycle).size).toBeGreaterThan(1);
-    expect(cycle.join("")).not.toMatch(/NaN|Infinity|<script|<image|<foreignObject/i);
+    expect(cycle.join("")).not.toMatch(/NaN|Infinity|undefined|<script|<image|<foreignObject/i);
+    for (const svg of cycle) {
+      const ids = [...svg.matchAll(/ id="([^"]+)"/g)].map(match => match[1]);
+      const definitions = new Set(ids);
+      expect(definitions.size).toBe(ids.length);
+      for (const [, ref] of svg.matchAll(/url\(#([^)]+)\)/g)) expect(definitions.has(ref)).toBe(true);
+    }
     poses.add(cycle.join(""));
   }
   expect(poses.size).toBe(Object.keys(pack.clips).length);
