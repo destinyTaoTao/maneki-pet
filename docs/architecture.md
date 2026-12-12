@@ -5,7 +5,7 @@
 
 ## 1. 定位、范围与不变量
 
-**Maneki（小招）**首先是 Windows 上的跨 Agent 守夜人。它汇总 Claude Code、Codex、dsh、ZCode 等本地 Coding Agent 的会话状态，帮助用户及时发现等待并回到对应宿主处理。已配对的本机 Bot 也可通过同一桌宠表达、查简报与设提醒。个人待办和模板轻陪伴保留为辅助能力。
+**Maneki（小招）**是 Windows 上的本机 Agent 展示层。它汇总 Claude Code、Codex、Gemini CLI、GitHub Copilot CLI、dsh、ZCode 等本地 Coding Agent 的会话状态，帮助用户及时发现等待并回到对应宿主处理。已配对的本机 Bot 也可通过同一桌宠表达、查简报与设提醒。个人待办和模板轻陪伴保留为辅助能力。
 
 | 能力域 | 职责 | 边界 |
 |---|---|---|
@@ -58,7 +58,7 @@ packages/
 
 - **一条配对命令**：`maneki pair <name> --preset <watchdog|bot|full>` 或 `--scopes observe,express,briefing,remind`（支持 `--config-dir`、`--port` 覆盖默认值）。
   - 预设映射：
-    - `watchdog`：`observe`（适合 Claude Code / Codex / ZCode 的 Hook 上报）
+    - `watchdog`：`observe`（适合 Claude Code / Codex / Gemini CLI / Copilot CLI / ZCode 的 Hook 上报）
     - `bot`：`express,briefing,remind`（适合 Orca bot 或 MCP 客户端）
     - `full`：`observe,express,briefing,remind`（同时上报状态并使用表达/提醒/简报）
 - **凭证文件**：保存在配置目录 `clients/<name>.json`（含 `instanceId`、`clientId`、`name`、`scopes`、`token`、`baseUrl`），重复对同名客户端配对可按明确操作更新或拒绝（若已撤销需使用新名称或显式清理，不静默恢复撤销凭证）。
@@ -71,7 +71,7 @@ Runtime 在内存中维护按 `clientId + sourceId` 隔离的会话观察表，�
 
 ### 4.1 增量事件上报（`POST /v1/observations/event`，需 `observe`）
 
-面向 **Claude Code / Codex / ZCode** 等 Hook 驱动或 CLI 短进程调用方：
+面向 **Claude Code / Codex / Gemini CLI / Copilot CLI / ZCode** 等 Hook 驱动或 CLI 短进程调用方：
 
 - 请求体（严格 JSON 对象，上限 16 KiB）：
   ```json
@@ -86,7 +86,7 @@ Runtime 在内存中维护按 `clientId + sourceId` 隔离的会话观察表，�
   }
   ```
 - 字段约束：
-  - `host`：`claude-code | codex | dsh | zcode | orca | custom`（必填）
+  - `host`：`claude-code | codex | gemini-cli | copilot-cli | cursor | opencode | dsh | zcode | orca | custom`（必填）
   - `sourceId`：可选，1–64 字符，允许字母、数字、下划线和连字符。默认按宿主生成 `hook-<host>`。
   - `sessionId`：1–160 字符 `[A-Za-z0-9_.:-]`（必填）
   - `projectName`：1–80 字符，不含路径分隔符或换行（必填）
@@ -104,6 +104,8 @@ Runtime 在内存中维护按 `clientId + sourceId` 隔离的会话观察表，�
 ### 4.2 全量快照上报（`POST /v1/observations/sessions`，需 `observe`）
 
 保留给 **dsh 插件**等常驻心跳型宿主：沿用 `{ host?, sourceId, reportSequence, profileId, connected, truncated, sessions }` 格式（`host` 缺省 `"dsh"`），15 秒心跳租约、严格单调序号与 64 来源 / 每来源 64 会话上限不变。
+
+dsh 插件只观察主会话，跳过显式标记为子代理的事件，宿主明确释放会话后从快照移除，停止续期。按申请或工具调用标识匹配等待与解除，最后一项结束才退出待答，不读取回答内容。支持逐会话观察时，活动状态和完成反馈以快照为准，不再把等待、工作和庆祝作为第二份独立表情租约续报。旧端点不支持观察或原有手工凭证只能表达时，保留受限的状态兼容路径。手工接入建议使用 `observe,express`，不增加管理授权。
 
 快照中的会话可带同样的 `projectParent`。当旧 Runtime 拒绝包含此字段的上报时，内置 Hook 和 dsh 插件会用原有字段重试。支持该字段的 Runtime 在快照成功响应中返回 `X-Maneki-Project-Parent: 1`，已降级的 dsh 在 Runtime 升级并重新接收快照后恢复父目录上报。看板仅在有同宿主同名会话时显示 `父目录/项目名`，同一父目录下的多个会话仍显示短 ID。
 
@@ -139,42 +141,59 @@ stdio 桥读取 `MANEKI_RUNTIME_URL`（缺省 `http://127.0.0.1:18100`）与 `MA
 
 ## 6. 多 Agent Hook CLI
 
-`maneki hook <claude-code|codex> --token-file <path>` 为单次 Hook 指定独立配对文件。显式路径优先，省略时沿用 `MANEKI_TOKEN_FILE`。配置在 hook 命令里，`notify` 的 JSON 参数仍可追加在其后。
+`maneki hook <claude-code|codex|gemini-cli|copilot-cli|cursor> --token-file <path>` 为单次 Hook 指定独立配对文件。显式路径优先，省略时沿用 `MANEKI_TOKEN_FILE`。配置在 hook 命令里，`notify` 的 JSON 参数仍可追加在其后。
 
+- OpenCode 2 使用独立的用户级只读服务端插件（[加载目录](https://opencode.ai/docs/plugins/)、[事件订阅](https://opencode.ai/docs/build/plugins/server/)）。`maneki setup opencode` 只管理 `~/.config/opencode/plugins/maneki-watchdog.js`，配置根目录依次使用绝对的 `OPENCODE_CONFIG_DIR`、`XDG_CONFIG_HOME/opencode` 或默认值。模板只嵌入固定的本机 Node、CLI 与 `opencode-watchdog` 独立 observe 凭证绝对路径及本机端口，禁止嵌入令牌值。插件不读取凭证，以无 shell 的 `execFile` 调用内部命令 `opencode-event`，stdin 只传白名单字段，经现有 SDK 同连接校验服务身份后再发送凭证。不改宿主 JSON 或项目配置。已有同名文件须严格匹配托管模板才允许操作，实际改写前备份，卸载将自有文件移出可加载范围，保留凭证。支持 `--check`、`--check --json` 和 `--uninstall`，状态按 1 个插件计，`mode: "plugin"`，无托管项时 mode 和 lastDrop 为 null。
+- 插件仅观察有明确来源的会话事件，按事件的位置与当前加载位置校验归属。即使事件自带位置，也以该事件的 sessionID 经 `ctx.session.get` 校验 ID、父会话与所属位置，不读取消息或历史。跳过子会话、归属不明或位置冲突的事件。订阅 `session.execution.started` → 思考，`session.step.first-token` → 工作，`session.execution.succeeded/failed/interrupted` → 完成 / 失败 / 取消。校验会话标识和时间，按会话去重、合并短时间重复的工作事件，长任务仍可在新工作事件到达时续期，无轮询。限制待发队列和缓存，优先保留终态，按序异步上报已有 `/v1/observations/event`，仅限 127.0.0.1，禁止重定向，单次上报限 1.5 秒。插件卸载或结束时停止订阅并取消未完成的传输。不读日志、对话历史、宿主账号或模型结果，不输出内容，失败时安静降级，不触发待答或额度提示。只支持 2.x 已验证的事件形态。
+- Cursor 的宿主标识为 `cursor`。按 [Cursor Hooks 文档](https://cursor.com/docs/agent/hooks) 只在用户选择接入后修改 `~/.cursor/hooks.json`。使用标准 JSON、version 1、独立 `cursor-watchdog` 的 observe 凭证、两组直接命令处理器和 2 秒宿主超时。Windows 通过 PowerShell 安全引用 Node、CLI 和凭证的绝对路径，CLI 内部仍限 1.5 秒，离线静默退出 0，正常输出空 JSON 对象。沿用备份、原位修复、移除、保留他人配置和丢弃诊断；不写项目级或团队配置。
+- 仅接收 `postToolUse` → 工作，`stop` 的 completed / aborted / error → 完成 / 取消 / 失败。以合法的 `conversation_id` 为会话 ID。仅从唯一有效的 `workspace_roots` 提取目录定位，多根或无有效路径使用固定名称。不转发对话、工具内容、用户信息或绝对路径，不挂接提交前或决策事件，不改变宿主结果，不声明任务开始、待答和额度支持。
+- GitHub Copilot CLI 的宿主标识为 `copilot-cli`，独立使用 `copilot-cli-watchdog` 的 observe 凭证。依据 [GitHub Hooks 参考](https://docs.github.com/en/copilot/reference/hooks-reference)，仅在用户主动选择后写入 `$COPILOT_HOME/hooks/maneki.json`（默认 `~/.copilot/hooks/maneki.json`，覆盖目录须为绝对路径）。使用 version 1、直接处理器数组与 `exec` + `args`，不经过 shell。宿主超时 2 秒，CLI 内部硬超时仍为 1.5 秒。沿用备份、标记、检查、原位更新与移除，保留他人条目及有效的空 hooks 对象，不写项目配置。
+- 使用 PascalCase 事件的 `session_id`、`cwd`、`timestamp` 与固定摘要。UserPromptSubmit → 思考，PostToolUse → 工作，Stop → 完成，SessionEnd 的 complete → 完成，error / timeout → 失败，abort / user_exit → 取消并以 `eventKind=session_ended` 保留已知终态。跳过子代理和未识别事件，不接收异步通知，不声明待答或额度支持。无决策或上下文输出，不转发提示词、工具内容、日志和路径。旧版 Runtime 不识别此来源时静默降级，须成套升级。
+- Gemini CLI 的宿主标识为 `gemini-cli`，使用独立的 `gemini-cli-watchdog`。按 [Gemini CLI Hook 参考](https://geminicli.com/docs/hooks/reference/) 在用户主目录（可由绝对路径 `GEMINI_CLI_HOME` 指定）下的 `.gemini/settings.json` 安装五项命令 Hook，支持桌面安装、检查、更新和移除。仅处理标准 JSON，不改宿主全局启用开关。宿主端超时 1500 ms，正常返回空 JSON 对象，不返回决策。只传有效会话 ID、目录定位、阶段、固定摘要和观测时间，不转发输入、回答、通知或工具正文。
+- `BeforeAgent` → 思考，`Notification` 仅 `ToolPermission` → 等待，`AfterTool` → 工作，`AfterAgent` → 完成。`SessionEnd` 由宿主尽力送达，沿用 Claude 的 `eventKind=session_ended` 与 cancelled，保留已知终态。Gemini CLI 不跨来源合并，不推算额度。旧 Runtime 不识别该宿主时静默降级，须成套升级。
 - `maneki hook claude-code`：从 stdin 读取 Claude Code Hook JSON，自动提取 `session_id`、`cwd` 目录名与 `hook_event_name`，映射会话阶段并上报 `/v1/observations/event`；Hook 入口计时最多 1.5 秒，离线或超时静默降级并退出 0。Node 进程启动开销单独测量。
 - `maneki hook codex`：读取 Codex 生命周期 Hook 的 stdin（含等待确认），或 `notify` 的回合完成 JSON 参数。Codex 在审批策略为 `never` 时也可能发出 `PermissionRequest`。当事件的 `permission_mode` 为 `bypassPermissions` 时忽略此事件，宿主不会展示确认请求。缺省该字段的旧事件沿用原映射。同步 Hook 会计入宿主耗时，CLI 离线或超时后静默退出 0。
 - `maneki report --host <host> --session <id> --project <name> --phase <phase> [--summary <text>]`：通用单次上报命令，供 ZCode 或任意脚本使用。
 
-- `maneki setup <claude-code|codex>` 使用独立 `observe` 凭证配置用户级 Hook。仅修改各宿主的 JSON Hook 配置，变更前备份原文件，重复执行不产生重复条目。`--uninstall` 移除 Maneki 管理的 Hook，保留配置中其他条目及配对凭证。Codex Hook 仍遵循宿主的信任确认。
-- `setup <宿主> --check --json` 只读本机配置和诊断，不配对或探测宿主。成功时退出 0（含缺失、部分或旧配置），stdout 仅一个对象：`{ configured, installedEvents, totalEvents, legacyPreToolUse, mode, lastDrop }`。两个计数分别为符合当前托管匹配规则的事件数与应配置数（Codex 7、Claude Code 8）。全部齐备且没有旧版前置匹配器时 `configured` 为 true。`mode` 表示托管 PostToolUse 的类型（`command`、`mcp`，缺失为 null）。`lastDrop` 为 null 或 `{ at, reason }`，时间为 UTC ISO 8601，原因为 `input_too_large`、`invalid_input`、`missing_credential` 或 `report_failed`。读取或解析失败时退出非零，无状态对象，仅输出固定错误提示。纯文本 `--check` 沿用原退出码。检查结果不含配置路径、凭证和宿主正文。
-- 安装版「设置 → 高级设置 → 连接」按宿主显示本机配置与最近丢弃记录。固定 Tauri 命令 `watchdog_status` 和 `uninstall_watchdog` 只接受与 `setup_watchdog` 相同的宿主枚举，分别调用随包 CLI 的只读检查和托管移除。更新或移除由用户点击触发，完成后重新读取。宿主信任与实际上报仍需在宿主内验证。
-- Codex 托管配置包含 `UserPromptSubmit`、`PermissionRequest`、`PostToolUse`、`Stop`、`SessionEnd` 与 `Interrupt`，以及仅匹配 `request_user_input` 或 `AskUserQuestion` 的 `PreToolUse`。提问在用户回答前进入等待。普通工具从首次完成时开始上报工作阶段，`PostToolUse` 清除已回答提问与已结束工具的等待。重新执行 `setup` 会收窄旧版托管的 `PreToolUse`，保留用户手工配置和匹配规则。
+- `maneki setup <claude-code|codex|gemini-cli|copilot-cli|cursor>` 使用独立 `observe` 凭证配置用户级 Hook。仅修改各宿主的 JSON Hook 配置，变更前备份原文件，重复执行不产生重复条目。`--uninstall` 移除 Maneki 管理的 Hook，保留配置中其他条目及配对凭证。Codex Hook 仍遵循宿主的信任确认。
+- `setup <宿主> --check --json` 只读本机配置和诊断，不配对或探测宿主。成功时退出 0（含缺失、部分或旧配置），stdout 仅一个对象：`{ configured, installedEvents, totalEvents, legacyPreToolUse, mode, lastDrop, staleManaged? }`。两个计数分别为符合当前托管匹配规则的事件数与应配置数（Codex 7、Claude Code 8、Gemini CLI 5、Copilot CLI 4、Cursor 2）。OpenCode 检出旧路径或旧端口的托管插件，或 Copilot CLI、Cursor 检出路径已变、超时不符或重复的托管命令时，附加 `staleManaged: true`，此类事件不计入已配置数，桌面仍可更新或移除。全部齐备且没有旧版前置匹配器时 `configured` 为 true。OpenCode 的 `mode` 单独表示插件。其他宿主的 `mode` 表示托管 PostToolUse、postToolUse 或 AfterTool 的类型（`command`、`mcp`，缺失为 null）。`lastDrop` 为 null 或 `{ at, reason }`，时间为 UTC ISO 8601，原因为 `input_too_large`、`invalid_input`、`missing_credential` 或 `report_failed`。读取或解析失败时退出非零，无状态对象，仅输出固定错误提示。纯文本 `--check` 沿用原退出码。检查结果不含配置路径、凭证和宿主正文。
+- 安装版「设置 → 连接」按宿主显示本机配置与最近丢弃记录。固定 Tauri 命令 `watchdog_status` 和 `uninstall_watchdog` 只接受与 `setup_watchdog` 相同的宿主枚举，分别调用随包 CLI 的只读检查和托管移除。更新或移除由用户点击触发，完成后重新读取。宿主信任与实际上报仍需在宿主内验证。
+- Codex 托管配置包含 `UserPromptSubmit`、`PermissionRequest`、`PostToolUse`、`Stop`、`SessionEnd` 与 `Interrupt`，以及仅匹配 `request_user_input` 或 `AskUserQuestion` 的 `PreToolUse`。提问在用户回答前进入等待。普通工具从首次完成时开始上报工作阶段，`PostToolUse` 清除已回答提问与已结束工具的等待。`Stop` 表示本轮成功，`Interrupt` 表示中断。`SessionEnd` 只表示会话关闭，使用 `eventKind=session_ended` 与 `cancelled`，沿用已知完成、失败或取消状态，不能凭关闭事件触发庆祝。重新执行 `setup` 会收窄旧版托管的 `PreToolUse`，保留用户手工配置和匹配规则。
 - 支持 Codex `mcp_tool` Hook 和服务器工具隐藏的宿主可显式切换 `maneki setup codex --post-tool-use mcp`。须先在 Codex 注册名为 `maneki-watchdog` 的本机 MCP 服务器，调用 `maneki mcp --codex-hook` 并引用原有 `codex-watchdog` 独立 `observe` 凭证。服务器使用 `omit_tools_from = ["direct", "deferred", "code_mode"]` 隐藏模型工具。桥核对 Codex 0.172.0 请求元数据，要求有效的 `_meta.threadId` 并拒绝含模型工具调用标记的请求。会话归属沿用 Hook 事件的会话 ID，子线程可能与该 ID 不同。桥只暴露工具完成上报，Hook 只传入会话 ID、当前目录和工具名，处理后回复空对象。Codex 同步等待最多 1 秒，Runtime 失败时静默返回。其余事件沿用命令 Hook。重新运行普通 `setup` 保留已有选择，可用 `--post-tool-use command` 恢复默认。两种方式仍需 Codex 的信任确认。MCP 模式为每个已连接的宿主会话保留一个桥进程，初次接入默认使用命令。
-- Claude Code 托管的 `PreToolUse` 仅匹配 `AskUserQuestion`。普通工具在 `PostToolUse` 更新工作阶段，保留同步上报顺序，使下一次等待或结束事件不会被延迟的工具事件覆盖。重新执行 `setup` 会收窄旧版托管配置并保留用户的匹配组。`Notification` 仅在明确的权限提示或输入对话框时上报等待，空闲、无类型和普通通知忽略。StopFailure 上报失败，Claude SessionEnd 以可选的结构化 eventKind=session_ended 配合 cancelled 清除活动状态，已知终态保留。该标记只允许 Claude 关闭事件使用，摘要仅用于展示；旧 Runtime 拒绝扩展字段时退回原格式。Hook 对大输入设置明确上限，超限后静默退出，本机 setup --check 可查看无正文的丢弃原因。
-- Windows 安装版随同桌宠交付统一 CLI。通过安装目录内的 `maneki-runtime.exe` 运行 `resources/maneki-cli-bundle.mjs`，复用随包 Node。安装版 `setup` 写入这两个文件的绝对路径，并可替换之前由源码 CLI 写入的托管 Hook。源码 CLI 继续使用原有的 `node` 入口。原目录升级时，宿主配置仍指向相同路径。
+- Claude Code 托管的 `PreToolUse` 仅匹配 `AskUserQuestion`。普通工具在 `PostToolUse` 更新工作阶段，保留同步上报顺序，使下一次等待或结束事件不会被延迟的工具事件覆盖。重新执行 `setup` 会收窄旧版托管配置并保留用户的匹配组。`Notification` 仅在明确的权限提示或输入对话框时上报等待，空闲、无类型和普通通知忽略。StopFailure 上报失败，Claude SessionEnd 以可选的结构化 eventKind=session_ended 配合 cancelled 清除活动状态，已知终态保留。该标记只允许 Codex、Claude Code、Gemini CLI 和 Copilot CLI 关闭事件使用，摘要仅用于展示；旧 Runtime 拒绝扩展字段时退回原格式。Hook 对大输入设置明确上限，超限后静默退出，本机 setup --check 可查看无正文的丢弃原因。
+- Windows 安装版随同桌宠交付统一 CLI。通过安装目录内的 `maneki-runtime.exe` 运行 `resources/maneki-cli-bundle.mjs`，复用随包 Node。安装版 `setup` 写入这两个文件的绝对路径，并可替换之前由源码 CLI 写入的托管 Hook。Copilot CLI 始终使用运行 setup 的 Node 绝对路径，其他源码 CLI 配置继续使用原有的 `node` 入口。原目录升级时，宿主配置仍指向相同路径。
 - Windows 安装根目录的 `maneki.cmd` 提供手动调用入口，按自身目录找到随包 Node 和 CLI，并原样传递参数与退出码。Hook 和 MCP 配置沿用各自的绝对路径。
 - `maneki pair <name> --preset bot --mcp-config` 可直接输出 stdio 的 `command`、`args`、`env` 配置对象。凭证以 `MANEKI_TOKEN_FILE` 路径引用，输出不含 token。常规 `pair` 的输出结构保持兼容。
-- Windows 安装版的「设置 → 高级设置 → 连接」提供 Codex、Claude Code 的接入按钮。用户点击后，桌面通过固定的 Tauri 命令以独立参数调用随包 `setup`，复用备份及 `observe` 配对流程。Codex 仍需在宿主内审阅信任。Bot 入口接受用户填写的客户端名称，调用 `pair --preset bot --mcp-config --unique-name` 并复制配置；桌面只获得令牌文件路径。重复复制可复用本 CLI 已验证且权限符合的凭证。新建时，`/v1/pair` 的可选 `uniqueName: true` 会在写入前检查活动客户端，名称冲突时返回 409。常规 CLI 配对及撤销沿用原约定。
+- dsh 的连接指引与 Codex 相邻，按实际快照展示收到上报、上报已中断或尚未收到，不替用户安装插件或确认授权。Windows 安装版的「设置 → 连接」提供 Codex、Claude Code、Gemini CLI、GitHub Copilot CLI、Cursor、OpenCode 2 的接入按钮。用户点击后，桌面通过固定的 Tauri 命令以独立参数调用随包 `setup`（包括 `opencode` 插件），复用备份及 `observe` 配对流程。Codex 仍需在宿主内审阅信任。Bot 入口接受用户填写的客户端名称，调用 `pair --preset bot --mcp-config --unique-name` 并复制配置；桌面只获得令牌文件路径。重复复制可复用本 CLI 已验证且权限符合的凭证。新建时，`/v1/pair` 的可选 `uniqueName: true` 会在写入前检查活动客户端，名称冲突时返回 409。常规 CLI 配对及撤销沿用原约定。
+
+- 桌面只在打开或刷新「连接」时调用无参数内部命令 `detect_watchdog_hosts`，按 `codex | claude-code | gemini-cli | copilot-cli | cursor | opencode` 返回 `command`（找到命令文件）、`settings`（仅找到配置文件）或 `unknown`（未确认）。Windows 限定在 PATH 前 64 项的本地绝对目录与约定的用户配置位置，只查固定文件名的元数据，跳过网络盘和重解析路径。不运行宿主、不读文件内容、不返回路径、不持久化。失败或其他平台按未确认处理。线索与托管 Hook 检查分开，不能代表已安装、已授权或已上报，所有宿主均可手动选择。
 
 ## 7. 桌面壳、提醒可靠性与模板轻陪伴
 
-- **桌面壳（Tauri v2）**：保留透明置顶窗、人物轮廓鼠标穿透、托盘（显示/穿透/勿扰/退出）、手动拖拽与边界夹取、动作包 v1 校验与 LRU 缓存、以及三色猫娘正式素材与配方。面板精简为 **守夜看板 / 提醒与待办 / 设置** 三页。设置首页展示勿扰与自动碎碎念，高级设置容纳装扮、启动和连接。等待气泡使用现有摘要与来源标识，用户点击后直达可定位的 Codex 会话或定位看板待答，旧事件可打开完整看板。守夜与待办页的底部快捷输入框仅走确定性本地指令解析（设提醒、记待办、查进度、“来一句”），零 LLM 依赖。
+- **桌面壳（Tauri v2）**：保留透明置顶窗、角色轮廓鼠标穿透、托盘（显示/穿透/勿扰/退出）、手动拖拽与边界夹取、动作包 v1 校验与 LRU 缓存、以及内置三种原创动物形象。用户可选形象限橘子猫 `mikan-cat`、桃桃猴 `momo-monkey`、青团龙 `taro-dragon`，默认橘子猫。沿用 `maneki.selectedPack`，旧值及未知值按猫展示，用户主动选择时才更新偏好。原有正式素材、配方与许可保留在源码，桌面构建只分发当前三套角色。新形象沿用透明视频、精灵图降级与相同的动作包安全约束。面板提供 **守夜看板 / 查看用量 / 提醒与待办 / 设置**。安装完成页选择打开小招时通过已有的 `--assistant-view` 进入守夜看板，接入由用户逐个选择。看板按在线待答、进行中、其他在线、离线排序，同组按时间倒序，气泡指定的待答优先。设置首页可直接切换形象，常用开关包括勿扰、自动碎碎念、音乐联动和登录启动。常用设置与动作预览直接围绕当前桌宠展开，不复制播放器或新增窗口。连接管理单独展开，保留返回入口。预览只在本地显示，3 秒到期或离开时还原，有新状态上报时立即以真实状态为准。桌面内部的 `assistant_view` 沿用 `open` 参数，新增可选 `compact`，为真且打开时使用 480×400 透明窗口，桌宠中心在 (240,224)。收起时为 300×360，宠物中心 (150,236)。看板及连接页为 760×640，宠物中心 (144,516)。切换时尽可能固定宠物在桌面上的位置，靠边时避让，收回后恢复原位置，用户拖动优先。紧凑模式仅为可见控件逐个提交圆角命中区域，保留透明间隙穿透，内部命中区域上限从 8 调整为 20，仍逐项验证。切换联动桌宠、头像、气泡与界面配色，不重置其他设置。等待气泡使用现有摘要与来源标识，用户点击后直达可定位的 Codex 会话或定位看板待答，旧事件可打开完整看板。被用户交互或系统提醒挡住的带 waitingId 通知保留到空闲时合并展示，撤回、断线和勿扰会清理待发通知。守夜与待办页的底部快捷输入框仅走确定性本地指令解析（设提醒、记待办、查进度、“来一句”），零 LLM 依赖。
+- **随音乐起舞（Windows，可选）**：仅在用户开启桌面偏好 `maneki.musicDance` 后，桌面壳通过无参数内部命令 `music_playing` 查询 Windows 系统媒体会话。只判断播放状态及内容类型，明确为正在播放的 Music 才返回 true。无会话、类型未知或视频返回 false，系统接口不可用时返回固定错误并退避。不采集音频、曲名、应用身份或播放历史，不控制媒体，不向 Runtime、Agent 或网络转发。使用已有 windows crate 的 Media_Control 功能，不增设服务或外部权限。
+- 仅在桌宠可见、无交互、无气泡、状态已同步且空闲时查询，间隔至少 5 秒，单次只允许一个在途读取。勿扰、系统减少动态效果、会话活动、用户点播、隐藏或关闭时让位，丢弃过期结果。播放时周期性触发主动作 dance 或 paw-tap，可与动作包内的 spin 或 tail-swish 轮换。暂停后停止续播，不分析节拍。无主动作时跳过。
+- **桌宠动作与空闲**：已同步且可见的桌宠在连续空闲约 90 秒后，借用当前片段自然结束的时机，按形象轮换伸懒腰、揉脸、挠耳等无声短动作，不增加轮询或气泡。任一实际任务、用户交互、音乐、提醒、隐藏、勿扰和减少动态效果优先；恢复时重新累计，不补播。用户轻点空闲桌宠可触发点击回应或碰鼻等短动作，按包能力退回招手。待答气泡显示时可招手一次，随后回到等待状态。任务进行或待答时轻点桌宠打开守夜看板，外部点播不能盖住任务状态。系统减少动态效果时，状态动画只展示静帧，保留用户主动点播和待答入口。
+- **资源管理**：启动时校验动作包及清单的完整结构、路径与资源预算。实际播放时只取所需素材，按清单限制字节数，核对长度与 SHA-256 后用同一份数据解码；视频核对尺寸和时长，精灵图先核对像素预算再检查解码尺寸。失败按来源顺序降级，耗尽则显示安全占位，不影响会话通知。发布及测试仍对全部素材做完整校验。桌宠隐藏时停止播放并释放媒体资源，恢复时只显示最新状态，不重放错过的动作。并发唤醒复用正在启动的 Runtime，不重复启动后台或绕过身份校验。
+- **结果反馈**：仅 Runtime 内部的 `expression.say` 可带 `reason: "session_completed"` 或 `"session_failed"`，不开放给外部表达请求。成功时鼓掌或轻跳，明确失败时歪头或张望，取消和会话关闭不触发。只展示固定来源名与同批结果数量，不展示项目路径、报错或会话正文。首次快照及离线恢复不补播，成功与失败共用 15 秒冷却和 4 秒气泡，同批失败优先。仅在气泡显示成功且桌宠可见、已同步、空闲、无交互、未开启减少动态效果时播放一次动作。工作、待答、系统提醒优先，不增加通知或状态租约。
 - **提醒调度与持久化**：保留 SQLite 单文件存储、单次提醒、每日/工作日/指定星期重复提醒、乐观锁 `version` 改期、幂等 `requestId`、每本地日单次认领防重投、勿扰延后与 Windows 原生通知投递。
-- **模板轻陪伴**：沿用 [ADR-0006](./adr/0006-template-first-companionship.md) 的原创模板、独立持久预算、暂停两小时/关闭、“来一句”及勿扰让位；系统提醒与等待输入事件优先级始终高于闲聊碎碎念。
+- **模板轻陪伴**：沿用 [ADR-0006](./adr/0006-template-first-companionship.md) 的原创模板、独立持久预算、暂停两小时/关闭、“来一句”及勿扰让位；按本地日期、时段和最近主题轮换台词，同日与最近 24 小时已用内容继续去重。自动碎碎念仅在已同步且空闲时展示，进入工作或等待即让位，可复用已有伸懒腰或招手动作。用户主动「来一句」独立于自动展示门槛，系统提醒与等待输入事件优先级始终高于闲聊碎碎念。
 
 - **登录启动**：Windows 桌面在设置中显式开启后，登记当前安装路径的 HKCU Run 项，默认关闭。关闭开关和卸载只清理该安装拥有的登记。
 
 ## 8. Agent 订阅额度
 
-- Windows 桌宠的快捷菜单和守夜看板提供「查看用量」。查看时先显示最近一次读取结果，再尝试刷新；卡片按当前 Codex CLI 登录环境展示账号共享的各个额度窗口，显示剩余比例、重置时间和最近更新时间。会话数不影响窗口数量。
+- Windows 桌宠的快捷菜单和守夜看板提供「查看用量」。默认总览同时读取 Codex 与 Claude Code，分开呈现各自的可用窗口、剩余比例、重置时间和最近更新时间。一个来源慢、过期或失败不阻塞另一个。按来源查看明细与设置提醒，单来源提醒直达相应来源且只读取该来源，多来源合并提醒打开总览。Codex 按本机 CLI 当前登录环境先读缓存再刷新，Claude Code 只读最近上报，不合并不同来源的百分比，不推测其他 Agent 或其他账号的额度。会话数不影响窗口数量。
 - 仅有 `desktop` 权限的客户端可以调用 `GET /v1/usage/codex` 读取缓存、`POST /v1/usage/codex/refresh` 请求刷新。响应包含 `status`（`idle | ready | unavailable`）和 `snapshot`（`null` 或 `{ observedAt, windows }`）。窗口为 `{ durationMinutes, usedPercent, resetsAt }`，时间戳统一为 UTC 毫秒，缺失的时长或重置时间为 `null`。查询失败可返回上次快照，界面标示为旧数据；已过重置时间的窗口也视为旧数据。
 - Runtime 短时调用本机 Codex CLI 的 App Server `account/rateLimits/read`，采用响应中的 Codex 主额度窗口。由 CLI 管理登录。Maneki 不读取账号凭证文件、不向桌面传账号身份，额度快照只保存在内存中。采集有超时、并发合并和最短刷新间隔。字段缺失或未登录时显示暂无数据。
 - 「用量告急时提醒」默认关闭，在用量卡片中开启。桌宠可见、Runtime 已连接并同步当前状态、勿扰关闭且没有待答或桌宠交互时，桌面使用既有刷新接口，最多每 10 分钟检查一次。连接后的状态同步失败会退避重试，断线或对应的新事件会使旧请求失效。手动刷新独立可用，后台检查不会连接新的账号或创建桌面配对。
 - 仅对两分钟内成功观测、尚未重置且剩余不超过 10% 的窗口显示短气泡。气泡可打开用量卡片，系统提醒、待答和用户操作优先。同一窗口只提醒一次，桌面本地按窗口时长与重置时间保存已提示记录，过期记录可丢弃。刷新失败、缺少重置时间、隐藏桌宠或开启勿扰时不主动展示。
 
+- 告急提示以宿主和窗口分别去重。同次读取中多个未提示窗口合为一条，两个来源在短时间内同时告急时共用气泡，点击进入用量总览。只有一个来源时直达该来源。不得为合并增加采集次数或长时间等待另一个来源。气泡实际显示成功后才计入去重；展示期间不得超出最近重置时间、读数新鲜度或默认展示时长。新等待、提醒、勿扰和用户操作优先，自动碎碎念应在额度气泡展示时让位，主动「来一句」仍为用户交互。
 - Claude Code 通过用户明确接入的终端 `statusLine` 提供 `rate_limits.five_hour` 和 `rate_limits.seven_day`。不读登录凭证、会话日志或 API 网关账单。短时 CLI `maneki claude-usage` 从 stdin 提取窗口时长、已用比例与重置时间，其他字段留在宿主。`POST /v1/usage/claude-code/report` 仅允许已配对的 `claude-code-usage` 客户端以 `observe` 权限提交 `{ windows }`。撤销上报客户端时清除它留下的快照。窗口字段与 Codex 一致，只接受 300 和 10080 分钟的独立窗口。
 - `GET /v1/usage/claude-code` 仅供 `desktop` 权限读取。沿用 Codex 的响应格式，Runtime 在内存中保存最新有效样本，由 Runtime 记录接收时间。无窗口时继续等待宿主上报。打开用量页和手动刷新只读取缓存。Claude 提醒启用后，每 30 秒最多轮询一次本机缓存，沿用可见性、勿扰、待答优先、10% 阈值和新鲜度判断。两个宿主独立选择是否提醒，按宿主隔离去重。
 - `maneki setup-claude-usage` 独立于会话 Hook 安装。配置支持显式启用、拆除以及输出用于已有状态栏的上报命令。安装保留其他设置并备份原文件，已有状态栏默认保留，用户可显式选择合并。Claude CLI 未提供订阅窗口、终端未运行或快照过期时，用量页保留相应的暂无数据或旧读数提示。
+- 桌面在 Claude 额度为空时按需读取已有 `GET /v1/clients`，区分未授权、额度上报授权已撤销和已配对待上报。授权状态不能证明终端已安装状态栏。手动查看可复制接入命令，后台检查不读取客户端清单。窗口重置后、读数超过 5 分钟或刷新失败时不显示当前告急标记。
 
 ## 9. 性能与安全预算
 
