@@ -3,7 +3,8 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { startRuntime, type StartedRuntime } from "../src/index.js";
+import type { StartedRuntime } from "../src/index.js";
+import { startFetchCompatibleRuntime } from "./fetch-compatible-runtime.js";
 import type { ReadCodexUsage } from "../src/codex-usage.js";
 
 const runtimes: StartedRuntime[] = [];
@@ -17,7 +18,7 @@ afterEach(async () => {
 async function makeRuntime(readCodexUsage?: ReadCodexUsage) {
   const dir = mkdtempSync(join(tmpdir(), "maneki-v2-api-"));
   dirs.push(dir);
-  const rt = await startRuntime({
+  const rt = await startFetchCompatibleRuntime({
     configDir: dir,
     originAllowlist: ["http://tauri.localhost"],
     notifier: { notify: async () => ({ status: "accepted" }) },

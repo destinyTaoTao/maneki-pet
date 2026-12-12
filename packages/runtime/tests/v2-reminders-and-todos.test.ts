@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { startRuntime, type StartedRuntime } from "../src/index.js";
+import type { StartedRuntime } from "../src/index.js";
+import { startFetchCompatibleRuntime } from "./fetch-compatible-runtime.js";
 
 const runtimes: StartedRuntime[] = [];
 const dirs: string[] = [];
@@ -15,7 +16,7 @@ afterEach(async () => {
 async function makeRuntime() {
   const dir = mkdtempSync(join(tmpdir(), "maneki-v2-rem-"));
   dirs.push(dir);
-  const rt = await startRuntime({
+  const rt = await startFetchCompatibleRuntime({
     configDir: dir,
     notifier: { notify: async () => ({ status: "accepted" }) },
   });

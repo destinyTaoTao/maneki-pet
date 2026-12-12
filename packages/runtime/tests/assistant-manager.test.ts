@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, expect, it } from "vitest";
-import { startRuntime, type StartedRuntime } from "../src/index.js";
+import type { StartedRuntime } from "../src/index.js";
+import { startFetchCompatibleRuntime } from "./fetch-compatible-runtime.js";
 
 const exec = promisify(execFile);
 const cli = join(import.meta.dirname, "../dist/cli.js");
@@ -31,7 +32,7 @@ afterEach(async () => {
 
 it("两个 profile 并发连接共享一个 Runtime，首次不自动授权，撤销后不能静默重配", async () => {
   const dir = directory();
-  const runtime = await startRuntime({ configDir: dir }); runtimes.push(runtime);
+  const runtime = await startFetchCompatibleRuntime({ configDir: dir }); runtimes.push(runtime);
   await expect(manage(dir, runtime.port, "connect")).rejects.toMatchObject({ stdout: '{"error":"pairing_required"}' });
   expect(runtime.store.listClients()).toHaveLength(1);
   const paired = await Promise.all([manage(dir, runtime.port, "pair"), manage(dir, runtime.port, "pair", "work")]);
