@@ -1,12 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
-  assistantCall, assistantToken, localCall, readUsage, AssistantClientError,
+  assistantCall, localCall, readUsage, AssistantClientError,
   type AssistantSettingsView, type AssistantSnapshot, type PairedClient,
 } from "./assistant-client.js";
 import { assistantText as t } from "./assistant-text.js";
 import { petVariantForPack } from "./pet-wardrobe.js";
-import { sessionBoard, sessionLocation } from "./session-board.js";
 import type { MusicDance } from "./music-dance.js";
+import { sessionBoard, sessionLocation } from "./session-board.js";
 import * as runtime from "./runtime-client.js";
 import { isTauriRuntime } from "./window-drag.js";
 import { canReturnToCodex, isCodexSession, returnToCodex, findCurrentSession, type SessionTarget } from "./session-return.js";
@@ -16,13 +16,21 @@ import { createHostConnections } from "./host-connections.js";
 import { createUsagePanel } from "./usage-panel.js";
 import type { UsageAlertSettings } from "./usage-card.js";
 import type { UsageProvider } from "./usage-alerts.js";
-import { canShareEventStream, type RuntimeEventHub } from "./runtime-events.js";
+import { createAssistantConnection, type AssistantFeed, type PanelChange } from "./assistant-connection.js";
 import "./assistant.css";
 import "./pet-settings.css";
 
 type Tab = "sessions" | "agenda" | "settings";
 type View = Tab | "usage";
 export type AssistantTarget = View | "command" | "codex-usage" | "claude-usage";
+interface EditedItem { id: string; version: number }
+/** 仅在本次桌面进程内保留。快照、授权和接入配置不属于草稿。 */
+export interface AssistantDraft {
+  command: string;
+  pendingCommand?: { requestId: string; text: string };
+  todo: { title: string; notes: string; deadline: string; edit?: EditedItem };
+  reminder: { body: string; time: string; link: string; edit?: EditedItem };
+}
 interface SessionControls {
   card: HTMLElement;
   signature: string;
@@ -66,20 +74,15 @@ export function createAssistantPanel(
   companion: CompanionDisplay,
   runtimeInfo?: HTMLElement,
   usageAlerts?: Record<UsageProvider, UsageAlertSettings>,
-  music?: MusicDance,
+  music?: Pick<MusicDance, "isEnabled" | "setEnabled" | "unavailable">,
   pet?: { wardrobe: HTMLElement; stopPreview(): void; onLayout?(compact: boolean): void },
-  events?: RuntimeEventHub,
+  events?: AssistantFeed,
 ) {
-  let token: string | undefined;
   let snapshot: AssistantSnapshot | undefined;
-  let pendingCommand: { requestId: string; text: string } | undefined;
+  let pendingCommand: AssistantDraft["pendingCommand"];
+  const running = new Set<Promise<void>>();
   let tab: View = "sessions";
   let disposed = false;
-  let connecting: Promise<void> | undefined;
-  let startup: Promise<boolean> | undefined;
-  let stopEvents: (() => void) | undefined;
-  let usingSharedEvents = false;
-  let eventGeneration = 0;
   let refreshing: { controller: AbortController; full: boolean; again: boolean; done: Promise<void> } | undefined;
   let snapshotRevision = 0;
   let unavailable = false;
@@ -90,6 +93,36 @@ export function createAssistantPanel(
   let otherSessions: HTMLDetailsElement | undefined;
   let sessionControls = new Map<string, SessionControls>();
   let companionAvailability: string | null = null;
+
+  function notify(change: PanelChange): void {
+    if (disposed) return;
+    if (change === "assistant.observations_changed") snapshotRevision++;
+    if (change === "disconnected") {
+      invalidateSessions();
+      focusRequested = undefined;
+      return;
+    }
+    if (host.hidden) return;
+    if (change === "connected") void refreshVisible().catch(showError);
+    else if (change === "dnd.changed") {
+      if (tab === "settings") void refreshSettings().catch(showError);
+    } else void refresh(change === "assistant.observations_changed" ? "sessions" : "all").catch(showError);
+  }
+
+  const connection = createAssistantConnection(events, {
+    onEvent(event) {
+      companion.onEvent(event);
+      if (event.kind === "assistant.reminder" && typeof event.payload.body === "string") onReminder(event.payload.body);
+      if (event.kind === "assistant.changed" || event.kind === "assistant.observations_changed" || event.kind === "dnd.changed")
+        notify(event.kind);
+    },
+    onStateChange(connected) {
+      notify(connected ? "connected" : "disconnected");
+      if (!connected) companion.onDisconnected();
+    },
+    onReady: ready => companion.onReady(ready),
+  });
+  const { connect } = connection;
 
   const header = el("header");
   const heading = el("strong", t.title);
@@ -133,7 +166,7 @@ export function createAssistantPanel(
       selectTab(name);
       if (name === "settings") {
         close.focus();
-        if (token) void perform(refreshSettings);
+        if (connection.token) void perform(refreshSettings);
       }
     });
     tabButton.dataset.view = name;
@@ -149,10 +182,10 @@ export function createAssistantPanel(
   const usage = createUsagePanel({
     read: async (provider, refresh) => {
       await connect(true);
-      if (!token) throw new AssistantClientError("assistant_credential_pairing_required");
-      return readUsage(token, provider, refresh);
+      if (!connection.token) throw new AssistantClientError("assistant_credential_pairing_required");
+      return readUsage(connection.token, provider, refresh);
     },
-    listClients: async () => (await localCall<{ clients: PairedClient[] }>(token!, "/clients")).clients,
+    listClients: async () => (await localCall<{ clients: PairedClient[] }>(connection.token!, "/clients")).clients,
     returnToBoard: () => {
       selectTab("sessions");
       openUsage.focus();
@@ -242,10 +275,11 @@ export function createAssistantPanel(
         await companion.say();
       } else {
         if (pendingCommand?.text !== text) pendingCommand = { requestId: crypto.randomUUID(), text };
-        const result = await assistantCall<{ reply: { text: string } }>(token!, "/chat", pendingCommand);
+        const result = await assistantCall<{ reply: { text: string } }>(connection.token!, "/chat", pendingCommand);
         pendingCommand = undefined;
         if (!host.hidden && (tab === "sessions" || tab === "agenda")) notice.textContent = result.reply.text;
-        await refresh();
+        // 已收到提交回执。即使随后刷新失败，也不能把已成功的指令作为新草稿再发。
+        await refresh().catch(showError);
       }
       if (command.input.value === submitted) command.input.value = "";
     }).finally(() => { run.disabled = false; });
@@ -278,15 +312,19 @@ export function createAssistantPanel(
     notice.textContent = t.errors[code] ?? `${t.unknown}（${code}）`;
   }
 
-  async function perform(action: () => Promise<void>): Promise<void> {
+  function perform(action: () => Promise<void>): Promise<void> {
     notice.textContent = "";
-    try { await action(); } catch (error) { showError(error); }
+    const pending = (async () => {
+      try { await action(); } catch (error) { showError(error); }
+    })();
+    running.add(pending);
+    return pending.finally(() => { running.delete(pending); });
   }
 
   async function mutate(body: Record<string, unknown>): Promise<void> {
-    if (!token) throw new AssistantClientError("assistant_credential_pairing_required");
-    await assistantCall(token, "/mutations", { requestId: crypto.randomUUID(), ...body });
-    await refresh();
+    if (!connection.token) throw new AssistantClientError("assistant_credential_pairing_required");
+    await assistantCall(connection.token, "/mutations", { requestId: crypto.randomUUID(), ...body });
+    await refresh().catch(showError);
   }
 
   const todos = el("section"),
@@ -298,7 +336,7 @@ export function createAssistantPanel(
   title.input.required = true;
   title.input.maxLength = 200;
   notes.input.maxLength = 2000;
-  let editingTodo: { id: string; version: number } | undefined;
+  let editingTodo: EditedItem | undefined;
   const todoSave = el("button", t.add);
   todoSave.type = "submit";
   const resetTodo = () => {
@@ -385,11 +423,14 @@ export function createAssistantPanel(
   remindBody.input.maxLength = 512;
   remindTime.input.required = true;
   linkLabel.append(link);
-  let editingReminder: { id: string; version: number } | undefined;
+  let editingReminder: EditedItem | undefined;
+  let restoredLink: string | undefined;
+  link.addEventListener("change", () => { restoredLink = undefined; });
   const reminderSave = el("button", t.add);
   reminderSave.type = "submit";
   const resetReminder = () => {
     editingReminder = undefined;
+    restoredLink = undefined;
     reminderForm.reset();
     link.disabled = false;
     reminderSave.textContent = t.add;
@@ -418,7 +459,8 @@ export function createAssistantPanel(
   reminders.append(el("h2", t.reminders), reminderForm, reminderList);
   function renderReminders() {
     zone.textContent = `${t.timeZone}：${snapshot?.settings?.timeZone ?? "—"}`;
-    const selected = link.value;
+    const selected = restoredLink ?? link.value;
+    restoredLink = undefined;
     link.replaceChildren(new Option(t.independent, ""));
     for (const item of snapshot?.todos ?? [])
       if (!item.completed) link.append(new Option(item.title, item.id));
@@ -628,7 +670,7 @@ export function createAssistantPanel(
           control.disabled = true;
           void perform(async () => {
             try {
-              await localCall(token!, `/observations/${action}`, {
+              await localCall(connection.token!, `/observations/${action}`, {
                 clientId, sourceId, host,
                 sessionId: session.sessionId, sequence: session.sequence,
                 ...(session.selectionId ? { selectionId: session.selectionId } : {}),
@@ -785,7 +827,7 @@ export function createAssistantPanel(
     }
     const origin = connections.hidden ? 0 : 1;
     selectCategory("home");
-    if (token) void perform(refreshSettings);
+    if (connection.token) void perform(refreshSettings);
     categoryButtons[origin]!.focus();
   }
   const back = button(t.settingsBack, goBack);
@@ -820,7 +862,7 @@ export function createAssistantPanel(
     syncLayout();
     if (tab === "settings" && id === "connections") {
       void hosts.refresh();
-      if (token) void perform(refreshSettings);
+      if (connection.token) void perform(refreshSettings);
     }
   }
   const categoryButtons = sections.map(({ section, label, id }) => {
@@ -870,8 +912,8 @@ export function createAssistantPanel(
     }
   }
   dnd.input.addEventListener("change", () => {
-    if (!token || savingDnd) return;
-    const credential = token;
+    if (!connection.token || savingDnd) return;
+    const credential = connection.token;
     const hadFocus = document.activeElement === dnd.input;
     const enabled = dnd.input.checked;
     savingDnd = true;
@@ -888,7 +930,7 @@ export function createAssistantPanel(
     });
   });
   murmur.input.addEventListener("change", () => {
-    if (!token || savingMurmur) return;
+    if (!connection.token || savingMurmur) return;
     const hadFocus = document.activeElement === murmur.input;
     const enabled = murmur.input.checked;
     savingMurmur = true;
@@ -924,7 +966,7 @@ export function createAssistantPanel(
   }
 
   async function refreshSettings(): Promise<void> {
-    if (!token || disposed || host.hidden || tab !== "settings") return;
+    if (!connection.token || disposed || host.hidden || tab !== "settings") return;
     const generation = ++clientsGeneration;
     if (!preferences.hidden && !autostart.label.hidden && !autostartUpdating) {
       void invoke<boolean>("autostart_enabled").catch(() => undefined).then(enabled => {
@@ -934,14 +976,14 @@ export function createAssistantPanel(
       });
     }
     if (!preferences.hidden) {
-      const enabled = await runtime.getDnd(token);
+      const enabled = await runtime.getDnd(connection.token);
       if (disposed || generation !== clientsGeneration || savingDnd) return;
       dnd.input.checked = enabled;
       dnd.input.disabled = false;
       renderPreferences();
     }
     if (!showingConnections()) return;
-    const result = await localCall<{ clients: PairedClient[] }>(token, "/clients");
+    const result = await localCall<{ clients: PairedClient[] }>(connection.token, "/clients");
     if (disposed || generation !== clientsGeneration || !showingConnections()) return;
     const externalScopes = ["observe", "express", "briefing", "remind"];
     const clients = result.clients.filter((client) =>
@@ -958,7 +1000,7 @@ export function createAssistantPanel(
           revoke.disabled = true;
           void perform(async () => {
             try {
-              await localCall(token!, "/clients/revoke", { clientId: client.clientId });
+              await localCall(connection.token!, "/clients/revoke", { clientId: client.clientId });
               await refreshSettings();
             } finally { revoke.disabled = false; }
           });
@@ -985,7 +1027,7 @@ export function createAssistantPanel(
 
   async function refresh(scope: "all" | "sessions" = "all"): Promise<void> {
     // 首次配对或已提交的操作可能在收起后才完成。下次打开会重新获取快照。
-    if (!token || disposed || host.hidden) return;
+    if (!connection.token || disposed || host.hidden) return;
     // 合并请求时保留完整刷新意图。单纯会话变化不能替换用户正在操作的待办和提醒。
     const full = scope === "all" || !snapshot;
     if (refreshing) {
@@ -993,7 +1035,7 @@ export function createAssistantPanel(
       refreshing.again = true;
       return refreshing.done;
     }
-    const credential = token;
+    const credential = connection.token;
     const controller = new AbortController();
     const { signal } = controller;
     const request = { controller, full, again: false, done: Promise.resolve() };
@@ -1032,88 +1074,49 @@ export function createAssistantPanel(
     if (tab === "settings") await refreshSettings();
   }
 
-  async function connect(create: boolean): Promise<void> {
-    if (create && startup) await startup;
-    if (connecting) {
-      try { await connecting; }
-      catch (error) { if (!create || token) throw error; }
-      if (create && !token) await connect(true);
-      return;
-    }
-    if (stopEvents || disposed) return;
-    connecting = (async () => {
-      token = await assistantToken(create);
-      if (disposed) return;
-      const generation = ++eventGeneration;
-      const onEvent = (event: runtime.RuntimeEvent) => {
-        if (generation !== eventGeneration) return;
-        companion.onEvent(event);
-        if (event.kind === "assistant.reminder" && typeof event.payload.body === "string") onReminder(event.payload.body);
-        if (event.kind === "assistant.observations_changed") snapshotRevision++;
-        if (!host.hidden && (event.kind === "assistant.changed" || event.kind === "assistant.observations_changed")) {
-          void refresh(event.kind === "assistant.observations_changed" ? "sessions" : "all").catch(showError);
-        }
-        if (!host.hidden && tab === "settings" && event.kind === "dnd.changed") void refreshSettings().catch(showError);
-      };
-      const onStateChange = (connected: boolean) => {
-        if (generation !== eventGeneration) return;
-        if (!connected) {
-          invalidateSessions();
-          focusRequested = undefined;
-          companion.onDisconnected();
-        }
-        else if (!host.hidden) void refreshVisible().catch(showError);
-      };
-      const onReady = (ready: runtime.WsReady) => {
-        if (generation === eventGeneration) companion.onReady(ready);
-      };
-      const share = events
-        ? await localCall<{ scopes?: unknown }>(token, "/identity")
-            .then((identity) => canShareEventStream(identity?.scopes))
-            .catch(() => false)
-        : false;
-      if (disposed || generation !== eventGeneration) return;
-      if (events && share) {
-        const unsubscribe = events.subscribe({ onEvent, onStateChange, onReady });
-        usingSharedEvents = true;
-        try {
-          await events.attach(token, "assistant");
-        } catch (error) {
-          unsubscribe();
-          usingSharedEvents = false;
-          throw error;
-        }
-        if (disposed || generation !== eventGeneration) {
-          unsubscribe();
-          usingSharedEvents = false;
-        } else {
-          stopEvents = unsubscribe;
-        }
-        return;
-      }
-      usingSharedEvents = false;
-      const stop = await runtime.connectEvents(token, onEvent, onStateChange, onReady);
-      if (disposed || generation !== eventGeneration) stop();
-      else stopEvents = stop;
-    })().finally(() => { connecting = undefined; });
-    await connecting;
-  }
-
   async function snoozeCompanion(): Promise<void> {
-    if (!token) throw new AssistantClientError("assistant_credential_pairing_required");
-    const current = await assistantCall<AssistantSettingsView>(token, "/settings");
+    if (!connection.token) throw new AssistantClientError("assistant_credential_pairing_required");
+    const current = await assistantCall<AssistantSettingsView>(connection.token, "/settings");
     await mutate({ action: "companion.snooze", version: current.version });
   }
 
   async function setCompanionEnabled(enabled: boolean): Promise<void> {
-    if (!token) throw new AssistantClientError("assistant_credential_pairing_required");
-    const current = await assistantCall<AssistantSettingsView>(token, "/settings");
-    await assistantCall(token, "/settings", { version: current.version, companion: { murmurEnabled: enabled } }, "PUT");
+    if (!connection.token) throw new AssistantClientError("assistant_credential_pairing_required");
+    const current = await assistantCall<AssistantSettingsView>(connection.token, "/settings");
+    await assistantCall(connection.token, "/settings", { version: current.version, companion: { murmurEnabled: enabled } }, "PUT");
     await refresh();
   }
 
   selectTab("sessions");
   return {
+    async collectDraft(): Promise<AssistantDraft> {
+      // 收起后不再接收操作。提交的结果决定是否清空表单、保留重试标识。
+      await Promise.all(running);
+      return {
+        command: command.input.value,
+        ...(pendingCommand && { pendingCommand }),
+        todo: { title: title.input.value, notes: notes.input.value, deadline: deadline.input.value,
+          ...(editingTodo && { edit: editingTodo }) },
+        reminder: { body: remindBody.input.value, time: remindTime.input.value, link: restoredLink ?? link.value,
+          ...(editingReminder && { edit: editingReminder }) },
+      };
+    },
+    restoreDraft({ command: text, pendingCommand: retry, todo, reminder }: AssistantDraft): void {
+      command.input.value = text;
+      pendingCommand = retry;
+      editingTodo = todo.edit;
+      title.input.value = todo.title;
+      notes.input.value = todo.notes;
+      deadline.input.value = todo.deadline;
+      todoSave.textContent = editingTodo ? t.save : t.add;
+      editingReminder = reminder.edit;
+      remindBody.input.value = reminder.body;
+      remindTime.input.value = reminder.time;
+      // 等快照填充选项后再选中关联项。断网收起时仍保留原选择。
+      restoredLink = reminder.link;
+      link.disabled = !!editingReminder;
+      reminderSave.textContent = editingReminder ? t.save : t.add;
+    },
     setPetAppearance,
     backOrClose,
     snoozeCompanion,
@@ -1123,30 +1126,20 @@ export function createAssistantPanel(
       renderPreferences();
     },
     async companionCall(path: string, body?: unknown): Promise<unknown> {
-      if (!token) throw new AssistantClientError("assistant_credential_pairing_required");
-      return assistantCall(token, path, body);
+      if (!connection.token) throw new AssistantClientError("assistant_credential_pairing_required");
+      return assistantCall(connection.token, path, body);
     },
-    reconnectCompanion(): void {
-      if (usingSharedEvents && events) {
-        void (async () => {
-          await connecting?.catch(() => undefined);
-          if (!disposed) await events.reconnect();
-        })().catch(() => undefined);
-        return;
-      }
-      eventGeneration++;
-      stopEvents?.();
-      stopEvents = undefined;
-      void (async () => {
-        await connecting?.catch(() => undefined);
-        await connect(false);
-      })().catch(() => undefined);
+    reconnectCompanion(): void { void connection.reconnect().catch(() => undefined); },
+    async ensureConnected(): Promise<void> {
+      connection.prepare();
+      await connect(true);
     },
+    notify,
     async readSessions(signal: AbortSignal) {
       signal.throwIfAborted();
       await connect(true);
       signal.throwIfAborted();
-      const current = await assistantCall<AssistantSnapshot>(token!, "/snapshot", undefined, "GET", { signal });
+      const current = await assistantCall<AssistantSnapshot>(connection.token!, "/snapshot", undefined, "GET", { signal });
       return current.observations ?? [];
     },
     async returnIfCurrent(target: SessionTarget, isCurrent = () => true): Promise<boolean> {
@@ -1154,7 +1147,7 @@ export function createAssistantPanel(
       await connect(true);
       if (disposed || !isCurrent()) return false;
       const revision = snapshotRevision;
-      const current = await assistantCall<AssistantSnapshot>(token!, "/snapshot");
+      const current = await assistantCall<AssistantSnapshot>(connection.token!, "/snapshot");
       if (disposed || !isCurrent() || revision !== snapshotRevision || !findCurrentSession(current.observations ?? [], target)) return false;
       await returnToCodex(target.sessionId);
       return true;
@@ -1170,7 +1163,7 @@ export function createAssistantPanel(
       focusRequested = undefined;
       host.hidden = false;
       // 先展示本机设置，配对和数据读取仍等后台启动结束。
-      if (isTauriRuntime()) startup = runtime.ensureRuntime().catch(() => false);
+      connection.prepare();
       void canReturnToCodex().then((available) => {
         if (disposed || codexReturnAvailable === available) return;
         codexReturnAvailable = available;
@@ -1230,8 +1223,7 @@ export function createAssistantPanel(
       hosts.dispose();
       usage.hide();
       disposed = true;
-      eventGeneration++;
-      stopEvents?.();
+      connection.dispose();
     },
   };
 }

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createAssistantPanel } from "./assistant-panel.js";
+import { assistantText as t } from "./assistant-text.js";
 import { createMotionPicker } from "./pet-motion.js";
 import { createPetWardrobe, preferredPackOrder, petPortrait } from "./pet-wardrobe.js";
 import { AssistantClientError } from "./assistant-client.js";
@@ -830,6 +831,36 @@ it("独立展示宿主的读取错误、部分配置和丢弃原因", async () =
   } finally { panel.dispose(); }
 });
 
+it("副窗只复用授权和变化通知，不另开事件流，不重复触发气泡", async () => {
+  const host = new PanelNode();
+  const requestAccess = vi.fn(async () => undefined);
+  const gate = pendingResult();
+  const panel = createAssistantPanel(
+    host as unknown as HTMLElement, vi.fn(), vi.fn(), new PanelNode() as unknown as HTMLElement,
+    companion, undefined, undefined, undefined, undefined, { requestAccess },
+  );
+  try {
+    await panel.open();
+    expect(requestAccess).toHaveBeenCalledOnce();
+    expect(credential).toHaveBeenCalledWith(false);
+    expect(connectEvents).not.toHaveBeenCalled();
+    call.mockReturnValueOnce(gate.promise);
+    panel.notify("assistant.observations_changed");
+    const signal = call.mock.calls.at(-1)![4].signal;
+    expect(signal.aborted).toBe(false);
+    panel.notify("disconnected");
+    expect(signal.aborted).toBe(true);
+    panel.notify("connected");
+    await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(3));
+    gate.resolve(snapshot);
+    panel.close();
+    panel.notify("assistant.changed");
+    expect(call).toHaveBeenCalledTimes(3);
+    expect(companion.onEvent).not.toHaveBeenCalled();
+    expect(connectEvents).not.toHaveBeenCalled();
+  } finally { panel.dispose(); }
+});
+
 it("从快捷菜单进入时聚焦输入，收起后再开仍保留未提交的草稿", async () => {
   const { panel } = setup();
   try {
@@ -842,6 +873,100 @@ it("从快捷菜单进入时聚焦输入，收起后再开仍保留未提交的�
     expect(document.activeElement).toBe(input);
     expect(input.value).toBe("明天提醒我");
     expect(call.mock.calls.some(([, path]) => path === "/chat")).toBe(false);
+  } finally { panel.dispose(); }
+});
+
+it("换窗口时只还原草稿和原编辑版本，不提交也不把快照带给新窗口", async () => {
+  const first = setup(), next = setup();
+  const field = (host: PanelNode, name: string) => host.all().find(n => n.textContent === name)!.firstElementChild!;
+  const source = {
+    ...snapshot,
+    todos: [{ id: "task-1", version: 8, title: "原文", notes: "原备注", dueDate: "2030-02-02" }],
+    reminders: [{ id: "alarm-1", version: 3, message: "原提醒", remindAt: Date.UTC(2030, 1, 3, 4, 5),
+      timeZone: "Asia/Shanghai", status: "pending", todoId: "task-1" }],
+  };
+  try {
+    call.mockResolvedValue(source);
+    await first.panel.open("agenda");
+    const edit = first.host.all().filter(n => n.textContent === t.edit);
+    expect(edit).toHaveLength(2);
+    edit.forEach(n => n.dispatchEvent(new Event("click")));
+    field(first.host, t.titleLabel).value = "待更新";
+    field(first.host, t.notes).value = "记得保留";
+    field(first.host, t.remindBody).value = "明天再看";
+    field(first.host, t.commandLabel).value = "尚未输入完";
+    first.panel.close();
+    const draft = await first.panel.collectDraft();
+    expect(draft).toEqual({
+      command: "尚未输入完",
+      todo: { title: "待更新", notes: "记得保留", deadline: "2030-02-02", edit: { id: "task-1", version: 8 } },
+      reminder: { body: "明天再看", time: "2030-02-03T12:05", link: "task-1", edit: { id: "alarm-1", version: 3 } },
+    });
+    next.panel.restoreDraft(JSON.parse(JSON.stringify(draft)));
+    source.todos[0]!.version++;
+    source.reminders[0]!.version++;
+    await next.panel.open("agenda");
+    expect(await next.panel.collectDraft()).toEqual(draft);
+    expect(field(next.host, t.link)).toMatchObject({ disabled: true, value: "task-1" });
+    expect(next.host.all().filter(n => n.textContent === t.save)).toHaveLength(2);
+    expect(call.mock.calls.map(([, path]) => path)).toEqual(["/snapshot", "/snapshot"]);
+  } finally {
+    first.panel.dispose();
+    next.panel.dispose();
+  }
+});
+
+it("收起时等已提交的指令结束，结果未知时在新窗口重试仍使用原请求 ID", async () => {
+  const first = setup(), next = setup();
+  const pending = pendingResult();
+  let finished = false;
+  try {
+    await first.panel.open("command");
+    (document.activeElement as HTMLInputElement).value = "待办：回电话";
+    call.mockImplementationOnce(async () => {
+      await pending.promise;
+      throw new AssistantClientError("runtime_unavailable");
+    });
+    first.host.all().find(n => n.className === "assistant-command")!.requestSubmit();
+    first.panel.close();
+    const closing = first.panel.collectDraft().then(value => { finished = true; return value; });
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("local-token", "/chat", expect.anything()));
+    expect(finished).toBe(false);
+    pending.resolve(undefined);
+    const draft = await closing;
+    expect(draft.pendingCommand).toEqual({ requestId: expect.any(String), text: "待办：回电话" });
+    next.panel.restoreDraft(draft);
+    await next.panel.open("command");
+    expect(call.mock.calls.filter(([, path]) => path === "/chat")).toHaveLength(1);
+    call.mockResolvedValueOnce({ reply: { text: "已记下" } });
+    next.host.all().find(n => n.className === "assistant-command")!.requestSubmit();
+    next.panel.close();
+    const after = await next.panel.collectDraft();
+    expect(after.pendingCommand).toBeUndefined();
+    expect(after.command).toBe("");
+    expect(call.mock.calls.filter(([, path]) => path === "/chat").map(args => args[2]))
+      .toEqual([draft.pendingCommand, draft.pendingCommand]);
+  } finally {
+    first.panel.dispose();
+    next.panel.dispose();
+  }
+});
+
+it("指令已收到回执后刷新失败不会再次提交同一草稿", async () => {
+  const { panel, host } = setup();
+  try {
+    await panel.open("command");
+    (document.activeElement as HTMLInputElement).value = "待办：保存文件";
+    call.mockResolvedValueOnce({ reply: { text: "已记录" } })
+      .mockRejectedValueOnce(new AssistantClientError("runtime_unavailable"));
+    const form = host.all().find(n => n.className === "assistant-command")!;
+    form.requestSubmit();
+    const draft = await panel.collectDraft();
+    expect(draft.command).toBe("");
+    expect(draft.pendingCommand).toBeUndefined();
+    expect(host.all().find(n => n.className === "assistant-notice")?.textContent).toBe(t.errors.runtime_unavailable);
+    form.requestSubmit();
+    expect(call.mock.calls.filter(([, path]) => path === "/chat")).toHaveLength(1);
   } finally { panel.dispose(); }
 });
 
