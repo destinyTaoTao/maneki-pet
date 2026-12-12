@@ -4,11 +4,17 @@
 
 Maneki（小招）是 Windows 上的多 Agent 桌面展示层。可以接入 Claude Code、Codex、Gemini CLI、GitHub Copilot CLI、Cursor、OpenCode 2、dsh 或 ZCode。守夜看板优先显示已上报的待答会话。你可以查看项目和会话定位，再回到对应宿主继续处理。
 
+<p align="center">
+  <img width="156" alt="橘子猫，橘叶发夹和虎斑尾" src="apps/desktop/public/variants/cat.png" />
+  <img width="156" alt="桃桃猴，系红发带的送信员" src="apps/desktop/public/variants/monkey.png" />
+  <img width="156" alt="青团龙，佩戴金角和云纹围巾" src="apps/desktop/public/variants/dragon.png" />
+</p>
+
 Windows 安装完成时选择打开小招，在「守夜」点击「前往接入宿主」。已有会话时点「接入 Agent」，也可打开「设置 → 连接」。连接页会标出本机发现的命令或配置文件。你可以逐个接入、检查和移除托管 Hook，查看最近的丢弃原因，或复制 Bot MCP 配置。命令行备选入口见 [安装版接入指南](docs/install-windows.md)。
 
 「查看用量 → 总览」同时显示 Codex 和 Claude Code 的订阅窗口。可以分别开启剩余 10% 或更少时的提醒，同一来源的多条告急会合并展示。两个来源同时告急时，点击气泡打开总览。Claude Code 需单独接入终端状态栏。其他宿主只展示上报的会话进度。
 
-会话完成时，小招有空会鼓掌或跳一下。自动碎碎念会给工作和待答让位。在「设置」开启默认关闭的「随音乐起舞」后，三只小动物都会跟着音乐摇摆、转圈。仅在本机查询 Windows 标为音乐的播放状态，不录音、不取歌名，也不分析节拍。勿扰、减少动态效果和会话活动都会暂停联动。
+会话完成时，小招有空会鼓掌或跳一下。自动碎碎念会给工作和待答让位。在「设置」开启默认关闭的「随音乐起舞」后，三位角色都会跟着音乐摇摆、转圈。仅在本机查询 Windows 标为音乐的播放状态，不录音、不取歌名，也不分析节拍。勿扰、减少动态效果和会话活动都会暂停联动。
 
 ## 迭代路线图
 
@@ -34,7 +40,7 @@ corepack pnpm --filter @maneki-pet/desktop tauri build --no-bundle
 .\apps\desktop\src-tauri\target\release\maneki-desktop.exe
 ```
 
-三套角色媒体随仓库提供，常规构建不需要重新生成。只在修改角色原画或动作时使用 [生成脚本](apps/desktop/scripts/build-friends.mjs)，输出到独立目录，复核视频、精灵图和头像后同步[发布指纹](apps/desktop/recipes/animals-delivery-v1.json)。旧版素材校验保留在 `node apps/desktop/scripts/validate-packs.mjs --legacy --packs-dir <目录>`。
+三套角色媒体随仓库提供，常规构建不需要重新生成。只在修改角色原画或动作时使用 [生成脚本](apps/desktop/scripts/build-friends.mjs)，输出到独立目录，复核视频、精灵图和头像后同步[发布指纹](apps/desktop/recipes/animals-delivery-v2.json)。[第一版画稿与媒体](apps/desktop/recipes/animals-v1)及[对应指纹](apps/desktop/recipes/animals-delivery-v1.json)仅留作存档。更早的猫娘素材校验保留在 `node apps/desktop/scripts/validate-packs.mjs --legacy --packs-dir <目录>`。
 
 当前源码预览版本为 `0.2.0-alpha.3`。从旧预览切换前，先通过旧桌宠托盘退出后台，再成套运行当前桌宠和 Runtime。
 
@@ -51,7 +57,7 @@ corepack pnpm --filter @maneki-pet/desktop tauri build --no-bundle
 - 任务完成时小招有空会庆祝，明确失败时会歪头或张望。Codex 中断或关闭会话不会触发庆祝。开启系统「减少动态效果」后，状态动画停在静帧，仍可手动点播。
 - 已配对的本机 Bot 也能共用小招的桌面形象，通过 MCP 显示气泡、播放动作、查简报或安排提醒。
 - **提醒与待办**可管理桌面的待办和单次提醒。外部客户端可通过 MCP 管理自己安排的单次和重复提醒。
-- 右键小招 → **全部设置**，点上方头像换成橘子猫、桃桃猴或青团龙。四个常用开关就在它身边，鼠标悬停或用 Tab 聚焦可看说明。切换后自动记住选择，原来的勿扰、碎碎念、音乐和登录启动偏好都保留。旧形象默认显示为橘子猫。
+- 右键小招 → **全部设置**，点上方头像换成橘子猫、桃桃猴或青团龙。四个常用开关就在它身边，鼠标悬停或用 Tab 聚焦可看说明。切换后自动记住选择，原来的勿扰、碎碎念、音乐和登录启动偏好都保留。搭配新版 Runtime 时，每位角色各有 24 句专属台词，换装后也可以从右键菜单点「来一句」。旧形象默认显示为橘子猫。
 - **设置 → 动作**可以点播招手、踩奶、比心等 16 个动作，也能预览 7 种状态。预览 3 秒后回到当前状态，收到新会话状态时立即切回。通过「连接」管理宿主接入、客户端授权和运行状态。
 - 在快捷操作中点**输入快捷指令**即可输入，按 Esc 收起并保留草稿。可试「哪个会话在等我」「待办：明天交周报」「半小时后提醒我休息」或「来一句」。
 
