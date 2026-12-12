@@ -124,6 +124,8 @@ export const assistantText = {
   settingsBack: "返回常用设置",
   otherSessions: (count: number) => `其他会话（${count}）`,
   waitingGone: "当前列表中已无这条待答，可查看其他会话。",
+  sessionChanged: "这条会话的状态已更新，请查看当前进度。",
+  sessionsUnavailable: "会话更新已中断。连接恢复后会自动更新，也可重新读取。",
   moreActions: "更多操作",
   dndActive: "已静音，仍可手动查看待答和摸摸小招。",
   murmurQuiet: "偏好已开启，勿扰期间暂停。",

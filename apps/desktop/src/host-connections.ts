@@ -32,6 +32,7 @@ export function createHostConnections(
   notice: HTMLElement,
   perform: (action: () => Promise<void>) => Promise<void>,
   refreshSettings: () => Promise<void>,
+  isVisible: () => boolean,
 ) {
   let disposed = false;
   const integrations = el("section");
@@ -70,12 +71,14 @@ export function createHostConnections(
   });
   let detectionRevision = 0;
   let checks = Promise.resolve();
+  // 离开连接页只放弃尚未启动的只读检查和过期结果，不中断用户已提交的配置变更。
+  const canCheck = () => !disposed && !integrations.hidden && isVisible();
   async function refreshWatchdogs(changedHost?: WatchdogHost): Promise<void> {
-    if (disposed || integrations.hidden) return;
+    if (!canCheck()) return;
     const detection = ++detectionRevision;
     // 识别命令和配置文件只用于提示，不能阻塞配置检查或决定是否允许接入。
     void invoke<Detection>("detect_watchdog_hosts").catch(() => undefined).then(hints => {
-      if (detection !== detectionRevision || disposed) return;
+      if (detection !== detectionRevision || !canCheck()) return;
       for (const row of watchdogs) {
         const value = hints?.[row.host];
         const hint = value === "command" || value === "settings" ? value : "unknown";
@@ -93,10 +96,10 @@ export function createHostConnections(
       return { row, revision };
     });
     const check = async ({ row, revision }: typeof pending[number]) => {
-      if (disposed || row.revision !== revision) return;
+      if (row.revision !== revision || !canCheck()) return;
       try {
         const state = await onboarding<WatchdogStatus>("watchdog_status", { host: row.host });
-        if (revision !== row.revision || disposed) return;
+        if (revision !== row.revision || !canCheck()) return;
         const managed = state.installedEvents > 0 || state.legacyPreToolUse || state.staleManaged;
         row.status.textContent = managed ? configuredStatus(row.host, state) : "";
         if (state.lastDrop) {
@@ -107,7 +110,7 @@ export function createHostConnections(
         row.remove.hidden = !managed;
         row.readable = true;
       } catch (error) {
-        if (revision !== row.revision || disposed) return;
+        if (revision !== row.revision || !canCheck()) return;
         row.status.textContent = (error instanceof AssistantClientError && t.errors[error.code]) || t.errors.watchdog_status_failed!;
         row.remove.hidden = true;
       }

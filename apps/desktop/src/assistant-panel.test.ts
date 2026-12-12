@@ -3,6 +3,8 @@ import { createAssistantPanel } from "./assistant-panel.js";
 import { createMotionPicker } from "./pet-motion.js";
 import { createPetWardrobe, preferredPackOrder, petPortrait } from "./pet-wardrobe.js";
 import { AssistantClientError } from "./assistant-client.js";
+import { createSessionOverview } from "./session-overview.js";
+import { connectEvents, getDnd } from "./runtime-client.js";
 
 const { call, local, credential, invokeNative } = vi.hoisted(() => ({
   call: vi.fn(), local: vi.fn(), credential: vi.fn(), invokeNative: vi.fn(),
@@ -17,8 +19,8 @@ vi.mock("./assistant-client.js", async (original) => ({
     refresh ? `/usage/${provider}/refresh` : `/usage/${provider}`, undefined, refresh ? "POST" : "GET"),
 }));
 vi.mock("./runtime-client.js", () => ({
-  connectEvents: async () => () => undefined,
-  getDnd: async () => false,
+  connectEvents: vi.fn(),
+  getDnd: vi.fn(async () => false),
   ensureRuntime: async () => true,
 }));
 
@@ -58,6 +60,7 @@ function setup() {
 }
 
 beforeEach(() => {
+  vi.mocked(connectEvents).mockResolvedValue(() => undefined);
   vi.stubGlobal("document", { createElement: () => new PanelNode() });
   vi.stubGlobal("Option", PanelNode);
   credential.mockResolvedValue("local-token");
@@ -146,7 +149,7 @@ it("每组最多八个动作，翻组和离开时立即停止预览", () => {
   expect(picker.active).toBe(false);
 });
 
-it("本地设置立即展开，后台配对完成时不重新打开已收起窗口", async () => {
+it("本地设置立即展开，后台配对完成时不重新打开已收起窗口或读取隐藏数据", async () => {
   const pending = pendingResult();
   credential.mockReturnValue(pending.promise);
   const { host, panel } = setup();
@@ -158,6 +161,11 @@ it("本地设置立即展开，后台配对完成时不重新打开已收起窗�
     pending.resolve("local-token");
     await opening;
     expect(host.hidden).toBe(true);
+    expect(call).not.toHaveBeenCalled();
+    expect(getDnd).not.toHaveBeenCalled();
+    await panel.open("settings");
+    expect(call).toHaveBeenCalledOnce();
+    expect(getDnd).toHaveBeenCalledOnce();
   } finally { panel.dispose(); }
 });
 
@@ -384,7 +392,7 @@ it("只在用户打开面板时授予首次个人数据权限", async () => {
     expect(call).not.toHaveBeenCalled();
     await panel.open();
     expect(credential.mock.calls).toEqual([[false], [true]]);
-    expect(call).toHaveBeenCalledWith("local-token", "/snapshot");
+    expect(call).toHaveBeenCalledWith("local-token", "/snapshot", undefined, "GET", { signal: expect.any(AbortSignal) });
   } finally { panel.dispose(); }
 });
 
@@ -663,7 +671,7 @@ it("dsh 入口以实际快照区分连接和失联，展开指引不会修改宿
   } finally { panel.dispose(); }
 });
 
-it("重复刷新接入页时最多并行检查两个宿主，旧结果不覆盖新状态", async () => {
+function holdFirstHostChecks() {
   vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
   const gate = pendingResult();
   const calls: string[] = [];
@@ -673,6 +681,71 @@ it("重复刷新接入页时最多并行检查两个宿主，旧结果不覆盖�
     if (calls.length <= 2) return gate.promise;
     return { configured: false, installedEvents: 0, totalEvents: 4 };
   });
+  return { gate, calls };
+}
+
+it.each(["收起", "返回守夜", "返回常用设置"])("离开连接页（%s）后不再启动排队的 CLI，重进时重新检查", async exit => {
+  const { gate, calls } = holdFirstHostChecks();
+  const { host, panel } = setup();
+  const click = (text: string) => host.all().find(node => node.textContent === text)!.dispatchEvent(new Event("click"));
+  try {
+    const fromBoard = exit === "返回守夜";
+    await panel.open(fromBoard ? "sessions" : "settings");
+    click(fromBoard ? "前往接入宿主" : "连接");
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    if (exit === "收起") panel.close();
+    else panel.backOrClose();
+    gate.resolve({ configured: true, installedEvents: 7, totalEvents: 7, mode: "mcp" });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(calls).toEqual(["codex", "claude-code"]);
+    expect(host.all().some(node => node.textContent.includes("已配置 7/7"))).toBe(false);
+    if (exit === "收起") await panel.open("settings");
+    click(fromBoard ? "前往接入宿主" : "连接");
+    await vi.waitFor(() => expect(calls).toHaveLength(8));
+    expect(calls.slice(2)).toEqual(["codex", "claude-code", "gemini-cli", "copilot-cli", "cursor", "opencode"]);
+  } finally { panel.dispose(); }
+});
+
+it("接入 Codex 期间收起不撤销操作，隐藏时不补查，重进可见最新配置", async () => {
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+  const saving = pendingResult();
+  let configured = false;
+  invokeNative.mockImplementation(async (command, args) => {
+    if (command === "setup_watchdog") {
+      await saving.promise;
+      configured = true;
+    }
+    if (command === "watchdog_status") {
+      const ready = args.host === "codex" && configured;
+      return { configured: ready, installedEvents: ready ? 7 : 0, totalEvents: 7, mode: "command" };
+    }
+    return undefined;
+  });
+  const { host, panel } = setup();
+  const find = (label: string) => host.all().find(node => node.attributes["aria-label"] === label || node.textContent === label)!;
+  const click = (label: string) => find(label).dispatchEvent(new Event("click"));
+  try {
+    await panel.open("settings");
+    click("连接");
+    await vi.waitFor(() => expect(find("接入 Codex")).toHaveProperty("disabled", false));
+    click("接入 Codex");
+    expect(invokeNative).toHaveBeenCalledWith("setup_watchdog", { host: "codex" });
+    panel.close();
+    invokeNative.mockClear();
+    local.mockClear();
+    saving.resolve(undefined);
+    await vi.waitFor(() => expect(configured).toBe(true));
+    expect(invokeNative).not.toHaveBeenCalledWith("watchdog_status", expect.anything());
+    expect(local).not.toHaveBeenCalled();
+    await panel.open("settings");
+    click("连接");
+    await vi.waitFor(() => expect(find("更新 Codex 配置")).toHaveProperty("disabled", false));
+    expect(invokeNative).not.toHaveBeenCalledWith("setup_watchdog", expect.anything());
+  } finally { panel.dispose(); }
+});
+
+it("重复刷新接入页时最多并行检查两个宿主，旧结果不覆盖新状态", async () => {
+  const { gate, calls } = holdFirstHostChecks();
   const { host, panel } = setup();
   const click = (text: string) => host.all().find(node => node.textContent === text)!.dispatchEvent(new Event("click"));
   try {
@@ -809,7 +882,7 @@ it("从待答看板切到设置时，迟到的空快照不会抢回焦点或显�
   const { host, panel } = setup();
   try {
     const opening = panel.open("sessions", target, "跳转失败");
-    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("local-token", "/snapshot"));
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("local-token", "/snapshot", undefined, "GET", { signal: expect.any(AbortSignal) }));
     host.all().find(node => node.dataset.view === "settings")!.dispatchEvent(new Event("click"));
     const control = host.all().find(node => node.attributes["aria-label"] === "勿扰")!;
     control.focus();
@@ -836,14 +909,263 @@ it("气泡定位精确到来源，过期待答不再跳转，同名会话仍可�
     expect(first.dataset.selected).toBe("true");
     expect(first.all().find(node => node.className === "session-primary")).toBe(document.activeElement);
     expect(host.all().some(node => node.textContent === "其他会话（1）")).toBe(true);
-    expect(await panel.returnIfWaiting({ ...target, host: "custom" })).toBe(false);
-    expect(await panel.returnIfWaiting(target, () => false)).toBe(false);
-    expect(await panel.returnIfWaiting(target)).toBe(true);
+    expect(await panel.returnIfCurrent({ ...target, host: "custom" })).toBe(false);
+    expect(await panel.returnIfCurrent(target, () => false)).toBe(false);
+    expect(await panel.returnIfCurrent(target)).toBe(true);
     waiting = false;
-    expect(await panel.returnIfWaiting(target)).toBe(false);
+    expect(await panel.returnIfCurrent(target)).toBe(false);
     expect(invokeNative.mock.calls.filter(([command]) => command === "return_to_codex")).toHaveLength(1);
     await panel.open("sessions", target);
     expect(host.all().some(node => node.textContent.includes("已无这条待答"))).toBe(true);
     expect(host.all().some(node => node.dataset.selected === "true")).toBe(false);
   } finally { panel.dispose(); }
+});
+
+const codexTarget = {
+  host: "codex", clientId: "client", sourceId: "codex-local", sessionId: "019deabc-0000-7000-abcd-000000000000",
+  phase: "working", selectionId: "round-1",
+} as const;
+const sessionData = (phase = "working") => ({
+  ...snapshot, observations: [{ ...codexTarget, connected: true, sessions: [
+    { ...codexTarget, phase, projectName: "项目", observedAt: 100 },
+  ] }],
+});
+const pushChange = () => vi.mocked(connectEvents).mock.calls[0]![1]({
+  kind: "assistant.observations_changed", eventId: "change", occurredAt: "", payload: {},
+});
+
+it("概览按需读取并定位进行中的精确会话，选择已过期或校验途中有新事件不跳转", async () => {
+  call.mockResolvedValue(sessionData());
+  const { host, panel } = setup();
+  try {
+    await panel.reuse();
+    expect(call).not.toHaveBeenCalled();
+    const controller = new AbortController();
+    expect(await panel.readSessions(controller.signal)).toHaveLength(1);
+    expect(call).toHaveBeenLastCalledWith("local-token", "/snapshot", undefined, "GET", { signal: controller.signal });
+    await panel.open("sessions", codexTarget);
+    expect(host.all().some(node => node.dataset.selected === "true")).toBe(true);
+    expect(await panel.returnIfCurrent({ ...codexTarget, selectionId: "other" })).toBe(false);
+    const pending = pendingResult();
+    call.mockReturnValueOnce(pending.promise);
+    const attempt = panel.returnIfCurrent(codexTarget);
+    await vi.waitFor(() => expect(call.mock.results.at(-1)?.value).toBe(pending.promise));
+    pushChange();
+    pending.resolve(sessionData());
+    expect(await attempt).toBe(false);
+    expect(invokeNative).not.toHaveBeenCalledWith("return_to_codex", expect.anything());
+  } finally { panel.dispose(); }
+});
+
+it("已取消的概览不触发配对，定位期间离开也不再读取会话", async () => {
+  const pairing = pendingResult();
+  const { panel } = setup();
+  try {
+    const aborted = new AbortController();
+    aborted.abort();
+    await expect(panel.readSessions(aborted.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(credential).not.toHaveBeenCalled();
+    credential.mockReturnValueOnce(pairing.promise);
+    let current = true;
+    const attempt = panel.returnIfCurrent(codexTarget, () => current);
+    await vi.waitFor(() => expect(credential).toHaveBeenCalledOnce());
+    current = false;
+    pairing.resolve("local-token");
+    expect(await attempt).toBe(false);
+    expect(call).not.toHaveBeenCalled();
+    expect(invokeNative).not.toHaveBeenCalledWith("return_to_codex", expect.anything());
+  } finally { pairing.resolve("local-token"); panel.dispose(); }
+});
+
+it("看板刷新合并快照，迟到的待答或断线前的请求不会抢焦点或恢复旧卡片", async () => {
+  const { host, panel } = setup();
+  const stale = pendingResult(), current = pendingResult(), dropped = pendingResult();
+  const cards = () => host.all().filter(node => node.dataset.phase);
+  call.mockReturnValueOnce(stale.promise).mockReturnValueOnce(current.promise).mockReturnValueOnce(dropped.promise);
+  try {
+    const opening = panel.open("sessions", codexTarget);
+    await vi.waitFor(() => expect(call).toHaveBeenCalledOnce());
+    pushChange();
+    stale.resolve(sessionData("waiting_input"));
+    await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(2));
+    expect(cards()).toHaveLength(0);
+    const reload = host.all().find(node => node.className === "panel-reload")!;
+    reload.focus();
+    current.resolve(sessionData());
+    await opening;
+    expect(document.activeElement).toBe(reload);
+    expect(cards()[0]?.dataset.phase).toBe("working");
+    pushChange();
+    const connection = vi.mocked(connectEvents).mock.calls[0]![2]!;
+    connection(false);
+    dropped.resolve(sessionData("waiting_input"));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(cards()).toHaveLength(0);
+    expect(host.all().some(n => n.textContent.includes("会话更新已中断"))).toBe(true);
+    call.mockResolvedValue(sessionData("completed"));
+    connection(true);
+    await vi.waitFor(() => expect(cards()[0]?.dataset.phase).toBe("completed"));
+    expect(document.activeElement).toBe(reload);
+  } finally { panel.dispose(); }
+});
+
+it("断线时废弃挂起的看板读取，重连不用等待旧请求超时", async () => {
+  const stale = pendingResult();
+  call.mockReturnValueOnce(stale.promise).mockResolvedValue(sessionData());
+  const { host, panel } = setup();
+  const phase = () => host.all().find(node => node.dataset.phase)?.dataset.phase;
+  try {
+    const opening = panel.open();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledOnce());
+    const connection = vi.mocked(connectEvents).mock.calls[0]![2]!;
+    connection(false);
+    connection(true);
+    await vi.waitFor(() => expect(phase()).toBe("working"));
+    expect(call.mock.calls[0]![4].signal.aborted).toBe(true);
+    stale.resolve(sessionData("waiting_input"));
+    await opening;
+    expect(phase()).toBe("working");
+  } finally { stale.resolve(snapshot); panel.dispose(); }
+});
+
+it("后台会话进度更新不替换待办按钮，待办本身的更新仍能生效", async () => {
+  const todo = { id: "one", title: "保留焦点", completed: false, version: 1 };
+  call.mockResolvedValue({ ...snapshot, todos: [todo] });
+  const { host, panel } = setup();
+  try {
+    await panel.open("agenda");
+    const card = host.all().find(node => node.firstElementChild?.textContent === todo.title)!;
+    const control = card.children[1]!;
+    control.focus();
+    call.mockResolvedValue({ ...sessionData(), todos: [todo] });
+    pushChange();
+    await vi.waitFor(() => expect(host.all().some(n => n.dataset.phase === "working")).toBe(true));
+    expect(host.all().includes(control)).toBe(true);
+    expect(document.activeElement).toBe(control);
+    call.mockResolvedValue({ ...snapshot, todos: [{ ...todo, title: "任务已更新", version: 2 }] });
+    vi.mocked(connectEvents).mock.calls[0]![1]({ kind: "assistant.changed", eventId: "todo", occurredAt: "", payload: {} });
+    await vi.waitFor(() => expect(host.all().some(node => node.textContent === "任务已更新")).toBe(true));
+    panel.close();
+    expect(host.all().some(node => node.dataset.phase || node.textContent === "任务已更新")).toBe(false);
+  } finally { panel.dispose(); }
+});
+
+it("概览关闭即停止读取；重开不接收上次响应，等待解除后焦点回到收起按钮", async () => {
+  const stale = pendingResult();
+  const focusPet = vi.fn();
+  const read = vi.fn().mockReturnValueOnce(stale.promise).mockResolvedValue(sessionData().observations);
+  const overview = createSessionOverview({
+    read, canReturn: () => true, openBoard: vi.fn(), locate: vi.fn(), presented: vi.fn(), onToggle: vi.fn(), focusPet,
+  });
+  const root = overview.root as unknown as PanelNode;
+  const rows = () => root.all().filter(node => node.className === "overview-session");
+  overview.setEntry("working", true);
+  await overview.refresh();
+  expect(read).not.toHaveBeenCalled();
+  overview.open();
+  expect(overview.initialFocusAt).toEqual(expect.any(Number));
+  overview.close(true);
+  expect(overview.initialFocusAt).toBeUndefined();
+  expect(read.mock.calls[0]![0].aborted).toBe(true);
+  expect(document.activeElement).toBe(overview.entry);
+  overview.open();
+  const openedAt = overview.initialFocusAt;
+  await vi.waitFor(() => expect(rows()).toHaveLength(1));
+  expect(overview.initialFocusAt).toBe(openedAt);
+  rows()[0]!.focus();
+  expect(overview.initialFocusAt).toBeUndefined();
+  stale.resolve(sessionData("waiting_input").observations);
+  await stale.promise;
+  expect(rows()[0]!.dataset.phase).toBe("working");
+  const focused = rows()[0]!;
+  await overview.refresh();
+  expect(overview.initialFocusAt).toBeUndefined();
+  expect(rows()[0]).toBe(focused);
+  expect(document.activeElement).toBe(focused);
+  read.mockResolvedValueOnce([]);
+  await overview.refresh();
+  expect(rows()).toHaveLength(0);
+  expect(document.activeElement?.className).toBe("overview-close");
+  overview.close(true);
+  expect(focusPet).toHaveBeenCalledOnce();
+  overview.setEntry("working", true);
+  expect(overview.entry.hidden).toBe(true);
+  read.mockClear();
+  await overview.refresh();
+  expect(overview.entry.hidden).toBe(false);
+  expect(read).not.toHaveBeenCalled();
+});
+
+it("跨宿主同名项目显示各自的父目录，宿主能区分时不再拼接会话标识", async () => {
+  const observations = ["codex", "dsh"].map((host, index) => ({
+    host, clientId: host, sourceId: host, connected: true, sessions: [{
+      sessionId: "a", phase: "waiting_input", projectName: "小铺",
+      projectParent: index ? "设计" : "开发", observedAt: 100 - index,
+    }],
+  }));
+  const overview = createSessionOverview({
+    read: vi.fn().mockResolvedValue(observations), canReturn: () => false, openBoard: vi.fn(),
+    locate: vi.fn(), presented: vi.fn(), onToggle: vi.fn(),
+  });
+  overview.open();
+  const root = overview.root as unknown as PanelNode;
+  await vi.waitFor(() => expect(root.all().filter(n => n.className === "overview-session")
+    .map(n => n.children.map(child => child.textContent))).toEqual([
+      ["Codex", "开发/小铺", "待答"], ["dsh", "设计/小铺", "待答"],
+    ]));
+  overview.close();
+});
+
+it.each([false, true])("同名项目只在父目录末尾有区别，按实际溢出省略共同前缀（溢出 %s）", async overflow => {
+  const common = "交易履约平台专项";
+  const sessions = ["甲", "乙"].map((suffix, index) => ({
+    sessionId: String(index), projectName: "小铺", projectParent: common + suffix,
+    phase: "working", observedAt: 99 - index,
+  }));
+  vi.stubGlobal("document", {
+    createElement: () => Object.assign(new PanelNode(), { clientWidth: 120, scrollWidth: overflow ? 156 : 120 }),
+  });
+  const overview = createSessionOverview({
+    read: vi.fn().mockResolvedValue([{ host: "codex", clientId: "cl", sourceId: "desktop", connected: true, sessions }]),
+    canReturn: () => false, openBoard: vi.fn(), locate: vi.fn(), presented: vi.fn(), onToggle: vi.fn(),
+  });
+  overview.open();
+  const root = overview.root as unknown as PanelNode;
+  const rows = () => root.all().filter(n => n.className === "overview-session");
+  await vi.waitFor(() => expect(rows()).toHaveLength(2));
+  const prefix = overflow ? "…专项" : common;
+  expect(rows().map(row => row.children[1]!.textContent)).toEqual([prefix + "甲/小铺", prefix + "乙/小铺"]);
+  expect(rows()[0]!.attributes["aria-label"]).toContain(common + "甲/小铺");
+  overview.close();
+});
+
+it("概览只显示在线优先项，同名同 ID 的不同客户端仍可区分并精确定位", async () => {
+  const waiting = { sessionId: "same-id", projectName: "小铺", projectParent: "开发", phase: "waiting_input", observedAt: 99 };
+  const source = { host: "dsh", sourceId: "local", profileId: "web", connected: true };
+  const observations = [
+    { ...source, clientId: "first-client", sessions: [waiting, { ...waiting, sessionId: "busy", phase: "working" }] },
+    { ...source, clientId: "other-client", sessions: [{ ...waiting, acknowledged: true }] },
+    { ...source, clientId: "gone", connected: false, sessions: [{ ...waiting, observedAt: 500 }] },
+    { ...source, clientId: "done", truncated: true, sessions: [{ ...waiting, phase: "completed" }] },
+  ];
+  const locate = vi.fn();
+  const overview = createSessionOverview({
+    read: vi.fn().mockResolvedValue(observations), canReturn: () => false, openBoard: vi.fn(),
+    locate, presented: vi.fn(), onToggle: vi.fn(),
+  });
+  overview.open();
+  const all = () => (overview.root as unknown as PanelNode).all();
+  await vi.waitFor(() => expect(all().some(node => node.textContent === "2 项待答 · 1 项进行中")).toBe(true));
+  expect(all().some(node => node.textContent === "另 3+ 项")).toBe(true);
+  const rows = all().filter(node => node.className === "overview-session");
+  expect(rows).toHaveLength(2);
+  expect(rows[0]!.children[2]!.textContent).not.toBe(rows[1]!.children[2]!.textContent);
+  expect(rows[1]!.children.at(-1)!.textContent).toContain("待答");
+  expect(rows[0]!.attributes["aria-label"]).not.toContain("已看");
+  expect(rows[1]!.attributes["aria-label"]).toContain("待答 · 已看");
+  expect(rows[1]!.children.at(-1)!.children[0]?.textContent).toBe("已看");
+  rows[1]!.dispatchEvent(new Event("click"));
+  expect(locate).toHaveBeenCalledWith({ host: "dsh", sourceId: "local", clientId: "other-client",
+    sessionId: "same-id", phase: "waiting_input" });
+  overview.close();
 });

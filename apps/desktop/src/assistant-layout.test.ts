@@ -1,7 +1,118 @@
 import { describe, expect, it, vi } from "vitest";
-import { createLayoutController, type AssistantLayout } from "./assistant-layout.js";
+import { bindPopupDismiss, createLayoutController, type AssistantLayout } from "./assistant-layout.js";
 
 describe("桌宠窗口切换", () => {
+  it("刚点开概览后失焦，先保留初次阅读时间，已打开一段时间时仍及时收起", () => {
+    vi.useFakeTimers();
+    const view = new EventTarget();
+    const dismiss = vi.fn();
+    let opened = performance.now();
+    const stop = bindPopupDismiss(view, dismiss, () => opened);
+    try {
+      view.dispatchEvent(new Event("click"));
+      vi.advanceTimersByTime(27);
+      view.dispatchEvent(new Event("blur"));
+      vi.advanceTimersByTime(2_472);
+      expect(dismiss).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(2);
+      expect(dismiss).toHaveBeenCalledOnce();
+      opened = performance.now();
+      vi.advanceTimersByTime(3_000);
+      view.dispatchEvent(new Event("blur"));
+      vi.advanceTimersByTime(61);
+      expect(dismiss).toHaveBeenCalledTimes(2);
+    } finally { stop(); vi.useRealTimers(); }
+  });
+
+  it("阅读期内恢复焦点或主动关掉概览，旧失焦计时不能收起新菜单", () => {
+    vi.useFakeTimers();
+    const view = new EventTarget();
+    const dismiss = vi.fn();
+    let opened: number | undefined = performance.now();
+    const stop = bindPopupDismiss(view, dismiss, () => opened);
+    try {
+      vi.advanceTimersByTime(349);
+      view.dispatchEvent(new Event("blur"));
+      vi.advanceTimersByTime(800);
+      view.dispatchEvent(new Event("focus"));
+      vi.advanceTimersByTime(2_500);
+      expect(dismiss).not.toHaveBeenCalled();
+      opened = performance.now();
+      view.dispatchEvent(new Event("blur"));
+      opened = undefined;
+      vi.advanceTimersByTime(2_600);
+      expect(dismiss).not.toHaveBeenCalled();
+      view.dispatchEvent(new Event("blur"));
+      vi.advanceTimersByTime(61);
+      expect(dismiss).toHaveBeenCalledOnce();
+    } finally { stop(); vi.useRealTimers(); }
+  });
+
+  it("窗口恢复后，迟于失焦送达的主动点击不被旧的收起计时器覆盖", () => {
+    vi.useFakeTimers();
+    const view = new EventTarget();
+    const dismiss = vi.fn();
+    const stop = bindPopupDismiss(view, dismiss);
+    try {
+      for (const action of ["click", "contextmenu"]) {
+        view.dispatchEvent(new Event("blur"));
+        vi.advanceTimersByTime(39);
+        view.dispatchEvent(new Event(action));
+        vi.advanceTimersByTime(200);
+        expect(dismiss).not.toHaveBeenCalled();
+      }
+      view.dispatchEvent(new Event("blur"));
+      vi.advanceTimersByTime(61);
+      expect(dismiss).toHaveBeenCalledOnce();
+    } finally { stop(); vi.useRealTimers(); }
+  });
+
+  it("WebView2 连续切换焦点时等待辅助操作落到按钮，真正离开仍会自动收起", () => {
+    vi.useFakeTimers();
+    const view = new EventTarget();
+    const dismiss = vi.fn();
+    const stop = bindPopupDismiss(view, dismiss);
+    const transfer = () => {
+      view.dispatchEvent(new Event("blur"));
+      vi.advanceTimersByTime(4);
+      view.dispatchEvent(new Event("focus"));
+      vi.advanceTimersByTime(2);
+      view.dispatchEvent(new Event("blur"));
+    };
+    try {
+      transfer();
+      vi.advanceTimersByTime(2_050);
+      view.dispatchEvent(new Event("focus"));
+      vi.advanceTimersByTime(1_000);
+      expect(dismiss).not.toHaveBeenCalled();
+      transfer();
+      vi.advanceTimersByTime(2_600);
+      expect(dismiss).toHaveBeenCalledOnce();
+    } finally { stop(); vi.useRealTimers(); }
+  });
+
+  it("辅助功能焦点转移时保留当前按钮，持续失焦才收起，卸载后不再触发", () => {
+    vi.useFakeTimers();
+    const view = new EventTarget();
+    const dismiss = vi.fn();
+    const stop = bindPopupDismiss(view, dismiss);
+    try {
+      view.dispatchEvent(new Event("blur"));
+      vi.advanceTimersByTime(8);
+      view.dispatchEvent(new Event("focus"));
+      vi.advanceTimersByTime(100);
+      expect(dismiss).not.toHaveBeenCalled();
+      view.dispatchEvent(new Event("blur"));
+      vi.advanceTimersByTime(100);
+      expect(dismiss).toHaveBeenCalledOnce();
+      view.dispatchEvent(new Event("blur"));
+      stop();
+      view.dispatchEvent(new Event("blur"));
+      vi.advanceTimersByTime(100);
+      expect(dismiss).toHaveBeenCalledOnce();
+    } finally { stop(); vi.useRealTimers(); }
+  });
+
   it("从守夜直接打开连接时跳过中间的常用设置尺寸", async () => {
     const resize = vi.fn(async (_layout: AssistantLayout) => {});
     const controller = createLayoutController(resize, vi.fn());

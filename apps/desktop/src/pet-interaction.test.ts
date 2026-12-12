@@ -21,13 +21,13 @@ describe("pet interaction native bridge", () => {
   let documentEvents: EventTarget;
   let windowEvents: EventTarget;
   let timer: () => void;
-  let stop: (() => void) | undefined;
+  let interaction: Awaited<ReturnType<typeof attachPetInteraction>> | undefined;
   let context: { clearRect: ReturnType<typeof vi.fn>; getImageData: ReturnType<typeof vi.fn> };
   let canvas: { width: number; height: number; getContext: ReturnType<typeof vi.fn> };
   let unavailable: ReturnType<typeof vi.fn>;
   let unsubscribes: Array<ReturnType<typeof vi.fn>>;
   let controls: HTMLElement[];
-  const attach = (): Promise<() => void> => attachPetInteraction(pet as unknown as HTMLElement, () => controls, vi.fn(), unavailable);
+  const attach = () => attachPetInteraction(pet as unknown as HTMLElement, () => controls, vi.fn(), unavailable);
   const pointer = (type: string, pointerId: number): void => {
     const event = new Event(type);
     Object.defineProperties(event, { target: { value: pet }, button: { value: 0 }, pointerId: { value: pointerId } });
@@ -51,10 +51,10 @@ describe("pet interaction native bridge", () => {
     native.listen.mockImplementation(async () => { const unsubscribe = vi.fn(); unsubscribes.push(unsubscribe); return unsubscribe; });
     unavailable = vi.fn(); controls = [];
   });
-  afterEach(() => { stop?.(); stop = undefined; vi.unstubAllGlobals(); });
+  afterEach(() => { interaction?.dispose(); interaction = undefined; vi.unstubAllGlobals(); });
 
   it("releases a lost pointer capture and ignores a different pointer release", async () => {
-    stop = await attach(); await settle();
+    interaction = await attach(); await settle();
     pointer("pointerdown", 7); await settle(); expect(lastMap().pressed).toBe(true);
     pointer("lostpointercapture", 8); await settle(); expect(lastMap().pressed).toBe(true);
     pointer("lostpointercapture", 7); await settle(); expect(lastMap().pressed).toBe(false);
@@ -63,7 +63,7 @@ describe("pet interaction native bridge", () => {
   it("sends only the latest map while slow IPC is in flight", async () => {
     let finish!: () => void;
     native.invoke.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
-    stop = await attach();
+    interaction = await attach();
     pointer("pointerdown", 7);
     pointer("lostpointercapture", 7);
     timer();
@@ -75,9 +75,73 @@ describe("pet interaction native bridge", () => {
     expect(native.invoke).toHaveBeenCalledTimes(2);
   });
 
+  it("减少动态效果下复用静帧轮廓，仍更新控件、按下状态和换源后的像素", async () => {
+    Object.assign(context, { drawImage: vi.fn() });
+    const video = { paused: true, readyState: 4, currentSrc: "blob:first", currentTime: 0, videoWidth: 320, videoHeight: 320 };
+    Object.assign(pet, { querySelector: (selector: string) => selector === "video" ? video : null });
+    interaction = await attach(); await settle();
+    for (let i = 0; i < 30; i++) timer();
+    controls = [pet as unknown as HTMLElement];
+    pointer("pointerdown", 5); await settle();
+    expect(lastMap().pressed).toBe(true);
+    expect(native.invoke.mock.lastCall?.[1].map.controls).toHaveLength(1);
+    expect(context.getImageData).toHaveBeenCalledOnce();
+    video.currentSrc = "blob:second";
+    timer(); timer();
+    expect(context.getImageData).toHaveBeenCalledTimes(2);
+    video.paused = false;
+    timer(); timer();
+    expect(context.getImageData).toHaveBeenCalledTimes(4);
+  });
+
+  it("隐藏时停掉采样并丢弃拖动，恢复立即提交全新轮廓，取消后不再启动", async () => {
+    interaction = await attach(); await settle();
+    pointer("pointerdown", 5); await settle();
+    const setVisible = (visible: boolean) => {
+      Object.assign(documentEvents, { hidden: !visible });
+      documentEvents.dispatchEvent(new Event("visibilitychange"));
+    };
+    setVisible(false);
+    expect(clearInterval).toHaveBeenCalledWith(42);
+    context.getImageData.mockClear();
+    timer(); timer();
+    expect(context.getImageData).not.toHaveBeenCalled();
+    setVisible(true); await settle();
+    expect(lastMap().pressed).toBe(false);
+    expect(context.getImageData).toHaveBeenCalledOnce();
+    interaction.dispose(); interaction = undefined;
+    setVisible(true);
+    expect(context.getImageData).toHaveBeenCalledOnce();
+  });
+
+  it("原生窗口隐藏但 WebView 仍可见时不采样、不报过期，恢复时只续新图", async () => {
+    interaction = await attach(); await settle();
+    const hover = native.listen.mock.calls[0]![1];
+    pointer("pointerdown", 8); await settle();
+    interaction.setWindowVisible(false);
+    context.getImageData.mockClear();
+    native.invoke.mockClear();
+    timer(); timer();
+    documentEvents.dispatchEvent(new Event("visibilitychange"));
+    hover({ payload: { unavailable: true } });
+    expect(clearInterval).toHaveBeenCalledWith(42);
+    expect(native.invoke).not.toHaveBeenCalled();
+    expect(context.getImageData).not.toHaveBeenCalled();
+    expect(unavailable).not.toHaveBeenCalled();
+    interaction.setWindowVisible(true); await settle();
+    interaction.setWindowVisible(true);
+    expect(context.getImageData).toHaveBeenCalledOnce();
+    expect(lastMap().pressed).toBe(false);
+    interaction.dispose();
+    interaction.setWindowVisible(false);
+    interaction.setWindowVisible(true);
+    expect(context.getImageData).toHaveBeenCalledOnce();
+    interaction = undefined;
+  });
+
   it("clears stale alpha after an unreadable frame and allows the next frame to recover", async () => {
     context.getImageData.mockImplementationOnce(() => { throw new Error("unreadable alpha"); });
-    stop = await attach(); await settle();
+    interaction = await attach(); await settle();
     expect(lastMap().mask).toHaveLength(MASK_SIZE * MASK_SIZE / 8);
     expect(lastMap().mask.every((value) => value === 0)).toBe(true);
     expect(unavailable).toHaveBeenCalledTimes(1);
@@ -88,7 +152,7 @@ describe("pet interaction native bridge", () => {
 
   it("keeps tray recovery and control hit maps available without a canvas context", async () => {
     canvas.getContext.mockReturnValue(null);
-    stop = await attach(); await settle();
+    interaction = await attach(); await settle();
     expect(unavailable).toHaveBeenCalledOnce();
     expect(native.listen).toHaveBeenCalledWith("maneki://show-controls", expect.any(Function));
     controls = [pet as unknown as HTMLElement]; timer(); await settle();
@@ -101,8 +165,8 @@ describe("pet interaction native bridge", () => {
   it("removes subscriptions and listeners and never drains queued maps after disposal", async () => {
     let finish!: () => void;
     native.invoke.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
-    stop = await attach(); pointer("pointerdown", 7);
-    stop(); stop = undefined; finish(); await settle();
+    interaction = await attach(); pointer("pointerdown", 7);
+    interaction.dispose(); interaction = undefined; finish(); await settle();
     pointer("lostpointercapture", 7); timer(); await settle();
     expect(native.invoke).toHaveBeenCalledTimes(1);
     expect(unsubscribes.every((unsubscribe) => unsubscribe.mock.calls.length === 1)).toBe(true);

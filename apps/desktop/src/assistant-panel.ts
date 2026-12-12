@@ -5,11 +5,11 @@ import {
 } from "./assistant-client.js";
 import { assistantText as t } from "./assistant-text.js";
 import { petVariantForPack } from "./pet-wardrobe.js";
-import { sessionBoard } from "./session-board.js";
+import { sessionBoard, sessionLocation } from "./session-board.js";
 import type { MusicDance } from "./music-dance.js";
 import * as runtime from "./runtime-client.js";
 import { isTauriRuntime } from "./window-drag.js";
-import { canReturnToCodex, isCodexSession, returnToCodex, findWaitingSession, type WaitingTarget } from "./session-return.js";
+import { canReturnToCodex, isCodexSession, returnToCodex, findCurrentSession, type SessionTarget } from "./session-return.js";
 import { observationHostLabel, sessionPhaseText } from "@maneki-pet/core";
 import { button, el } from "./panel-elements.js";
 import { createHostConnections } from "./host-connections.js";
@@ -74,11 +74,12 @@ export function createAssistantPanel(
   let startup: Promise<boolean> | undefined;
   let stopEvents: (() => void) | undefined;
   let eventGeneration = 0;
-  let refreshing: Promise<void> | undefined;
-  let refreshingAgain = false;
+  let refreshing: { controller: AbortController; full: boolean; again: boolean; done: Promise<void> } | undefined;
+  let snapshotRevision = 0;
+  let unavailable = false;
   let clientsGeneration = 0;
   let codexReturnAvailable = false;
-  let selectedWait: WaitingTarget | undefined;
+  let selectedWait: SessionTarget | undefined;
   let focusRequested: "primary" | "copy" | undefined;
   let otherSessions: HTMLDetailsElement | undefined;
   const sessionControls = new Map<string, SessionControls>();
@@ -93,7 +94,7 @@ export function createAssistantPanel(
       return;
     }
     void perform(async () => {
-      if (tab === "settings" && !connections.hidden) void hosts.refresh();
+      if (showingConnections()) void hosts.refresh();
       await connect(true);
       await refreshVisible();
     });
@@ -514,6 +515,7 @@ export function createAssistantPanel(
   function renderSessions(): void {
     const view = sessionList;
     const active = document.activeElement;
+    if (active !== close) focusRequested = undefined;
     const previous = active && [...sessionControls].find(([, row]) =>
       active === row.primary || active === row.ack || row.more.contains(active));
     const openMenus = new Set([...sessionControls].filter(([, row]) => row.more.open).map(([key]) => key));
@@ -522,20 +524,25 @@ export function createAssistantPanel(
     sessionControls.clear();
     otherSessions = undefined;
     view.replaceChildren();
-    const last = snapshot?.observationReport;
+    const last = !unavailable && snapshot?.observationReport;
     if (last && !selectedWait) view.append(el("small", `${t.lastObservation} ${observationHostLabel[last.host]} · ${new Date(last.receivedAt).toLocaleString("zh-CN")}`));
-    const sources = snapshot?.observations ?? [];
-    const selected = selectedWait && findWaitingSession(sources, selectedWait);
+    const sources = unavailable ? [] : snapshot?.observations ?? [];
+    const selected = selectedWait && findCurrentSession(sources, selectedWait);
     const { rows, visible, waiting, active: running, partial } = sessionBoard(sources, selected);
     sessionToolbar.hidden = !rows.length;
-    emptyBoard.hidden = !snapshot || rows.length > 0;
+    emptyBoard.hidden = unavailable || !snapshot || rows.length > 0;
     counts.textContent = t.sessionCounts(waiting, running, rows.length);
     if (tab === "sessions" && !host.hidden) {
       if (active === firstHost && rows.length) addHost.focus();
       if (active === addHost && !emptyBoard.hidden) firstHost.focus();
     }
+    if (unavailable) {
+      if (previous || otherSummaryFocused || active === firstHost || active === addHost) close.focus();
+      view.append(el("p", t.sessionsUnavailable));
+      return;
+    }
     if (selectedWait && !selected && snapshot) {
-      view.append(el("p", t.waitingGone));
+      view.append(el("p", selectedWait.phase && selectedWait.phase !== "waiting_input" ? t.sessionChanged : t.waitingGone));
     }
     if (!rows.length) {
       if (focusRequested && snapshot) {
@@ -549,17 +556,13 @@ export function createAssistantPanel(
       otherSessions.open = othersOpen;
       otherSessions.append(el("summary", t.otherSessions(visible.length - 1)));
     }
-    for (const { source, session, host } of visible) {
+    for (const row of visible) {
+      const { source, session, host } = row;
       const card = el("article");
       card.dataset.phase = source.connected ? session.phase : "offline";
       const hostName = observationHostLabel[host];
       const phase = sessionPhaseText[session.phase];
-      const sameName = rows.filter((other) => other.host === host &&
-        other.session.projectName === session.projectName && other.session !== session);
-      const projectName = session.projectName || t.unknownProject;
-      const projectLabel = sameName.length && session.projectParent
-        ? `${session.projectParent}/${projectName}`
-        : projectName;
+      const { project: projectLabel, identifier: idLabel, origin } = sessionLocation(row, rows);
       const project = el("strong", projectLabel);
       const hostLabel = el("small", hostName);
       hostLabel.className = "session-host";
@@ -570,17 +573,11 @@ export function createAssistantPanel(
         question.className = "session-summary";
         card.append(question);
       }
-      const sameLocation = sameName.filter((other) => other.session.projectParent === session.projectParent);
-      if (sameLocation.length || (sameName.length && !session.projectParent)) {
-        const suffix = session.sessionId.slice(-8);
-        const uniqueSuffix = sameLocation.every((other) => other.session.sessionId.slice(-8) !== suffix);
-        const label = session.sessionId.length > 8 && uniqueSuffix ? `…${suffix}` : session.sessionId;
-        const identifier = el("small", `${t.sessionIdentifier} ${label}`);
+      if (idLabel) {
+        const identifier = el("small", `${t.sessionIdentifier} ${idLabel}`);
         identifier.title = session.sessionId;
         card.append(identifier);
       }
-      const ambiguousId = sameLocation.some((other) => other.session.sessionId === session.sessionId);
-      const origin = ambiguousId ? [source.profileId, source.clientId, source.sourceId].join(" / ") : "";
       if (origin) card.append(el("small", origin));
       const context = el("div");
       context.className = "session-context";
@@ -589,8 +586,7 @@ export function createAssistantPanel(
       const meta = el("small", new Date(session.observedAt).toLocaleString("zh-CN"));
       meta.title = session.sessionId;
       const copy = button(t.copyLocation, () => void perform(async () => {
-        const location = sameName.length && session.projectParent ? projectLabel : session.projectName;
-        await navigator.clipboard.writeText([hostName, location, session.sessionId, origin].filter(Boolean).join(" / "))
+        await navigator.clipboard.writeText([hostName, session.projectName && projectLabel, session.sessionId, origin].filter(Boolean).join(" / "))
           .catch(() => { throw new AssistantClientError("observation_copy_failed"); });
         notice.textContent = t.locationCopied;
       }));
@@ -610,7 +606,7 @@ export function createAssistantPanel(
         });
         return control;
       }
-      const canReturn = codexReturnAvailable && isCodexSession(host, session.sessionId);
+      const canReturn = source.connected && codexReturnAvailable && isCodexSession(host, session.sessionId);
       const primary = canReturn ? button(t.returnToCodex, () => void perform(async () => {
         try { await returnToCodex(session.sessionId); }
         catch {
@@ -649,12 +645,12 @@ export function createAssistantPanel(
         if (focusRequested === "copy" && selected && first && first.copy !== first.primary) {
           first.more.open = true;
           first.copy.focus();
-        } else (first?.primary ?? close).focus();
+        } else (selected ? first?.primary ?? close : close).focus();
         focusRequested = undefined;
       } else if (previous) {
         const [key, old] = previous;
         const current = sessionControls.get(key);
-        if (!current) (first?.primary ?? close).focus();
+        if (!current) close.focus();
         else if (active === old.ack) (current.ack ?? current.primary).focus();
         else if (active === old.dismiss) current.dismiss.focus();
         else if (active === old.copy) current.copy.focus();
@@ -709,7 +705,9 @@ export function createAssistantPanel(
       restoreSwitchFocus(murmur.input, hadFocus);
     });
   });
-  const hosts = createHostConnections(notice, perform, refreshSettings);
+  const connections = el("section");
+  const showingConnections = () => !host.hidden && tab === "settings" && !connections.hidden;
+  const hosts = createHostConnections(notice, perform, refreshSettings, showingConnections);
   const partners = el("div");
   const appearanceBlock = el("section");
   appearanceBlock.className = "assistant-appearance";
@@ -743,7 +741,6 @@ export function createAssistantPanel(
   autostart.label.hidden = !isTauriRuntime();
   preferences.append(dnd.label, murmurs, dance.label, autostart.label);
   preferences.id = "pet-settings-companion";
-  const connections = el("section");
   connections.className = "pet-connections";
   connections.append(hosts.root, el("h2", t.pairedClients), partners);
   if (runtimeInfo) connections.append(runtimeInfo);
@@ -894,7 +891,7 @@ export function createAssistantPanel(
   }
 
   async function refreshSettings(): Promise<void> {
-    if (!token) return;
+    if (!token || disposed || host.hidden || tab !== "settings") return;
     const generation = ++clientsGeneration;
     if (!preferences.hidden && !autostart.label.hidden && !autostartUpdating) {
       void invoke<boolean>("autostart_enabled").catch(() => undefined).then(enabled => {
@@ -910,9 +907,9 @@ export function createAssistantPanel(
       dnd.input.disabled = false;
       renderPreferences();
     }
-    if (connections.hidden) return;
+    if (!showingConnections()) return;
     const result = await localCall<{ clients: PairedClient[] }>(token, "/clients");
-    if (disposed || generation !== clientsGeneration || connections.hidden) return;
+    if (disposed || generation !== clientsGeneration || !showingConnections()) return;
     const externalScopes = ["observe", "express", "briefing", "remind"];
     const clients = result.clients.filter((client) =>
       client.scopes.length > 0 && client.scopes.every((scope) => externalScopes.includes(scope)));
@@ -940,27 +937,61 @@ export function createAssistantPanel(
     }
   }
 
-  async function refresh(): Promise<void> {
-    if (!token || disposed) return;
+  function cancelRefresh(): void {
+    snapshotRevision++;
+    refreshing?.controller.abort();
+    refreshing = undefined;
+  }
+
+  function invalidateSessions(): void {
+    cancelRefresh();
+    unavailable = true;
+    hosts.updateSources([]);
+    renderSessions();
+  }
+
+  async function refresh(scope: "all" | "sessions" = "all"): Promise<void> {
+    // 首次配对或已提交的操作可能在收起后才完成。下次打开会重新获取快照。
+    if (!token || disposed || host.hidden) return;
+    // 合并请求时保留完整刷新意图。单纯会话变化不能替换用户正在操作的待办和提醒。
+    const full = scope === "all" || !snapshot;
     if (refreshing) {
-      refreshingAgain = true;
-      return refreshing;
+      refreshing.full ||= full;
+      refreshing.again = true;
+      return refreshing.done;
     }
     const credential = token;
-    refreshing = (async () => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const request = { controller, full, again: false, done: Promise.resolve() };
+    refreshing = request;
+    request.done = (async () => {
       do {
-        refreshingAgain = false;
-        const next = await assistantCall<AssistantSnapshot>(credential, "/snapshot");
-        if (disposed) return;
+        request.again = false;
+        let next: AssistantSnapshot;
+        try {
+          next = await assistantCall<AssistantSnapshot>(credential, "/snapshot", undefined, "GET", { signal });
+        } catch (error) {
+          if (signal.aborted) return;
+          if (request.again) continue;
+          invalidateSessions();
+          throw error;
+        }
+        // 已收到更晚的变更时，过时响应不能短暂恢复待答、消费定位请求或抢焦点。
+        if (signal.aborted) return;
+        if (request.again) continue;
+        unavailable = false;
         snapshot = next;
         hosts.updateSources(next.observations ?? []);
         renderSessions();
-        renderTodos();
-        renderReminders();
-        renderPreferences();
-      } while (refreshingAgain);
-    })().finally(() => { refreshing = undefined; });
-    return refreshing;
+        if (request.full) {
+          renderTodos();
+          renderReminders();
+          renderPreferences();
+        }
+      } while (request.again);
+    })().finally(() => { if (refreshing === request) refreshing = undefined; });
+    return request.done;
   }
 
   async function refreshVisible(): Promise<void> {
@@ -985,14 +1016,16 @@ export function createAssistantPanel(
         if (generation !== eventGeneration) return;
         companion.onEvent(event);
         if (event.kind === "assistant.reminder" && typeof event.payload.body === "string") onReminder(event.payload.body);
+        if (event.kind === "assistant.observations_changed") snapshotRevision++;
         if (!host.hidden && (event.kind === "assistant.changed" || event.kind === "assistant.observations_changed")) {
-          void refresh().catch(showError);
+          void refresh(event.kind === "assistant.observations_changed" ? "sessions" : "all").catch(showError);
         }
         if (!host.hidden && tab === "settings" && event.kind === "dnd.changed") void refreshSettings().catch(showError);
       }, (connected) => {
         if (generation !== eventGeneration) return;
         if (!connected) {
-          hosts.updateSources([]);
+          invalidateSessions();
+          focusRequested = undefined;
           companion.onDisconnected();
         }
         else if (!host.hidden) void refreshVisible().catch(showError);
@@ -1041,15 +1074,29 @@ export function createAssistantPanel(
         await connect(false);
       })().catch(() => undefined);
     },
-    async returnIfWaiting(target: WaitingTarget, isCurrent = () => true): Promise<boolean> {
-      if (!isCodexSession(target.host, target.sessionId)) return false;
+    async readSessions(signal: AbortSignal) {
+      signal.throwIfAborted();
       await connect(true);
+      signal.throwIfAborted();
+      const current = await assistantCall<AssistantSnapshot>(token!, "/snapshot", undefined, "GET", { signal });
+      return current.observations ?? [];
+    },
+    async returnIfCurrent(target: SessionTarget, isCurrent = () => true): Promise<boolean> {
+      if (disposed || !isCurrent() || !isCodexSession(target.host, target.sessionId)) return false;
+      await connect(true);
+      if (disposed || !isCurrent()) return false;
+      const revision = snapshotRevision;
       const current = await assistantCall<AssistantSnapshot>(token!, "/snapshot");
-      if (disposed || !isCurrent() || !findWaitingSession(current.observations ?? [], target)) return false;
+      if (disposed || !isCurrent() || revision !== snapshotRevision || !findCurrentSession(current.observations ?? [], target)) return false;
       await returnToCodex(target.sessionId);
       return true;
     },
-    async open(target: AssistantTarget = "sessions", waiting?: WaitingTarget, message?: string): Promise<void> {
+    async open(target: AssistantTarget = "sessions", waiting?: SessionTarget, message?: string): Promise<void> {
+      if (host.hidden) {
+        snapshot = undefined;
+        unavailable = false;
+        renderSessions();
+      }
       selectedWait = waiting;
       otherSessions = undefined;
       focusRequested = undefined;
@@ -1091,14 +1138,24 @@ export function createAssistantPanel(
       await connect(false).catch(() => undefined);
     },
     close(): void {
+      cancelRefresh();
+      clientsGeneration++;
       pet?.stopPreview();
       usage.hide();
       selectedWait = undefined;
       focusRequested = undefined;
       host.hidden = true;
       appearance.hidden = true;
+      // 丢弃快照及其按钮闭包，保留用户填写的表单和指令草稿。
+      snapshot = undefined;
+      sessionControls.clear();
+      otherSessions = undefined;
+      sessionList.replaceChildren();
+      todoList.replaceChildren();
+      reminderList.replaceChildren();
     },
     dispose(): void {
+      cancelRefresh();
       pet?.stopPreview();
       hosts.dispose();
       usage.hide();

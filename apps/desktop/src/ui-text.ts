@@ -13,6 +13,23 @@ export const uiText = {
   viewWaiting: "查看这条待答",
   answerInCodex: "去 Codex 回应",
   openWatchdog: "打开守夜看板",
+  overview: "会话概览",
+  closeOverview: "收起会话概览",
+  overviewWaiting: "有待答",
+  overviewBusy: (minutes: number) => `已忙碌 ${minutes} 分钟`,
+  overviewLoading: "正在查看进度…",
+  overviewEmpty: "暂无在线的待答或进行中会话",
+  overviewFailed: "暂时读不到进度",
+  retryOverview: "重试",
+  overviewCount: (waiting: number, active: number) =>
+    waiting && active && (waiting >= 100 || active >= 100)
+      ? `待答 ${waiting} · 进行中 ${active}`
+      : [waiting && `${waiting} 项待答`, active && `${active} 项进行中`].filter(Boolean).join(" · "),
+  overviewMore: (more: number, truncated: boolean) => more
+    ? `另 ${more}${truncated ? "+" : ""} 项` : truncated ? "更多" : "守夜",
+  overviewPhases: { waiting_input: "待答", thinking: "思考中", working: "工作中" },
+  overviewSeen: "已看",
+  viewSession: "在守夜看板中定位",
   notEnabled: "未启用",
   interactionUnavailable: "轮廓交互暂不可用，可从托盘显示小招并打开设置",
   packLabel: "形象",

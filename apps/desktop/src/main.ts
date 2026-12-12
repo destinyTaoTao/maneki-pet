@@ -11,7 +11,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { createAssistantPanel, type AssistantTarget } from "./assistant-panel.js";
-import { createLayoutController } from "./assistant-layout.js";
+import { bindPopupDismiss, createLayoutController } from "./assistant-layout.js";
 import { createMotionPicker } from "./pet-motion.js";
 import { createPetWardrobe, petPortrait, petVariantForPack, preferredPackOrder } from "./pet-wardrobe.js";
 import { assistantText } from "./assistant-text.js";
@@ -21,12 +21,13 @@ import { PetPlayer } from "./player.js";
 import { MusicDance } from "./music-dance.js";
 import { CompanionClient } from "./companion-client.js";
 import { bindCompanionInputFocus, canAnimateBubble, companionDisplayState, CompanionPresence } from "./companion-presence.js";
-import { canReturnToCodex, isCodexSession, waitingTarget, type WaitingTarget } from "./session-return.js";
+import { canReturnToCodex, isCodexSession, waitingTarget, type SessionTarget } from "./session-return.js";
+import { createSessionOverview } from "./session-overview.js";
 import { WaitingNotices } from "./waiting-notices.js";
 import { CompanionBubble } from "./companion-bubble.js";
 import { loadPack } from "./pack-assets.js";
 import { attachWindowDrag, isTauriRuntime } from "./window-drag.js";
-import { attachPetInteraction } from "./pet-interaction.js";
+import { attachPetInteraction, type PetInteraction } from "./pet-interaction.js";
 import * as runtimeClient from "./runtime-client.js";
 import { uiText } from "./ui-text.js";
 import "./style.css";
@@ -117,15 +118,18 @@ const quickUsage = Object.assign(document.createElement("button"), { type: "butt
 quickMenu.append(quickCommand,quickWatch,quickUsage,quickDndLabel,quickAll);
 app.append(quickMenu);
 let runtimeToken: string | undefined;
-let runtimeDnd = true;
+let runtimeDnd: boolean | undefined;
+let changingQuickDnd = false;
 
 let latestExpression: PetState = "idle";
 let companionClient:CompanionClient|undefined;
 let companionPresence:CompanionPresence|undefined;
 let companionBubble:CompanionBubble|undefined;
 let nativeVisible=false;
+let windowShown = true;
+let interaction: PetInteraction | undefined;
 let visibilityGeneration=0;
-let usageDnd: boolean | undefined;
+let resyncRuntime: (() => void) | undefined;
 let usageExpressionReady = false;
 let companionIdle = false;
 function createUsageAlerts(provider: UsageProvider): UsageAlerts {
@@ -162,8 +166,9 @@ function setUsageAlertAvailability(available: boolean): void {
 }
 
 function syncProactiveAvailability(): void {
+  syncOverviewEntry();
   const presence = companionPresence?.snapshot();
-  const synchronized = usageExpressionReady && usageDnd === false && !runtimeDnd;
+  const synchronized = usageExpressionReady && runtimeDnd === false;
   const ready = Boolean(presence?.visible && !presence.busyReasons.length && synchronized);
   // 额度气泡只暂停轻陪伴，避免把正在显示的告急提示一起撤下。
   const idle = synchronized && latestExpression === "idle" && !companionBubble?.showingUsage;
@@ -199,17 +204,23 @@ async function refreshCompanionVisibility():Promise<boolean> {
   } catch { /* 原生探测失败时暂停主动打扰，但不让桌宠消失。 */ }
   if (generation !== visibilityGeneration) return false;
   // 电源代数只控制主动打扰。探测异常时仍允许可见页面恢复渲染。
-  player.setVisible(!document.hidden && windowVisible !== false);
+  windowShown = windowVisible !== false;
+  player.setVisible(!document.hidden && windowShown);
+  interaction?.setWindowVisible(windowShown);
+  if (!visible && nativeVisible) clearTransientSessions();
+  if (visible && !nativeVisible) resyncRuntime?.();
   nativeVisible = visible;
   companionPresence?.setVisible(visible);
   return visible;
 }
 let openingPanels = 0;
 function syncPanelBusy(): void {
-  companionPresence?.setBusy("panel", openingPanels > 0 || !quickMenu.hidden || !assistantHost.hidden);
+  companionPresence?.setBusy("panel", openingPanels > 0 || !quickMenu.hidden || !assistantHost.hidden || !overview.root.hidden);
+  syncOverviewEntry();
 }
 const setQuickOpen = (open: boolean): void => {
   quickMenu.hidden = !open;
+  if (open) overview.close();
   syncPanelBusy();
   petButton.setAttribute("aria-expanded", String(open));
   if (open) quickCommand.focus();
@@ -235,9 +246,19 @@ function closeAssistant(): void {
 }
 const assistantPanel = createAssistantPanel(assistantHost, closeAssistant, showBubble, panel, {
   say: sayCompanion,
-  onReady:(ready)=>void companionClient?.connected(ready),
-  onDisconnected:()=>companionClient?.disconnected(),
+  onReady: ready => {
+    void companionClient?.connected(ready);
+    void overview.refresh();
+  },
+  onDisconnected: () => {
+    overview.close();
+    companionClient?.disconnected();
+  },
   onEvent:(event)=>{
+    if (event.kind === "assistant.observations_changed") {
+      motion.stop();
+      void overview.refresh();
+    }
     if(event.kind==="assistant.companion")void refreshCompanionVisibility().then(visible=>{if(visible)companionClient?.onEvent(event);});
     else companionClient?.onEvent(event);
   },
@@ -246,10 +267,39 @@ const assistantPanel = createAssistantPanel(assistantHost, closeAssistant, showB
   stopPreview: motion.stop,
   onLayout: compact => layout.request(compact ? "compact" : "panel"),
 });
-async function openAssistant(target: AssistantTarget = "sessions", waiting?: WaitingTarget, message?: string): Promise<void> {
+const overview = createSessionOverview({
+  read: assistantPanel.readSessions,
+  canReturn: () => codexLinksAvailable,
+  openBoard: () => void openAssistant().catch(() => showBubble(uiText.runtimeUnavailable)),
+  locate: target => void locateSession(target),
+  presented: targets => waitingNotices.presented(targets),
+  onToggle: () => { navigation++; syncPanelBusy(); },
+  focusPet: () => petButton.focus({ preventScroll: true }),
+});
+app.append(overview.entry, overview.root);
+
+function syncOverviewEntry(): void {
+  const state = usageExpressionReady && nativeVisible ? latestExpression : undefined;
+  const free = !openingPanels && quickMenu.hidden && assistantHost.hidden && status.dataset.visible !== "true";
+  overview.setEntry(state, free);
+  if (!overview.root.hidden && (!state || !["thinking", "working", "waiting_input"].includes(state))) {
+    const focused = overview.root.contains(document.activeElement);
+    overview.close();
+    if (focused && nativeVisible && document.hasFocus()) petButton.focus({ preventScroll: true });
+  }
+}
+function clearTransientSessions(): void {
+  navigation++;
+  overview.close();
+  waitingNotices.clear();
+  motion.stop();
+}
+
+async function openAssistant(target: AssistantTarget = "sessions", waiting?: SessionTarget, message?: string): Promise<void> {
   // 切换窗口期间维持占用，否则会在菜单收起与面板出现之间消耗待答通知。
   navigation++;
   openingPanels++;
+  overview.close();
   setQuickOpen(false);
   try {
     app!.dataset.assistantOpen = "true";
@@ -267,17 +317,22 @@ quickDnd.addEventListener("change",()=>{
   const enabled=quickDnd.checked;
   if(!runtimeToken){quickDnd.checked=!enabled;return;}
   const token=runtimeToken;
+  changingQuickDnd = true;
   quickDnd.disabled=true;
   void (async()=>{
     try{
-      await runtimeClient.setDnd(token,enabled);
-      setRuntimeDnd(enabled);
-      runtimeDndLine.textContent=`${uiText.dndStateLabel}：${enabled?uiText.dndOn:uiText.dndOff}`;
-      await runtimeClient.syncRuntimeDnd(enabled).catch(()=>undefined);
+      const confirmed = await runtimeClient.setDnd(token, enabled);
+      if (runtimeDnd !== undefined && runtimeDnd !== confirmed) {
+        setRuntimeDnd(confirmed);
+        await runtimeClient.syncRuntimeDnd(confirmed).catch(() => { runtimeStateLine.textContent = uiText.dndSyncFailure; });
+      }
     }catch{
-      quickDnd.checked=!enabled;
+      quickDnd.checked = runtimeDnd ?? !enabled;
       showBubble(uiText.dndSyncFailure);
-    }finally{quickDnd.disabled=false;}
+    } finally {
+      changingQuickDnd = false;
+      quickDnd.disabled = runtimeDnd === undefined;
+    }
   })();
 });
 quickCommand.addEventListener("click", () => void openAssistant("command").catch(() => showBubble(uiText.runtimeUnavailable)));
@@ -367,6 +422,8 @@ companionBubble=new CompanionBubble({
         others.type = "button";
         others.className = "waiting-others";
         others.textContent = value.waiting.others.label;
+        others.title = uiText.overview;
+        others.setAttribute("aria-controls", overview.root.id);
         others.addEventListener("click", value.waiting.others.activate);
         status.append(others);
       }
@@ -424,12 +481,16 @@ document.addEventListener("visibilitychange", () => {
     visibilityGeneration++;
     nativeVisible = false;
     player.setVisible(false);
+    clearTransientSessions();
     companionPresence?.setVisible(false);
   }
   companionPresence?.resume();
   if (!document.hidden) void refreshCompanionVisibility();
 });
 window.addEventListener("pageshow",()=>{companionPresence?.resume();void refreshCompanionVisibility();});
+window.addEventListener("focus", () => {
+  if (!windowShown && !document.hidden) void refreshCompanionVisibility();
+});
 window.addEventListener("pagehide", () => {
   visibilityGeneration++;
   layout.dispose();
@@ -465,9 +526,15 @@ const packs = new Map<string, ValidatedPetPack>();
 const dragHandle = isTauriRuntime() ? attachWindowDrag(petButton) : undefined;
 
 const showQuickMenu = (): void => {
+  if (!windowShown) void refreshCompanionVisibility();
   if (assistantHost.hidden && !openingPanels) setQuickOpen(true);
 };
-window.addEventListener("blur", () => setQuickOpen(false));
+window.addEventListener("blur", () => { navigation++; });
+const stopPopupDismiss = bindPopupDismiss(window, () => {
+  overview.close();
+  if (!quickMenu.hidden) setQuickOpen(false);
+}, () => overview.initialFocusAt);
+window.addEventListener("pagehide", stopPopupDismiss, { once: true });
 petButton.addEventListener("keydown", (event) => {
   if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
     event.preventDefault();
@@ -485,6 +552,10 @@ window.addEventListener("keydown", (event) => {
       petButton.focus();
       return;
     }
+    if (!overview.root.hidden) {
+      overview.close(true);
+      return;
+    }
     if (status.querySelector(".waiting-action") && (status.matches(":hover") || status.contains(document.activeElement))) {
       companionBubble?.dropWaiting();
       return;
@@ -494,10 +565,10 @@ window.addEventListener("keydown", (event) => {
 });
 if (isTauriRuntime()) {
   let pageClosed = false;
-  let stopInteraction: (() => void) | undefined;
   window.addEventListener("pagehide", () => {
     pageClosed = true;
-    stopInteraction?.();
+    interaction?.dispose();
+    interaction = undefined;
     dragHandle?.detach();
   }, { once: true });
   void attachPetInteraction(petButton, () => {
@@ -515,11 +586,19 @@ if (isTauriRuntime()) {
       }
     } else if (!quickMenu.hidden) {
       regions.push(...quickMenu.querySelectorAll<HTMLElement>(":scope > button, :scope > label"));
+    } else if (!overview.root.hidden) {
+      regions.push(overview.root);
+    } else if (!overview.entry.hidden) {
+      regions.push(overview.entry);
     }
     if (!status.inert && status.dataset.visible === "true" && status.dataset.interactive === "true") regions.push(status);
     return regions;
-  }, showQuickMenu, () => showBubble(uiText.interactionUnavailable))
-    .then((stop) => { if (pageClosed) stop(); else stopInteraction = stop; })
+  }, showQuickMenu, () => showBubble(uiText.interactionUnavailable), nearby => player.setNearby(nearby))
+    .then((bridge) => {
+      if (pageClosed) { bridge.dispose(); return; }
+      interaction = bridge;
+      interaction.setWindowVisible(windowShown);
+    })
     .catch(() => showBubble(uiText.interactionUnavailable));
 }
 
@@ -561,7 +640,10 @@ async function start(): Promise<void> {
       wardrobe.add(id, pack.pack.name);
       if (packs.size === 1) {
         applyPack(id);
-        if (status.textContent === uiText.loading) status.dataset.visible = "false";
+        if (status.textContent === uiText.loading) {
+          status.textContent = "";
+          status.dataset.visible = "false";
+        }
       }
     }
     if (packs.size === 0) {
@@ -584,44 +666,54 @@ function showFeedback(text:string):void {
 let codexLinksAvailable = false;
 if (isTauriRuntime()) void canReturnToCodex().then(available => { codexLinksAvailable = available; });
 
+async function locateSession(target?: SessionTarget): Promise<void> {
+  const origin = ++navigation;
+  const isCurrent = () => origin === navigation;
+  let message: string | undefined;
+  if (target && codexLinksAvailable && isCodexSession(target.host, target.sessionId)) {
+    try {
+      if (await assistantPanel.returnIfCurrent(target, isCurrent)) {
+        if (isCurrent()) overview.close();
+        return;
+      }
+    } catch {
+      message = assistantText.errors.session_return_failed;
+    }
+  }
+  if (isCurrent()) await openAssistant("sessions", target, message).catch(() => showBubble(uiText.runtimeUnavailable));
+}
+
+// 心跳恢复同一待答时不会再招手。即便最后一次通知只含一项，也要能主动查看最新会话。
+const overviewLabel = (count: number) => count > 1 ? uiText.otherWaiting(count - 1) : uiText.overview;
 const waitingNotices = new WaitingNotices((event, count) => {
-  if (runtimeDnd || !nativeVisible || count < 1) return false;
+  if (runtimeDnd !== false || !nativeVisible || count < 1) return false;
   const { host, projectName, summary } = event.payload;
   if (!observationHosts.includes(host as ObservationHost) || typeof projectName !== "string") return false;
   const target = waitingTarget(event.payload);
   const direct = target && codexLinksAvailable && isCodexSession(target.host, target.sessionId);
   const source = [observationHostLabel[host as ObservationHost], projectName].join(" · ");
   const text = typeof summary === "string" && summary.trim() ? summary : uiText.waitingFallback(projectName);
-  const openBoard = (selected?: WaitingTarget, message?: string) =>
-    openAssistant("sessions", selected, message).catch(() => showBubble(uiText.runtimeUnavailable));
   const shown = companionBubble?.showWaiting(event.eventId, text, {
     source,
     label: direct ? uiText.answerInCodex : target ? uiText.viewWaiting : uiText.openWatchdog,
-    activate: async () => {
+    activate: () => {
       companionBubble?.dismiss(event.eventId);
-      if (direct) {
-        const origin = navigation;
-        try {
-          const isCurrent = () => origin === navigation;
-          if (await assistantPanel.returnIfWaiting(target, isCurrent) || !isCurrent()) return;
-        } catch {
-          if (origin === navigation) await openBoard(target, assistantText.errors.session_return_failed);
-          return;
-        }
-      }
-      await openBoard(target);
+      void locateSession(target);
     },
-    others: count > 1 ? {
-      label: uiText.otherWaiting(count - 1),
+    others: {
+      label: overviewLabel(count),
       activate: () => {
         companionBubble?.dismiss(event.eventId);
-        void openBoard();
+        overview.open();
       },
-    } : undefined,
+    },
   });
-  if (shown && !reducedMotion.matches && latestExpression === "waiting_input") player.playAction("wave");
+  if (shown) player.waveWhileWaiting();
   return Boolean(shown);
-}, (eventId) => companionBubble?.dismiss(eventId));
+}, eventId => companionBubble?.dismiss(eventId), count => {
+  const others = status.querySelector<HTMLButtonElement>(".waiting-others");
+  if (others) others.textContent = overviewLabel(count);
+});
 
 // 指针和键盘共享阅读状态；任一方式仍在阅读时，保持当前按钮的会话目标。
 function syncWaitingReading(): void {
@@ -634,15 +726,19 @@ for (const event of ["pointerenter", "pointerleave", "focusin"]) status.addEvent
 status.addEventListener("focusout", () => queueMicrotask(syncWaitingReading));
 for (const event of ["blur", "focus"]) window.addEventListener(event, syncWaitingReading);
 document.addEventListener("visibilitychange", syncWaitingReading);
-window.addEventListener("pagehide", () => waitingNotices.clear(), { once: true });
+window.addEventListener("pagehide", clearTransientSessions, { once: true });
 
 function setRuntimeDnd(enabled: boolean): void {
   runtimeDnd = enabled;
+  quickDnd.checked = enabled;
+  quickDnd.disabled = changingQuickDnd;
+  runtimeDndLine.textContent = `${uiText.dndStateLabel}：${enabled ? uiText.dndOn : uiText.dndOff}`;
   if (enabled) {
     waitingNotices.clear();
+    player.stopWaitingWave();
     companionBubble?.dropAutomatic();
     companionBubble?.dropExternal();
-  }
+  } else waitingNotices.resumePending();
   syncProactiveAvailability();
 }
 
@@ -661,11 +757,6 @@ async function refreshRuntimePanel(token: string): Promise<void> {
     runtimeLimitsLine.textContent =
       `${uiText.limitsLabel}：${limits.proactive.remaining}/${limits.proactive.limit}` +
       ` · ${uiText.notificationsLabel}：${limits.notifications.usedThisHour}/${limits.notifications.maxPerHour}`;
-    const dnd = await runtimeClient.getDnd(token);
-    setRuntimeDnd(dnd);
-    quickDnd.checked=dnd;
-    quickDnd.disabled=false;
-    runtimeDndLine.textContent = `${uiText.dndStateLabel}：${dnd ? uiText.dndOn : uiText.dndOff}`;
   } catch {
     // 刷新失败保持上次内容，连接状态由事件流回调维护。
   }
@@ -696,28 +787,41 @@ async function connectRuntime(): Promise<void> {
   runtimeToken=token;
   runtimeStateLine.textContent = uiText.runtimeConnected;
   void assistantPanel.reuse();
-  try {
-    const dnd = await runtimeClient.getDnd(token);
-    await invoke("sync_tray_dnd", { enabled: dnd });
-    runtimeDndLine.textContent = `${uiText.dndStateLabel}：${dnd ? uiText.dndOn : uiText.dndOff}`;
-  } catch {
-    // 托盘对齐失败不阻塞连接。
-  }
-  await runtimeClient.watchTrayDnd(token, () => {
+  const trayFailure = () => {
     runtimeStateLine.textContent = uiText.dndSyncFailure;
-  });
-  await refreshRuntimePanel(token);
+  };
+  const stopTray = await runtimeClient.watchTrayDnd(token, trayFailure).catch(trayFailure);
   let stateRevision = 0;
   let dndRevision = 0;
   const applyExpressionState = (state: unknown): boolean => {
     if (typeof state !== "string" || !petStates.includes(state as PetState)) return false;
+    const restart = latestExpression !== state || motion.active;
     latestExpression = state as PetState;
     usageExpressionReady = true;
     motion.stop(false);
-    player.setState(latestExpression);
+    if (restart) player.setState(latestExpression);
     syncProactiveAvailability();
     return true;
   };
+  function applyDnd(enabled: boolean): boolean {
+    setRuntimeDnd(enabled);
+    void runtimeClient.syncRuntimeDnd(enabled).catch(trayFailure);
+    return true;
+  }
+  function syncSnapshots(): void {
+    const revision = ++stateRevision;
+    const dndAtConnect = ++dndRevision;
+    usageExpressionReady = false;
+    runtimeDnd = undefined;
+    quickDnd.disabled = true;
+    syncProactiveAvailability();
+    void runtimeClient.synchronizeRuntimeState(
+      () => runtimeClient.getDnd(token), applyDnd, () => dndRevision === dndAtConnect,
+    );
+    void runtimeClient.synchronizeRuntimeState(
+      () => runtimeClient.getExpressionState(token), applyExpressionState, () => stateRevision === revision,
+    );
+  }
   const stopEvents = await runtimeClient.connectEvents(
     token,
     (event) => {
@@ -728,18 +832,18 @@ async function connectRuntime(): Promise<void> {
       if (event.kind === "observations.waiting" || event.kind === "observations.waiting_cleared") {
         // 第二个会话进入待答时，聚合状态可能不变，也要立刻让出预览。
         if (event.kind === "observations.waiting") motion.stop();
-        if (!runtimeDnd) waitingNotices.receive(event);
+        if (runtimeDnd !== true && nativeVisible) waitingNotices.receive(event);
         return;
       }
       if (event.kind === "expression.say") {
         const { text, ttlMs } = event.payload;
-        if (!runtimeDnd && typeof text === "string" && typeof ttlMs === "number" && ttlMs >= 2000 && ttlMs <= 15000) {
+        if (runtimeDnd === false && nativeVisible && typeof text === "string" && typeof ttlMs === "number" && ttlMs >= 2000 && ttlMs <= 15000) {
           companionBubble?.showExternal(event.eventId, text, ttlMs, event.payload.reason);
         }
         return;
       }
       if (event.kind === "expression.play") {
-        if (!motion.active && !runtimeDnd && !reducedMotion.matches && typeof event.payload.action === "string") player.playExternalAction(event.payload.action);
+        if (!motion.active && runtimeDnd === false && nativeVisible && !reducedMotion.matches && typeof event.payload.action === "string") player.playExternalAction(event.payload.action);
         return;
       }
       if (event.kind === "notification.sent") {
@@ -752,13 +856,8 @@ async function connectRuntime(): Promise<void> {
       if (event.kind === "dnd.changed") {
         if (typeof event.payload.enabled === "boolean") {
           dndRevision += 1;
-          usageDnd = event.payload.enabled;
-          setRuntimeDnd(event.payload.enabled);
-          void runtimeClient.syncRuntimeDnd(event.payload.enabled).catch(() => {
-            runtimeStateLine.textContent = uiText.dndSyncFailure;
-          });
+          applyDnd(event.payload.enabled);
         }
-        void refreshRuntimePanel(token);
         return;
       }
       if (event.kind === "runtime.ready") {
@@ -767,35 +866,24 @@ async function connectRuntime(): Promise<void> {
     },
     (connected) => {
       runtimeStateLine.textContent = connected ? uiText.runtimeConnected : uiText.runtimeDisconnected;
+      resyncRuntime = connected ? syncSnapshots : undefined;
+      if (connected) return syncSnapshots();
       stateRevision += 1;
       dndRevision += 1;
       usageExpressionReady = false;
-      usageDnd = undefined;
+      runtimeDnd = undefined;
+      quickDnd.disabled = true;
       syncProactiveAvailability();
-      if (!connected) waitingNotices.clear();
-      if (connected) {
-        const revision = stateRevision;
-        const dndAtConnect = dndRevision;
-        if (usageAlerts) void runtimeClient.synchronizeRuntimeState(
-          () => runtimeClient.getDnd(token),
-          enabled => {
-            usageDnd = enabled;
-            setRuntimeDnd(enabled);
-            return true;
-          },
-          () => dndRevision === dndAtConnect,
-        );
-        void runtimeClient.synchronizeRuntimeState(
-          () => runtimeClient.getExpressionState(token),
-          applyExpressionState,
-          () => stateRevision === revision,
-        );
-      }
+      clearTransientSessions();
+      latestExpression = "idle";
+      player.setState(latestExpression);
     },
   );
   window.addEventListener("pagehide", () => {
+    resyncRuntime = undefined;
     stateRevision += 1;
     dndRevision += 1;
+    stopTray?.();
     stopEvents();
   }, { once: true });
 }

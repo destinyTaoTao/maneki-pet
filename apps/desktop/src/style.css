@@ -154,9 +154,12 @@ body,
 .status-bubble button { margin-left: 6px; }
 
 .status-bubble:has(.waiting-action) {
-  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  container-type: inline-size;
   width: 246px;
-  padding: 10px 14px;
+  padding: 9px 13px 10px;
   color: var(--ink);
   text-align: left;
 }
@@ -170,7 +173,9 @@ body,
   text-align: left;
   cursor: pointer;
 }
-.waiting-action { width: 100%; }
+/* 来源和提问整行可点，底部两个操作独立占列。保持两行摘要也能放进头顶留白。 */
+.waiting-action { min-width: 0; overflow: visible; }
+.waiting-action :is(small, strong) { width: 100cqi; }
 .waiting-action small {
   display: block;
   color: var(--source-ink, var(--muted));
@@ -190,12 +195,145 @@ body,
 .waiting-action span {
   display: inline-block;
   padding: 4px 10px;
+  line-height: 20px;
   border-radius: 6px;
   background: var(--accent);
   color: var(--on-accent);
 }
-.status-bubble .waiting-others { display: block; padding: 4px 0 0; color: var(--muted); }
+.status-bubble .waiting-others {
+  min-height: 28px;
+  padding: 4px;
+  color: var(--accent);
+  border-radius: 6px;
+}
+.status-bubble .waiting-others:hover { background: var(--tonal); }
 .status-bubble button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.status-bubble .waiting-action:focus-visible { outline: none; }
+.waiting-action:focus-visible span { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 .status-bubble .waiting-action:is(:hover, :focus-visible) span { background: color-mix(in srgb, var(--accent) 88%, var(--ink)); }
 .status-bubble .waiting-others:is(:hover, :focus-visible) { text-decoration: underline; }
+
+/* 会话和气泡复用小招头顶的留白，菜单、桌宠与概览之间仍可穿透。 */
+.overview-entry,
+.session-overview {
+  position: absolute;
+  bottom: 236px;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 0;
+  color: var(--ink);
+  background: var(--paper);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--ink) 16%, transparent);
+  font: 13px/1.4 "Microsoft YaHei UI", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.overview-entry {
+  padding: 7px 13px;
+  border-radius: 18px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.overview-entry::after,
+.session-overview header button:first-of-type::after,
+.overview-session::after {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin: 0 3px 2px 7px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.overview-entry::after { transform: rotate(45deg); }
+.session-overview {
+  width: min(280px, 100% - 16px);
+  border-radius: 14px;
+  padding: 4px 6px 6px;
+}
+.session-overview header {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+  padding: 0 0 3px 8px;
+  border-bottom: 1px solid var(--rule);
+  margin-bottom: 3px;
+}
+.session-overview header strong {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  font-weight: 600;
+}
+.session-overview button {
+  background: transparent;
+  border: 0;
+  padding: 5px 8px;
+  min-height: 30px;
+  border-radius: 8px;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+.session-overview header button { font-size: 12px; }
+.session-overview header button:first-of-type { padding-inline: 4px; }
+.session-overview p { margin: 10px 8px; color: var(--muted); }
+.session-overview .overview-close {
+  position: relative;
+  width: 30px;
+  color: var(--muted);
+}
+.overview-close::before,
+.overview-close::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 1px);
+  left: 8px;
+  width: 14px;
+  height: 1.5px;
+  background: currentColor;
+  border-radius: 1px;
+  transform: rotate(45deg);
+}
+.overview-close::after { transform: rotate(-45deg); }
+.session-overview .overview-session {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 35px;
+  padding-block: 3px;
+  color: var(--muted);
+  text-align: left;
+  white-space: nowrap;
+}
+.overview-session span { font-size: 12px; }
+.overview-session :is(strong, small, span:first-child) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.overview-session span:first-child { min-width: 40px; max-width: 82px; }
+.overview-session strong {
+  flex: 1;
+  color: var(--ink);
+  font-weight: 600;
+}
+.overview-session > small { max-width: 72px; font-size: 11px; font-family: Consolas, monospace; }
+.overview-session[data-phase="waiting_input"] span:last-child { color: var(--accent); font-weight: 600; }
+.overview-session span small {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1;
+  font-weight: 400;
+  text-align: center;
+}
+.overview-session::after { margin: 0 1px 0 0; }
+.overview-entry:hover, .session-overview button:hover { background: var(--tonal); }
+.overview-entry:focus-visible, .session-overview button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}

@@ -21,14 +21,16 @@ export async function returnToCodex(sessionId: string): Promise<void> {
 }
 
 /** 宿主会话 ID 只在对应来源内唯一。旧事件缺少来源时回到普通看板。 */
-export interface WaitingTarget {
+export interface SessionTarget {
   clientId: string;
   sourceId: string;
   host: string;
   sessionId: string;
+  phase?: "waiting_input" | "thinking" | "working";
+  selectionId?: string;
 }
 
-export function waitingTarget(payload: Record<string, unknown>): WaitingTarget | undefined {
+export function waitingTarget(payload: Record<string, unknown>): SessionTarget | undefined {
   const { clientId, sourceId, host, sessionId } = payload;
   if (typeof clientId === "string" && clientId && typeof sourceId === "string" && sourceId &&
       typeof host === "string" && host && typeof sessionId === "string" && sessionId) {
@@ -37,9 +39,10 @@ export function waitingTarget(payload: Record<string, unknown>): WaitingTarget |
   return undefined;
 }
 
-export function findWaitingSession(sources: SessionObservationSource[], target: WaitingTarget) {
+export function findCurrentSession(sources: SessionObservationSource[], target: SessionTarget) {
   const source = sources.find(row => row.clientId === target.clientId && row.sourceId === target.sourceId);
   return source?.connected ? source.sessions.find(session =>
     (session.host ?? source.host ?? "dsh") === target.host && session.sessionId === target.sessionId &&
-    session.phase === "waiting_input") : undefined;
+    session.phase === (target.phase ?? "waiting_input") &&
+    (!target.selectionId || session.selectionId === target.selectionId)) : undefined;
 }
