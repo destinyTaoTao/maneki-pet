@@ -94,6 +94,60 @@ describe("pet interaction native bridge", () => {
     expect(context.getImageData).toHaveBeenCalledTimes(4);
   });
 
+  it("循环视频按解码帧复用轮廓，换源、隐藏后重新取样，命中控件和按下状态仍实时更新", async () => {
+    const video = { paused: false, readyState: 4, currentSrc: "blob:cat", videoWidth: 320, videoHeight: 320 };
+    Object.assign(pet, { querySelector: (selector: string) => selector === "video" ? video : null });
+    let timestamp = 0;
+    const close = vi.fn();
+    vi.stubGlobal("VideoFrame", class { timestamp = timestamp; close = close; });
+    const drawImage = vi.fn();
+    Object.assign(context, { drawImage });
+    const pixels = new Uint8ClampedArray(MASK_SIZE * MASK_SIZE * 4);
+    pixels[3] = 255;
+    context.getImageData.mockReturnValueOnce({ data: pixels });
+    interaction = await attach(); await settle();
+    expect(lastMap().mask[0]).toBe(1);
+    timestamp = 33_000;
+    timer(); await settle();
+    expect(lastMap().mask[0]).toBe(0);
+    timestamp = 0;
+    controls = [pet as unknown as HTMLElement];
+    pointer("pointerdown", 4); await settle();
+    expect(lastMap().mask[0]).toBe(1);
+    expect(lastMap().pressed).toBe(true);
+    expect(native.invoke.mock.lastCall?.[1].map.controls).toHaveLength(1);
+    expect(drawImage).toHaveBeenCalledTimes(2);
+    expect(drawImage.mock.calls[0]?.[0]).toBe(video);
+    video.currentSrc = "blob:dragon";
+    timer(); await settle();
+    expect(lastMap().mask[0]).toBe(0);
+    expect(context.getImageData).toHaveBeenCalledTimes(3);
+    interaction.setWindowVisible(false);
+    interaction.setWindowVisible(true);
+    expect(context.getImageData).toHaveBeenCalledTimes(4);
+    expect(close).toHaveBeenCalledTimes(9);
+  });
+
+  it("采样中途换帧或读不到时间戳时不复用错帧，也不报告轮廓故障", async () => {
+    const video = { paused: false, readyState: 4, currentSrc: "blob:cat", videoWidth: 320, videoHeight: 320 };
+    Object.assign(pet, { querySelector: (selector: string) => selector === "video" ? video : null });
+    let timestamp = 0;
+    vi.stubGlobal("VideoFrame", class {
+      timestamp = timestamp;
+      constructor() { if (timestamp < 0) throw new Error("unsupported"); }
+      close() {}
+    });
+    Object.assign(context, { drawImage: vi.fn().mockImplementationOnce(() => { timestamp = 33_000; }) });
+    interaction = await attach(); await settle();
+    timestamp = 0;
+    timer(); timer();
+    expect(context.getImageData).toHaveBeenCalledTimes(2);
+    timestamp = -1;
+    timer(); timer();
+    expect(context.getImageData).toHaveBeenCalledTimes(4);
+    expect(unavailable).not.toHaveBeenCalled();
+  });
+
   it("隐藏时停掉采样并丢弃拖动，恢复立即提交全新轮廓，取消后不再启动", async () => {
     interaction = await attach(); await settle();
     pointer("pointerdown", 5); await settle();

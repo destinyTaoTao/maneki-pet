@@ -310,6 +310,8 @@ body,
   text-align: left;
   white-space: nowrap;
 }
+/* 目录消歧或“已看”更新会替换文案，按下和松开始终交给同一个会话按钮。 */
+.overview-session > * { pointer-events: none; }
 .overview-session span { font-size: 12px; }
 .overview-session :is(strong, small, span:first-child) {
   overflow: hidden;

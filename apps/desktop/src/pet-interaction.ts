@@ -4,6 +4,21 @@ import { MASK_SIZE, containRect, packAlphaMask, type InteractionRect } from "./i
 
 interface RegionStatus { unavailable: boolean; overPet: boolean; overControls: boolean }
 
+// 当前内置空闲片段共 108 帧。长片段达到上限后仍按原方式采样。
+const MAX_VIDEO_MASKS = 128;
+
+function frameTimestamp(video: HTMLVideoElement): number | undefined {
+  if (typeof VideoFrame !== "function" || video.seeking || video.readyState < 2) return;
+  try {
+    const frame = new VideoFrame(video);
+    try { return frame.timestamp; }
+    finally { frame.close(); }
+  } catch {
+    // 部分 WebView 虽有 VideoFrame，但不支持从该视频取帧。轮廓仍可从画布读取。
+    return undefined;
+  }
+}
+
 export interface PetInteraction {
   setWindowVisible(visible: boolean): void;
   dispose(): void;
@@ -40,6 +55,8 @@ export async function attachPetInteraction(
   let last = "";
   let lastSent = 0;
   let cached: { media: HTMLVideoElement | HTMLImageElement; frame: string; mask: number[] } | undefined;
+  let videoSource: string | undefined;
+  const videoMasks = new Map<number, number[]>();
   let reported = false;
   const unavailable = (): void => { if (!reported) { reported = true; onUnavailable(); } };
   const send = (payload: string): void => {
@@ -71,6 +88,14 @@ export async function attachPetInteraction(
     else if (picture?.complete && picture.naturalWidth) frame = picture.currentSrc + picture.style.transform;
     if (media && cached?.media === media && cached.frame === frame) return cached.mask;
     cached = undefined;
+    // 播放器复用 video 元素，但每次加载都会生成新的、已校验的 Blob URL。
+    if (videoSource !== video?.currentSrc) {
+      videoMasks.clear();
+      videoSource = video?.currentSrc;
+    }
+    const timestamp = video && !video.paused && videoSource?.startsWith("blob:") ? frameTimestamp(video) : undefined;
+    const found = timestamp === undefined ? undefined : videoMasks.get(timestamp);
+    if (found) return found;
     context.clearRect(0, 0, MASK_SIZE, MASK_SIZE);
     if (video && video.readyState >= 2) {
       const fit = containRect(MASK_SIZE, MASK_SIZE, video.videoWidth, video.videoHeight);
@@ -90,6 +115,10 @@ export async function attachPetInteraction(
     }
     const mask = packAlphaMask(context.getImageData(0, 0, MASK_SIZE, MASK_SIZE).data);
     if (media && frame !== undefined) cached = { media, frame, mask };
+    // 仍用原视频绘制，避免 VideoFrame 的缩放改变透明边缘。跨帧的读回不写入缓存。
+    if (video && timestamp !== undefined && videoMasks.size < MAX_VIDEO_MASKS && frameTimestamp(video) === timestamp) {
+      videoMasks.set(timestamp, mask);
+    }
     return mask;
   };
   const update = (): void => {
@@ -100,6 +129,7 @@ export async function attachPetInteraction(
     } catch {
       // 无法读取 alpha 时清除旧轮廓，控件仍可由托盘“显示”恢复。
       cached = undefined;
+      videoMasks.clear();
       canvas.width = MASK_SIZE;
       mask = new Array<number>(MASK_SIZE * MASK_SIZE / 8).fill(0);
       unavailable();
@@ -135,6 +165,7 @@ export async function attachPetInteraction(
     pressedPointer = undefined;
     queued = undefined;
     cached = undefined;
+    videoMasks.clear();
     last = "";
     if (visible()) {
       update();
@@ -152,6 +183,7 @@ export async function attachPetInteraction(
     closed = true;
     clearInterval(timer);
     cached = undefined;
+    videoMasks.clear();
     stopHover(); stopShow();
     document.removeEventListener("visibilitychange", visibility);
     document.removeEventListener("pointerdown", down, true);

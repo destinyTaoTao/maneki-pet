@@ -5,7 +5,8 @@ param(
     [ValidateRange(1, 2147483647)] [int] $DesktopId,
     [ValidateRange(1, 2147483647)] [int] $RuntimeId,
     [ValidateRange(0, 604800)] [int] $DurationSeconds = 0,
-    [ValidateRange(2, 3600)] [int] $IntervalSeconds = 30
+    [ValidateRange(2, 3600)] [int] $IntervalSeconds = 30,
+    [switch] $WebViewBreakdown
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,9 +22,37 @@ function Find-ManekiRoot($Processes, $Name, $RequestedId, $Option) {
     return $matchesFound[0]
 }
 
+# 只为树内新出现的 WebView2 实例查询角色。后一次查询的进程可能已退出或换代，
+# 此时仍按原快照计入 Other。缓存和输出都不保存命令行。
+function Get-WebViewRoles($WebViews, $PreviousRoles) {
+    $roles = @{}
+    $missing = foreach ($view in $WebViews) {
+        $key = "$($view.ProcessId)/$($view.CreationDate.Ticks)"
+        if ($PreviousRoles.ContainsKey($key)) {
+            $roles[$key] = $PreviousRoles[$key]
+        } else {
+            $roles[$key] = 'Other'
+            "ProcessId = $($view.ProcessId)"
+        }
+    }
+    if ($missing) {
+        $filter = "Name = 'msedgewebview2.exe' AND (" + ($missing -join ' OR ') + ')'
+        $details = Get-CimInstance -ClassName Win32_Process -Filter $filter -Property ProcessId, CreationDate, CommandLine
+        foreach ($detail in $details) {
+            $key = "$($detail.ProcessId)/$($detail.CreationDate.Ticks)"
+            if (!$roles.ContainsKey($key) -or !$detail.CommandLine) { continue }
+            if ($detail.CommandLine -notmatch '(?:^|\s)"?--type=([^\s"]+)') { $roles[$key] = 'Browser' }
+            elseif ($Matches[1] -eq 'gpu-process') { $roles[$key] = 'Gpu' }
+            elseif ($Matches[1] -eq 'renderer') { $roles[$key] = 'Renderer' }
+        }
+    }
+    return $roles
+}
+
 $fields = 'Name', 'ProcessId', 'ParentProcessId', 'CreationDate', 'PrivatePageCount', 'KernelModeTime', 'UserModeTime'
 $cores = [Environment]::ProcessorCount
 $roots = @()
+$roles = @{}
 $previous = $null
 $clock = [Diagnostics.Stopwatch]::new()
 do {
@@ -54,6 +83,11 @@ do {
         }
     } while ($count -ne $tree.Count)
 
+    if ($WebViewBreakdown) {
+        $views = $tree.Values | Where-Object { $_.Name -eq 'msedgewebview2.exe' }
+        $roles = Get-WebViewRoles $views $roles
+        $byRole = [ordered]@{ Browser = 0; Gpu = 0; Renderer = 0; Other = 0 }
+    }
     $total = $desktop = $runtime = $webview = $ticks = $runtimeCount = 0
     $members = foreach ($item in $tree.Values) {
         if ($null -in @($item.PrivatePageCount, $item.KernelModeTime, $item.UserModeTime)) {
@@ -62,12 +96,16 @@ do {
         $bytes = [long]$item.PrivatePageCount
         $total += $bytes
         $ticks += [long]$item.KernelModeTime + [long]$item.UserModeTime
+        $key = "$($item.ProcessId)/$($item.CreationDate.Ticks)"
         switch ($item.Name) {
             'maneki-desktop.exe' { $desktop += $bytes }
             'maneki-runtime.exe' { $runtime += $bytes; $runtimeCount++ }
-            'msedgewebview2.exe' { $webview += $bytes }
+            'msedgewebview2.exe' {
+                $webview += $bytes
+                if ($WebViewBreakdown) { $byRole[$roles[$key]] += $bytes }
+            }
         }
-        "$($item.ProcessId)/$($item.CreationDate.Ticks)"
+        $key
     }
     $identity = ($members | Sort-Object) -join ','
     $cpu = $null
@@ -78,7 +116,7 @@ do {
             $cpu = [math]::Round(100 * ($ticks - $previous.ticks) / [TimeSpan]::TicksPerSecond / $span / $cores, 3)
         }
     }
-    [pscustomobject]@{
+    $sample = [ordered]@{
         ElapsedSeconds = [math]::Round($time, 3)
         Processes = $tree.Count
         TotalMiB = [math]::Round($total / 1MB, 3)
@@ -88,6 +126,12 @@ do {
         RuntimeProcesses = $runtimeCount
         CpuPercent = $cpu
     }
+    if ($WebViewBreakdown) {
+        foreach ($role in $byRole.Keys) {
+            $sample["WebView2$($role)MiB"] = [math]::Round($byRole[$role] / 1MB, 3)
+        }
+    }
+    [pscustomobject]$sample
     if ($time -ge $DurationSeconds) { break }
     $previous = @{ time = $time; ticks = $ticks; identity = $identity }
     # 以起点对齐采样间隔，跨过的时间段不密集补采。

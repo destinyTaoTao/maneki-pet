@@ -1,5 +1,5 @@
 import { observationHostLabel, type PetState, type SessionObservationSource } from "@maneki-pet/core";
-import { button, el } from "./panel-elements.js";
+import { button, el, syncChildren } from "./panel-elements.js";
 import { sessionBoard, sessionLocation } from "./session-board.js";
 import { isCodexSession, type SessionTarget } from "./session-return.js";
 import { assistantText } from "./assistant-text.js";
@@ -76,7 +76,7 @@ export function createSessionOverview(deps: {
   let request: AbortController | undefined;
   let openedAt: number | undefined;
   let dirty = false;
-  let rendered: string | undefined;
+  let rendered: { choice: HTMLButtonElement; name: HTMLElement; signature: string }[] = [];
   let runningSince: number | undefined;
   let available = false;
   let empty = false;
@@ -110,36 +110,47 @@ export function createSessionOverview(deps: {
       board.setAttribute("aria-label", `${t.openWatchdog}，${link}`);
     }
     deps.presented(items.map(item => item.target));
-    // 其他会话的更新不重建按钮，避免打断读屏、按下中的点击或键盘焦点。
-    const signature = JSON.stringify([deps.canReturn(), items]);
-    if (rendered === signature) return;
-    rendered = signature;
     const focused = list.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.key : undefined;
-    const names = items.map(item => el("strong", item.project));
+    const canReturn = deps.canReturn();
     const nodes = items.map((item, index) => {
+      const previous = rendered[index];
+      const signature = JSON.stringify([canReturn, item]);
+      if (previous?.signature === signature) return previous;
       const { target, project, host, identifier, origin, phase, seen } = item;
-      const direct = deps.canReturn() && isCodexSession(target.host, target.sessionId);
-      const choice = button("", () => deps.locate(target));
+      const direct = canReturn && isCodexSession(target.host, target.sessionId);
+      const key = JSON.stringify(target);
+      // 同一位置只保留同一目标。换行或换轮次时，按下中的点击不能转到新目标。
+      const choice = previous?.choice.dataset.key === key ? previous.choice : button("", () => deps.locate(target));
       choice.className = "overview-session";
       choice.dataset.phase = target.phase;
-      choice.dataset.key = JSON.stringify(target);
+      choice.dataset.key = key;
       choice.title = [host, project, target.sessionId, origin, phase, seen && t.overviewSeen,
         direct ? assistantText.returnToCodex : t.viewSession].filter(Boolean).join(" · ");
       choice.setAttribute("aria-label", choice.title);
-      choice.append(el("span", host), names[index]!);
+      const name = el("strong", project);
+      choice.replaceChildren(el("span", host), name);
       if (identifier) choice.append(el("small", identifier));
       const status = el("span", phase);
       if (seen) status.append(el("small", t.overviewSeen));
       choice.append(status);
-      return choice;
+      return { choice, name, signature };
     });
-    list.replaceChildren(...(nodes.length ? nodes : [el("p", t.overviewEmpty)]));
+    if (nodes.length && nodes.length === rendered.length && nodes.every((node, i) => node === rendered[i])) return;
+    syncChildren(list, nodes.length ? nodes.map(node => node.choice) : [el("p", t.overviewEmpty)]);
+    rendered = nodes;
+    const names = nodes.map(({ name }, index) => {
+      const project = items[index]!.project;
+      if (name.textContent !== project) name.textContent = project;
+      return name;
+    });
     const [first, second] = names;
     if (first?.textContent && second?.textContent && first.textContent !== second.textContent &&
         names.some(name => name.scrollWidth > name.clientWidth)) {
       [first.textContent, second.textContent] = distinguish(first.textContent, second.textContent);
     }
-    if (focused) (nodes.find(n => n.dataset.key === focused) ?? collapse).focus({ preventScroll: true });
+    if (focused && !list.contains(document.activeElement)) {
+      (nodes.find(n => n.choice.dataset.key === focused)?.choice ?? collapse).focus({ preventScroll: true });
+    }
   }
 
   async function refresh(): Promise<void> {
@@ -159,7 +170,7 @@ export function createSessionOverview(deps: {
         catch {
           if (current.signal.aborted) return;
           if (dirty) continue;
-          rendered = undefined;
+          rendered = [];
           if (list.contains(document.activeElement)) collapse.focus();
           count.textContent = t.overviewFailed;
           board.textContent = t.overviewMore(0, false);
@@ -194,7 +205,7 @@ export function createSessionOverview(deps: {
     openedAt = undefined;
     request?.abort();
     request = undefined;
-    rendered = undefined;
+    rendered = [];
     root.hidden = true;
     list.replaceChildren();
     entry.setAttribute("aria-expanded", "false");
