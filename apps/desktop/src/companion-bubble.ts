@@ -7,7 +7,7 @@ export interface WaitingBubble {
   activate(): void;
   others: { label: string; activate(): void } | undefined;
 }
-interface BubbleValue {
+export interface BubbleValue {
   utteranceId: string;
   text: string;
   mode: "automatic" | "manual" | "important" | "external" | "usage";

@@ -11,11 +11,12 @@ import * as runtime from "./runtime-client.js";
 import { isTauriRuntime } from "./window-drag.js";
 import { canReturnToCodex, isCodexSession, returnToCodex, findCurrentSession, type SessionTarget } from "./session-return.js";
 import { observationHostLabel, sessionPhaseText } from "@maneki-pet/core";
-import { button, el } from "./panel-elements.js";
+import { button, el, syncChildren } from "./panel-elements.js";
 import { createHostConnections } from "./host-connections.js";
 import { createUsagePanel } from "./usage-panel.js";
 import type { UsageAlertSettings } from "./usage-card.js";
 import type { UsageProvider } from "./usage-alerts.js";
+import { canShareEventStream, type RuntimeEventHub } from "./runtime-events.js";
 import "./assistant.css";
 import "./pet-settings.css";
 
@@ -23,6 +24,9 @@ type Tab = "sessions" | "agenda" | "settings";
 type View = Tab | "usage";
 export type AssistantTarget = View | "command" | "codex-usage" | "claude-usage";
 interface SessionControls {
+  card: HTMLElement;
+  signature: string;
+  updateLocation(location: ReturnType<typeof sessionLocation>): void;
   primary: HTMLButtonElement;
   ack: HTMLButtonElement | undefined;
   more: HTMLDetailsElement;
@@ -64,6 +68,7 @@ export function createAssistantPanel(
   usageAlerts?: Record<UsageProvider, UsageAlertSettings>,
   music?: MusicDance,
   pet?: { wardrobe: HTMLElement; stopPreview(): void; onLayout?(compact: boolean): void },
+  events?: RuntimeEventHub,
 ) {
   let token: string | undefined;
   let snapshot: AssistantSnapshot | undefined;
@@ -73,6 +78,7 @@ export function createAssistantPanel(
   let connecting: Promise<void> | undefined;
   let startup: Promise<boolean> | undefined;
   let stopEvents: (() => void) | undefined;
+  let usingSharedEvents = false;
   let eventGeneration = 0;
   let refreshing: { controller: AbortController; full: boolean; again: boolean; done: Promise<void> } | undefined;
   let snapshotRevision = 0;
@@ -82,7 +88,7 @@ export function createAssistantPanel(
   let selectedWait: SessionTarget | undefined;
   let focusRequested: "primary" | "copy" | undefined;
   let otherSessions: HTMLDetailsElement | undefined;
-  const sessionControls = new Map<string, SessionControls>();
+  let sessionControls = new Map<string, SessionControls>();
   let companionAvailability: string | null = null;
 
   const header = el("header");
@@ -518,14 +524,13 @@ export function createAssistantPanel(
     if (active !== close) focusRequested = undefined;
     const previous = active && [...sessionControls].find(([, row]) =>
       active === row.primary || active === row.ack || row.more.contains(active));
-    const openMenus = new Set([...sessionControls].filter(([, row]) => row.more.open).map(([key]) => key));
-    const othersOpen = otherSessions?.open ?? false;
     const otherSummaryFocused = active && active === otherSessions?.firstElementChild;
-    sessionControls.clear();
-    otherSessions = undefined;
-    view.replaceChildren();
+    const prior = sessionControls;
+    sessionControls = new Map();
+    const content: HTMLElement[] = [];
+    const others: HTMLElement[] = [];
     const last = !unavailable && snapshot?.observationReport;
-    if (last && !selectedWait) view.append(el("small", `${t.lastObservation} ${observationHostLabel[last.host]} · ${new Date(last.receivedAt).toLocaleString("zh-CN")}`));
+    if (last && !selectedWait) content.push(el("small", `${t.lastObservation} ${observationHostLabel[last.host]} · ${new Date(last.receivedAt).toLocaleString("zh-CN")}`));
     const sources = unavailable ? [] : snapshot?.observations ?? [];
     const selected = selectedWait && findCurrentSession(sources, selectedWait);
     const { rows, visible, waiting, active: running, partial } = sessionBoard(sources, selected);
@@ -538,32 +543,49 @@ export function createAssistantPanel(
     }
     if (unavailable) {
       if (previous || otherSummaryFocused || active === firstHost || active === addHost) close.focus();
-      view.append(el("p", t.sessionsUnavailable));
+      otherSessions = undefined;
+      view.replaceChildren(el("p", t.sessionsUnavailable));
       return;
     }
     if (selectedWait && !selected && snapshot) {
-      view.append(el("p", selectedWait.phase && selectedWait.phase !== "waiting_input" ? t.sessionChanged : t.waitingGone));
+      content.push(el("p", selectedWait.phase && selectedWait.phase !== "waiting_input" ? t.sessionChanged : t.waitingGone));
     }
     if (!rows.length) {
       if (focusRequested && snapshot) {
         close.focus();
         focusRequested = undefined;
       }
-      if (!snapshot) view.append(el("p", t.loading));
+      if (!snapshot) content.push(el("p", t.loading));
     }
     if (selected && visible.length > 1) {
-      otherSessions = el("details");
-      otherSessions.open = othersOpen;
-      otherSessions.append(el("summary", t.otherSessions(visible.length - 1)));
-    }
+      otherSessions ??= el("details");
+      const summary = (otherSessions.firstElementChild as HTMLElement | null) ?? el("summary");
+      const label = t.otherSessions(visible.length - 1);
+      if (summary.textContent !== label) summary.textContent = label;
+      others.push(summary);
+    } else otherSessions = undefined;
     for (const row of visible) {
       const { source, session, host } = row;
+      const { clientId, sourceId } = source;
+      const key = JSON.stringify([clientId, sourceId, host, session.sessionId]);
+      const old = prior.get(key);
+      const dest = otherSessions && session !== selected ? others : content;
+      const canReturn = source.connected && codexReturnAvailable && isCodexSession(host, session.sessionId);
+      const location = sessionLocation(row, rows);
+      // 包含操作所用的序号和选择标识。来源、轮次、分组或位置变化时不能沿用旧按钮闭包。
+      const signature = JSON.stringify([dest === others, dest.length, session === selected, source.connected,
+        canReturn, session]);
+      if (old?.signature === signature) {
+        old.updateLocation(location);
+        sessionControls.set(key, old);
+        dest.push(old.card);
+        continue;
+      }
       const card = el("article");
       card.dataset.phase = source.connected ? session.phase : "offline";
       const hostName = observationHostLabel[host];
       const phase = sessionPhaseText[session.phase];
-      const { project: projectLabel, identifier: idLabel, origin } = sessionLocation(row, rows);
-      const project = el("strong", projectLabel);
+      const project = el("strong");
       const hostLabel = el("small", hostName);
       hostLabel.className = "session-host";
       project.className = "session-project";
@@ -573,12 +595,22 @@ export function createAssistantPanel(
         question.className = "session-summary";
         card.append(question);
       }
-      if (idLabel) {
-        const identifier = el("small", `${t.sessionIdentifier} ${idLabel}`);
-        identifier.title = session.sessionId;
-        card.append(identifier);
+      const identifier = el("small");
+      identifier.title = session.sessionId;
+      const origin = el("small");
+      card.append(identifier, origin);
+      // 其他同名会话的进出会改变消歧文案和复制内容，操作目标不变。
+      let copyText = "";
+      function updateLocation(next: ReturnType<typeof sessionLocation>): void {
+        const label = next.identifier ? `${t.sessionIdentifier} ${next.identifier}` : "";
+        if (project.textContent !== next.project) project.textContent = next.project;
+        if (identifier.textContent !== label) identifier.textContent = label;
+        if (origin.textContent !== next.origin) origin.textContent = next.origin;
+        identifier.hidden = !label;
+        origin.hidden = !next.origin;
+        copyText = [hostName, session.projectName && next.project, session.sessionId, next.origin].filter(Boolean).join(" / ");
       }
-      if (origin) card.append(el("small", origin));
+      updateLocation(location);
       const context = el("div");
       context.className = "session-context";
       const state = el("span", source.connected ? phase : [t.offline, phase].join(" · "));
@@ -586,7 +618,7 @@ export function createAssistantPanel(
       const meta = el("small", new Date(session.observedAt).toLocaleString("zh-CN"));
       meta.title = session.sessionId;
       const copy = button(t.copyLocation, () => void perform(async () => {
-        await navigator.clipboard.writeText([hostName, session.projectName && projectLabel, session.sessionId, origin].filter(Boolean).join(" / "))
+        await navigator.clipboard.writeText(copyText)
           .catch(() => { throw new AssistantClientError("observation_copy_failed"); });
         notice.textContent = t.locationCopied;
       }));
@@ -597,7 +629,7 @@ export function createAssistantPanel(
           void perform(async () => {
             try {
               await localCall(token!, `/observations/${action}`, {
-                clientId: source.clientId, sourceId: source.sourceId, host,
+                clientId, sourceId, host,
                 sessionId: session.sessionId, sequence: session.sequence,
                 ...(session.selectionId ? { selectionId: session.selectionId } : {}),
               });
@@ -606,7 +638,6 @@ export function createAssistantPanel(
         });
         return control;
       }
-      const canReturn = source.connected && codexReturnAvailable && isCodexSession(host, session.sessionId);
       const primary = canReturn ? button(t.returnToCodex, () => void perform(async () => {
         try { await returnToCodex(session.sessionId); }
         catch {
@@ -624,8 +655,7 @@ export function createAssistantPanel(
       if (ack) actions.append(ack);
       if (session.acknowledged && card.dataset.phase === "waiting_input") actions.append(el("small", t.acknowledgedWait));
       const more = el("details");
-      const key = JSON.stringify([source.clientId, source.sourceId, host, session.sessionId]);
-      more.open = openMenus.has(key);
+      more.open = old?.more.open ?? false;
       more.append(el("summary", t.moreActions));
       if (canReturn) more.append(copy);
       const dismiss = observationButton(t.dismissObservation, "dismiss");
@@ -633,12 +663,16 @@ export function createAssistantPanel(
       actions.append(more);
       context.append(meta);
       card.append(context, actions);
-      sessionControls.set(key, { primary, ack, more, copy, dismiss });
-      if (otherSessions && session !== selected) otherSessions.append(card);
-      else view.append(card);
+      sessionControls.set(key, { card, signature, updateLocation, primary, ack, more, copy, dismiss });
+      dest.push(card);
       if (selected === session) card.dataset.selected = "true";
     }
-    if (otherSessions) view.append(otherSessions);
+    if (otherSessions) {
+      syncChildren(otherSessions, others);
+      content.push(otherSessions);
+    }
+    if (partial) content.push(el("p", t.partialSessions));
+    syncChildren(view, content);
     if (tab === "sessions" && !host.hidden) {
       const first = sessionControls.values().next().value;
       if (focusRequested && snapshot) {
@@ -658,7 +692,6 @@ export function createAssistantPanel(
         else current.primary.focus();
       } else if (otherSummaryFocused) (otherSessions?.firstElementChild as HTMLElement | null)?.focus();
     }
-    if (partial) view.append(el("p", t.partialSessions));
   }
 
   const settings = views.get("settings")!;
@@ -1012,7 +1045,7 @@ export function createAssistantPanel(
       token = await assistantToken(create);
       if (disposed) return;
       const generation = ++eventGeneration;
-      const stop = await runtime.connectEvents(token, (event) => {
+      const onEvent = (event: runtime.RuntimeEvent) => {
         if (generation !== eventGeneration) return;
         companion.onEvent(event);
         if (event.kind === "assistant.reminder" && typeof event.payload.body === "string") onReminder(event.payload.body);
@@ -1021,7 +1054,8 @@ export function createAssistantPanel(
           void refresh(event.kind === "assistant.observations_changed" ? "sessions" : "all").catch(showError);
         }
         if (!host.hidden && tab === "settings" && event.kind === "dnd.changed") void refreshSettings().catch(showError);
-      }, (connected) => {
+      };
+      const onStateChange = (connected: boolean) => {
         if (generation !== eventGeneration) return;
         if (!connected) {
           invalidateSessions();
@@ -1029,9 +1063,36 @@ export function createAssistantPanel(
           companion.onDisconnected();
         }
         else if (!host.hidden) void refreshVisible().catch(showError);
-      }, (ready) => {
+      };
+      const onReady = (ready: runtime.WsReady) => {
         if (generation === eventGeneration) companion.onReady(ready);
-      });
+      };
+      const share = events
+        ? await localCall<{ scopes?: unknown }>(token, "/identity")
+            .then((identity) => canShareEventStream(identity?.scopes))
+            .catch(() => false)
+        : false;
+      if (disposed || generation !== eventGeneration) return;
+      if (events && share) {
+        const unsubscribe = events.subscribe({ onEvent, onStateChange, onReady });
+        usingSharedEvents = true;
+        try {
+          await events.attach(token, "assistant");
+        } catch (error) {
+          unsubscribe();
+          usingSharedEvents = false;
+          throw error;
+        }
+        if (disposed || generation !== eventGeneration) {
+          unsubscribe();
+          usingSharedEvents = false;
+        } else {
+          stopEvents = unsubscribe;
+        }
+        return;
+      }
+      usingSharedEvents = false;
+      const stop = await runtime.connectEvents(token, onEvent, onStateChange, onReady);
       if (disposed || generation !== eventGeneration) stop();
       else stopEvents = stop;
     })().finally(() => { connecting = undefined; });
@@ -1066,6 +1127,13 @@ export function createAssistantPanel(
       return assistantCall(token, path, body);
     },
     reconnectCompanion(): void {
+      if (usingSharedEvents && events) {
+        void (async () => {
+          await connecting?.catch(() => undefined);
+          if (!disposed) await events.reconnect();
+        })().catch(() => undefined);
+        return;
+      }
       eventGeneration++;
       stopEvents?.();
       stopEvents = undefined;
@@ -1153,6 +1221,8 @@ export function createAssistantPanel(
       sessionList.replaceChildren();
       todoList.replaceChildren();
       reminderList.replaceChildren();
+      partners.replaceChildren();
+      hosts.resetView();
     },
     dispose(): void {
       cancelRefresh();

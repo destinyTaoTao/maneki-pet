@@ -4,6 +4,7 @@ import { createMotionPicker } from "./pet-motion.js";
 import { createPetWardrobe, preferredPackOrder, petPortrait } from "./pet-wardrobe.js";
 import { AssistantClientError } from "./assistant-client.js";
 import { createSessionOverview } from "./session-overview.js";
+import { RuntimeEventHub } from "./runtime-events.js";
 import { connectEvents, getDnd } from "./runtime-client.js";
 
 const { call, local, credential, invokeNative } = vi.hoisted(() => ({
@@ -35,6 +36,8 @@ class PanelNode extends EventTarget {
 
   append(...children: PanelNode[]) { this.children.push(...children); }
   replaceChildren(...children: PanelNode[]) { this.children = children; }
+  replaceChild(child: PanelNode, old: PanelNode) { this.children.splice(this.children.indexOf(old), 1, child); }
+  removeChild(child: PanelNode) { this.children.splice(this.children.indexOf(child), 1); }
   setAttribute(key: string, value: string) { this.attributes[key] = value; }
   get firstElementChild() { return this.children[0]; }
   contains(node: PanelNode) { return this.all().includes(node); }
@@ -977,6 +980,46 @@ it("已取消的概览不触发配对，定位期间离开也不再读取会话"
   } finally { pairing.resolve("local-token"); panel.dispose(); }
 });
 
+it.each([false, true])("看板的其他会话更新不中断待答操作，换轮次后使用新选择标识（定位 %s）", async selected => {
+  const target = { ...codexTarget, phase: "waiting_input" } as const;
+  const data = sessionData("waiting_input");
+  Object.assign(data.observations[0]!.sessions[0]!, { projectParent: "开发" });
+  const other = { sessionId: "b", projectName: "项目", projectParent: "设计", phase: "working", observedAt: 110 };
+  const dsh = { host: "dsh", sourceId: "dsh", clientId: "second", connected: true, sessions: [other] };
+  call.mockImplementation(async () => structuredClone({ ...data, observations: [...data.observations, dsh] }));
+  invokeNative.mockImplementation(async command => command === "can_return_to_codex");
+  const { host, panel } = setup();
+  const cards = () => host.all().filter(n => n.dataset.phase);
+  const ack = () => cards()[0]!.all().find(n => n.textContent === "我看到了")!;
+  try {
+    await panel.open("sessions", selected ? target : undefined);
+    const held = ack();
+    held.focus();
+    other.phase = "thinking";
+    pushChange();
+    await vi.waitFor(() => expect(cards()[1]?.dataset.phase).toBe("thinking"));
+    expect(ack()).toBe(held);
+    expect(document.activeElement).toBe(held);
+    const project = () => cards()[0]!.all().find(n => n.className === "session-project")!.textContent;
+    expect(project()).toBe("开发/项目");
+    dsh.sessions = [];
+    pushChange();
+    await vi.waitFor(() => expect(project()).toBe("项目"));
+    expect(ack()).toBe(held);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    cards()[0]!.all().find(n => n.textContent === "复制定位信息")!.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(`Codex / 项目 / ${target.sessionId}`));
+    Object.assign(data.observations[0]!.sessions[0]!, { selectionId: "round-2", sequence: 2 });
+    pushChange();
+    await vi.waitFor(() => expect(ack()).not.toBe(held));
+    expect(cards()[0]!.dataset.selected).toBeUndefined();
+    ack().dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(local).toHaveBeenCalledWith("local-token", "/observations/ack",
+      expect.objectContaining({ sessionId: target.sessionId, selectionId: "round-2", sequence: 2 })));
+  } finally { panel.dispose(); }
+});
+
 it("看板刷新合并快照，迟到的待答或断线前的请求不会抢焦点或恢复旧卡片", async () => {
   const { host, panel } = setup();
   const stale = pendingResult(), current = pendingResult(), dropped = pendingResult();
@@ -1096,6 +1139,38 @@ it("概览关闭即停止读取；重开不接收上次响应，等待解除后�
   expect(read).not.toHaveBeenCalled();
 });
 
+it("按住待答时其他会话更新或退出仍可一次定位，同一位置换了目标则废弃旧按钮", async () => {
+  const codex = sessionData("waiting_input").observations[0]!;
+  const other = { sessionId: "b", phase: "working", projectName: "项目", projectParent: "设计", observedAt: 110 };
+  const dsh = { host: "dsh", clientId: "dsh", sourceId: "local", connected: true, sessions: [other] };
+  const locate = vi.fn();
+  const overview = createSessionOverview({
+    read: vi.fn().mockResolvedValue([codex, dsh]), canReturn: () => true, openBoard: vi.fn(),
+    locate, presented: vi.fn(), onToggle: vi.fn(),
+  });
+  const rows = () => (overview.root as unknown as PanelNode).all().filter(n => n.className === "overview-session");
+  overview.open();
+  await vi.waitFor(() => expect(rows()).toHaveLength(2));
+  const held = rows()[0]!;
+  held.focus();
+  other.phase = "thinking";
+  await overview.refresh();
+  expect(rows()[0]).toBe(held);
+  expect(rows()[1]!.dataset.phase).toBe("thinking");
+  expect(document.activeElement).toBe(held);
+  dsh.sessions = [];
+  await overview.refresh();
+  expect(rows()).toHaveLength(1);
+  expect(rows()[0]).toBe(held);
+  held.dispatchEvent(new Event("click"));
+  expect(locate).toHaveBeenCalledExactlyOnceWith({ ...codexTarget, phase: "waiting_input" });
+  Object.assign(codex.sessions[0]!, { selectionId: "round-2" });
+  await overview.refresh();
+  expect(rows()[0]).not.toBe(held);
+  expect(document.activeElement?.className).toBe("overview-close");
+  overview.close();
+});
+
 it("跨宿主同名项目显示各自的父目录，宿主能区分时不再拼接会话标识", async () => {
   const observations = ["codex", "dsh"].map((host, index) => ({
     host, clientId: host, sourceId: host, connected: true, sessions: [{
@@ -1168,4 +1243,72 @@ it("概览只显示在线优先项，同名同 ID 的不同客户端仍可区分
   expect(locate).toHaveBeenCalledWith({ host: "dsh", sourceId: "local", clientId: "other-client",
     sessionId: "same-id", phase: "waiting_input" });
   overview.close();
+});
+
+it("收起面板时清空已配对客户端卡片并折叠连接说明，避免隐藏树滞留节点", async () => {
+  local.mockImplementation(async (_token, path) => {
+    if (path === "/clients") {
+      return { clients: [{ clientId: "c-1", name: "orca-bot", scopes: ["express", "briefing"], revokedAt: null }] };
+    }
+    return {};
+  });
+  const { host, panel } = setup();
+  try {
+    await panel.open("settings");
+    host.all().find(n => n.textContent === "连接")!.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(host.all().some(n => n.textContent === "orca-bot")).toBe(true));
+    const guide = host.all().find(n => n.attributes["aria-controls"] === "dsh-guide")!;
+    guide.dispatchEvent(new Event("click"));
+    expect(guide.attributes["aria-expanded"]).toBe("true");
+    panel.close();
+    expect(host.all().some(n => n.textContent === "orca-bot")).toBe(false);
+    expect(guide.attributes["aria-expanded"]).toBe("false");
+  } finally { panel.dispose(); }
+});
+
+it("助手凭证具备 desktop 与 express 权限时升级共享事件中心为单连接，旧窄权限凭证自动回退独立连接", async () => {
+  const stopHub = vi.fn();
+  const hubConnect = vi.fn().mockResolvedValue(stopHub);
+  const hub = new RuntimeEventHub(hubConnect);
+  local.mockImplementation(async (_token, path) => {
+    if (path === "/identity") return { scopes: ["desktop", "assistant", "settings", "express", "briefing"] };
+    return { clients: [] };
+  });
+  const host = new PanelNode();
+  const panel = createAssistantPanel(
+    host as unknown as HTMLElement, () => undefined, () => undefined,
+    new PanelNode() as unknown as HTMLElement, companion, undefined, undefined, undefined, undefined, hub,
+  );
+  try {
+    await hub.attach("desktop-token", "desktop");
+    await panel.reuse();
+    expect(hub.tier).toBe("assistant");
+    expect(hubConnect).toHaveBeenCalledTimes(2);
+    expect(stopHub).toHaveBeenCalledOnce();
+    expect(connectEvents).not.toHaveBeenCalled();
+  } finally {
+    panel.dispose();
+    hub.dispose();
+  }
+
+  vi.mocked(connectEvents).mockClear();
+  const legacyHubConnect = vi.fn().mockResolvedValue(vi.fn());
+  const legacyHub = new RuntimeEventHub(legacyHubConnect);
+  local.mockImplementation(async (_token, path) => {
+    if (path === "/identity") return { scopes: ["assistant", "settings"] };
+    return { clients: [] };
+  });
+  const legacyPanel = createAssistantPanel(
+    new PanelNode() as unknown as HTMLElement, () => undefined, () => undefined,
+    new PanelNode() as unknown as HTMLElement, companion, undefined, undefined, undefined, undefined, legacyHub,
+  );
+  try {
+    await legacyHub.attach("desktop-token", "desktop");
+    await legacyPanel.reuse();
+    expect(legacyHub.tier).toBe("desktop");
+    expect(connectEvents).toHaveBeenCalledOnce();
+  } finally {
+    legacyPanel.dispose();
+    legacyHub.dispose();
+  }
 });

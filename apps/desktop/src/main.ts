@@ -25,6 +25,8 @@ import { canReturnToCodex, isCodexSession, waitingTarget, type SessionTarget } f
 import { createSessionOverview } from "./session-overview.js";
 import { WaitingNotices } from "./waiting-notices.js";
 import { CompanionBubble } from "./companion-bubble.js";
+import { createBubbleView } from "./bubble-view.js";
+import { RuntimeEventHub } from "./runtime-events.js";
 import { loadPack } from "./pack-assets.js";
 import { attachWindowDrag, isTauriRuntime } from "./window-drag.js";
 import { attachPetInteraction, type PetInteraction } from "./pet-interaction.js";
@@ -244,6 +246,7 @@ function closeAssistant(): void {
   petButton.focus();
   layout.request("closed");
 }
+const runtimeEvents = new RuntimeEventHub();
 const assistantPanel = createAssistantPanel(assistantHost, closeAssistant, showBubble, panel, {
   say: sayCompanion,
   onReady: ready => {
@@ -266,7 +269,7 @@ const assistantPanel = createAssistantPanel(assistantHost, closeAssistant, showB
   wardrobe: wardrobe.root,
   stopPreview: motion.stop,
   onLayout: compact => layout.request(compact ? "compact" : "panel"),
-});
+}, runtimeEvents);
 const overview = createSessionOverview({
   read: assistantPanel.readSessions,
   canReturn: () => codexLinksAvailable,
@@ -349,102 +352,32 @@ if(isTauriRuntime()){
   void invoke<boolean>("assistant_entry").then(open=>{if(open)void openAssistant().catch(()=>showBubble(uiText.runtimeUnavailable));});
 }
 
-// 媒体提示与真实会话共用一个位置。通知接管后，旧的加载回调和计时器均不得清空它。
-let mediaTimer: number | undefined;
-function clearMediaStatus(): void {
-  window.clearTimeout(mediaTimer);
-  delete status.dataset.mediaStatus;
-}
-function showMediaStatus(text: string, transient = false): void {
-  if (status.dataset.visible === "true" && !status.dataset.mediaStatus) return;
-  clearMediaStatus();
-  status.dataset.mediaStatus = transient ? "temporary" : "unavailable";
-  status.textContent = text;
-  status.dataset.visible = "true";
-  if (transient) mediaTimer = window.setTimeout(() => {
-    if (status.dataset.mediaStatus !== "temporary") return;
-    clearMediaStatus();
-    status.dataset.visible = "false";
-    syncProactiveAvailability();
-  }, 4000);
-  syncProactiveAvailability();
-}
+const bubbleView = createBubbleView({
+  status,
+  overviewId: overview.root.id,
+  isPanelHidden: () => assistantHost.hidden,
+  onFocusPet: () => petButton.focus({ preventScroll: true }),
+  onDismissUtterance: (id) => companionBubble?.dismiss(id),
+  onImportantChange: (important) => companionPresence?.setBusy("important", important),
+  onVisibilityChange: syncProactiveAvailability,
+  onEmpty: () => waitingNotices.resumePending(),
+  onWaitingReadingChange: (reading) => {
+    companionBubble?.setWaitingReading(reading);
+    waitingNotices.setReading(reading);
+  },
+});
 const player = new PetPlayer(playerRoot,
-  () => showMediaStatus(uiText.playbackFallback),
-  () => showMediaStatus(uiText.playbackRestricted),
+  () => bubbleView.showMediaStatus(uiText.playbackFallback),
+  () => bubbleView.showMediaStatus(uiText.playbackRestricted),
   () => {
-    if (status.dataset.mediaStatus === "unavailable") showMediaStatus(uiText.playbackRecovered, true);
+    if (status.dataset.mediaStatus === "unavailable") bubbleView.showMediaStatus(uiText.playbackRecovered, true);
   },
 );
 player.setReducedMotion(reducedMotion.matches);
 if (document.hidden) player.setVisible(false);
-window.addEventListener("pagehide", () => { motion.stop(false); clearMediaStatus(); player.dispose(); }, { once: true });
+window.addEventListener("pagehide", () => { motion.stop(false); bubbleView.dispose(); player.dispose(); }, { once: true });
 companionBubble=new CompanionBubble({
-  render:(value)=>{
-    clearMediaStatus();
-    // 第二个来源加入时保留当前按钮，键盘焦点和按下中的点击都能进入总览。
-    if (value?.openUsage) {
-      const action = status.querySelector<HTMLButtonElement>(".usage-action");
-      const message = status.querySelector("span");
-      if (action && message) {
-        message.textContent = value.text;
-        action.onclick = value.openUsage;
-        return;
-      }
-    }
-    const actionHadFocus = status.contains(document.activeElement) && !!status.querySelector(".waiting-action, .usage-action");
-    status.replaceChildren();
-    if (actionHadFocus && assistantHost.hidden) petButton.focus({ preventScroll: true });
-    queueMicrotask(syncWaitingReading);
-    status.dataset.visible=value?"true":"false";status.inert=!assistantHost.hidden&&!value?.utterance;
-    companionPresence?.setBusy("important",value?.mode==="important" || value?.mode==="external");
-    syncProactiveAvailability();
-    if (!value) queueMicrotask(() => waitingNotices.resumePending());
-    if(!value){delete status.dataset.interactive;return;}
-    const text=document.createElement("span");text.textContent=value.text;status.append(text);
-    if (value.waiting) {
-      status.dataset.interactive = "true";
-      const action = document.createElement("button");
-      action.type = "button";
-      action.className = "waiting-action";
-      const source = document.createElement("small");
-      source.textContent = value.waiting.source;
-      const question = document.createElement("strong");
-      question.textContent = value.text;
-      question.title = value.text;
-      const label = document.createElement("span");
-      label.textContent = value.waiting.label;
-      action.append(source, question, label);
-      action.addEventListener("click", value.waiting.activate);
-      status.replaceChildren(action);
-      if (value.waiting.others) {
-        const others = document.createElement("button");
-        others.type = "button";
-        others.className = "waiting-others";
-        others.textContent = value.waiting.others.label;
-        others.title = uiText.overview;
-        others.setAttribute("aria-controls", overview.root.id);
-        others.addEventListener("click", value.waiting.others.activate);
-        status.append(others);
-      }
-    } else if (value.openUsage) {
-      status.dataset.interactive = "true";
-      const action = document.createElement("button");
-      action.type = "button";
-      action.className = "usage-action";
-      action.textContent = assistantText.viewUsage;
-      action.onclick = value.openUsage;
-      status.append(action);
-    } else if(value.utterance){
-      status.dataset.interactive="true";
-      const close = document.createElement("button");
-      close.type = "button";
-      close.className = "bubble-close";
-      close.setAttribute("aria-label", assistantText.companionClose);
-      close.addEventListener("click", () => companionBubble?.dismiss(value.utteranceId));
-      status.append(close);
-    } else delete status.dataset.interactive;
-  },
+  render:(value)=>bubbleView.render(value),
   playAction: (...choices) => {
     if (canAnimateBubble(companionPresence?.snapshot(), companionIdle, reducedMotion.matches)) {
       player.playBubbleAction(...choices);
@@ -652,10 +585,10 @@ async function start(): Promise<void> {
     }
     if (errors.length > 0) {
       const error = errors[0];
-      showMediaStatus(error instanceof Error ? error.message : uiText.loadFailure, true);
+      bubbleView.showMediaStatus(error instanceof Error ? error.message : uiText.loadFailure, true);
     }
   } catch (error) {
-    showMediaStatus(error instanceof Error ? error.message : uiText.loadFailure);
+    bubbleView.showMediaStatus(error instanceof Error ? error.message : uiText.loadFailure);
   }
 }
 
@@ -711,21 +644,9 @@ const waitingNotices = new WaitingNotices((event, count) => {
   if (shown) player.waveWhileWaiting();
   return Boolean(shown);
 }, eventId => companionBubble?.dismiss(eventId), count => {
-  const others = status.querySelector<HTMLButtonElement>(".waiting-others");
-  if (others) others.textContent = overviewLabel(count);
+  bubbleView.updateWaitingOthers(overviewLabel(count));
 });
 
-// 指针和键盘共享阅读状态；任一方式仍在阅读时，保持当前按钮的会话目标。
-function syncWaitingReading(): void {
-  const reading = !document.hidden && !!status.querySelector(".waiting-action") &&
-    (status.matches(":hover") || (document.hasFocus() && status.contains(document.activeElement)));
-  companionBubble?.setWaitingReading(reading);
-  waitingNotices.setReading(reading);
-}
-for (const event of ["pointerenter", "pointerleave", "focusin"]) status.addEventListener(event, syncWaitingReading);
-status.addEventListener("focusout", () => queueMicrotask(syncWaitingReading));
-for (const event of ["blur", "focus"]) window.addEventListener(event, syncWaitingReading);
-document.addEventListener("visibilitychange", syncWaitingReading);
 window.addEventListener("pagehide", clearTransientSessions, { once: true });
 
 function setRuntimeDnd(enabled: boolean): void {
@@ -786,7 +707,6 @@ async function connectRuntime(): Promise<void> {
   }
   runtimeToken=token;
   runtimeStateLine.textContent = uiText.runtimeConnected;
-  void assistantPanel.reuse();
   const trayFailure = () => {
     runtimeStateLine.textContent = uiText.dndSyncFailure;
   };
@@ -822,9 +742,8 @@ async function connectRuntime(): Promise<void> {
       () => runtimeClient.getExpressionState(token), applyExpressionState, () => stateRevision === revision,
     );
   }
-  const stopEvents = await runtimeClient.connectEvents(
-    token,
-    (event) => {
+  const stopShellEvents = runtimeEvents.subscribe({
+    onEvent: (event) => {
       if (event.kind === "expression.state") {
         if (applyExpressionState(event.payload.state)) stateRevision += 1;
         return;
@@ -864,7 +783,7 @@ async function connectRuntime(): Promise<void> {
         runtimeStateLine.textContent = uiText.runtimeConnected;
       }
     },
-    (connected) => {
+    onStateChange: (connected) => {
       runtimeStateLine.textContent = connected ? uiText.runtimeConnected : uiText.runtimeDisconnected;
       resyncRuntime = connected ? syncSnapshots : undefined;
       if (connected) return syncSnapshots();
@@ -878,13 +797,16 @@ async function connectRuntime(): Promise<void> {
       latestExpression = "idle";
       player.setState(latestExpression);
     },
-  );
+  });
+  await runtimeEvents.attach(token, "desktop");
+  void assistantPanel.reuse();
   window.addEventListener("pagehide", () => {
     resyncRuntime = undefined;
     stateRevision += 1;
     dndRevision += 1;
     stopTray?.();
-    stopEvents();
+    stopShellEvents();
+    runtimeEvents.dispose();
   }, { once: true });
 }
 

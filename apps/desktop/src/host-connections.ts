@@ -212,6 +212,12 @@ export function createHostConnections(
     heading: integrationHeading,
     refresh: refreshWatchdogs,
     updateSources,
+    resetView(): void {
+      dshSteps.hidden = true;
+      guide.setAttribute("aria-expanded", "false");
+      manualHosts.open = false;
+      bot.open = false;
+    },
     dispose(): void { disposed = true; },
   };
 }
