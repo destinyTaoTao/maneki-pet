@@ -2,7 +2,7 @@
  * 共享本机 Runtime 入口：不打开桌宠窗口即可常驻运行。
  * stdout 仅在管理模式输出 JSON，运行日志一律走 stderr。
  */
-import { startRuntime } from "./runtime.js";
+export {};
 
 function argValue(flag: string): string | undefined {
   const index = process.argv.indexOf(flag);
@@ -73,6 +73,8 @@ if (management) {
 }
 
 async function runServer(configDir: string, log: (line: string) => void): Promise<void> {
+  // 配对和管理子进程只需连接现有服务，不加载 SQLite、调度器和整套 HTTP 实现。
+  const { startRuntime } = await import("./runtime.js");
   const runtime = await startRuntime({
     configDir,
     port: portArg ? Number(portArg) : 18100,

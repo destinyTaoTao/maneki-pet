@@ -1,5 +1,6 @@
 import { copyFileSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
+import { createRequire } from "node:module";
+import type { DatabaseSync } from "node:sqlite";
 import type { QuotaLedger } from "@maneki-pet/core";
 import { AssistantStore, ASSISTANT_SCHEMA } from "./assistant-store.js";
 
@@ -28,6 +29,8 @@ export class RuntimeStore {
   private readonly db: DatabaseSync;
 
   constructor(readonly dbPath: string) {
+    // ESM 合包会提升静态内置模块导入，只有实际打开数据库的服务进程才需要 SQLite。
+    const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
     this.db = new DatabaseSync(dbPath);
     this.db.exec("PRAGMA foreign_keys=ON");
     try {
