@@ -32,7 +32,7 @@ export interface WindowDragHandle {
   detach: () => void;
 }
 
-export function attachWindowDrag(element: HTMLElement): WindowDragHandle {
+export function attachWindowDrag(element: HTMLElement, onDragStart?: () => void): WindowDragHandle {
   const appWindow = getCurrentWindow();
   let pointerId = -1;
   let pendingStart = false;
@@ -138,10 +138,11 @@ export function attachWindowDrag(element: HTMLElement): WindowDragHandle {
       x: Math.round(start.origin.x + deltaX * start.scale),
       y: Math.round(start.origin.y + deltaY * start.scale),
     };
-    moved =
-      moved ||
-      Math.abs(deltaX) + Math.abs(deltaY) > CLICK_SLOP_PX;
-    if (!moved) return;
+    if (!moved) {
+      if (Math.abs(deltaX) + Math.abs(deltaY) <= CLICK_SLOP_PX) return;
+      moved = true;
+      onDragStart?.();
+    }
     pushSample({ x: position.x, y: position.y, timeMs: pointer.timeMs });
     queueMove(position);
   };

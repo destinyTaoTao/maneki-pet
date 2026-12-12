@@ -21,6 +21,7 @@ function frameTimestamp(video: HTMLVideoElement): number | undefined {
 
 export interface PetInteraction {
   setWindowVisible(visible: boolean): void;
+  refresh(): void;
   dispose(): void;
 }
 
@@ -37,15 +38,15 @@ function rectOf(element: HTMLElement): InteractionRect {
 }
 
 export async function attachPetInteraction(
-  pet: HTMLElement,
+  pet: HTMLElement | null,
   controls: () => HTMLElement[],
   onShow: () => void,
   onUnavailable: () => void,
   onNearby?: (nearby: boolean) => void,
 ): Promise<PetInteraction> {
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = MASK_SIZE;
-  const context = canvas.getContext("2d", { willReadFrequently: true });
+  const canvas = pet ? document.createElement("canvas") : undefined;
+  if (canvas) canvas.width = canvas.height = MASK_SIZE;
+  const context = canvas?.getContext("2d", { willReadFrequently: true });
   let closed = false;
   let windowVisible = true;
   const visible = () => !closed && windowVisible && !document.hidden;
@@ -65,7 +66,9 @@ export async function attachPetInteraction(
     pending = true;
     last = payload;
     lastSent = performance.now();
-    void invoke("update_hit_map", { map: JSON.parse(payload) as unknown }).catch(unavailable).finally(() => {
+    const map = JSON.parse(payload) as Record<string, unknown>;
+    const sent = pet ? invoke("update_hit_map", { map }) : invoke("panel_controls", map);
+    void sent.catch(unavailable).finally(() => {
       pending = false;
       if (queued !== undefined && !closed) {
         const next = queued;
@@ -75,7 +78,7 @@ export async function attachPetInteraction(
     });
   };
   const sampleMask = (): number[] => {
-    if (!context) throw new Error("alpha sampling unavailable");
+    if (!pet || !context) throw new Error("alpha sampling unavailable");
     const video = pet.querySelector("video");
     const strip = pet.querySelector<HTMLImageElement>(".sprite-strip");
     const image = pet.querySelector<HTMLImageElement>("img.pet-media");
@@ -121,26 +124,28 @@ export async function attachPetInteraction(
     }
     return mask;
   };
-  const update = (): void => {
-    if (!visible()) return;
-    let mask: number[];
+  const readMask = (): number[] => {
     try {
-      mask = sampleMask();
+      return sampleMask();
     } catch {
       // 无法读取 alpha 时清除旧轮廓，控件仍可由托盘“显示”恢复。
       cached = undefined;
       videoMasks.clear();
-      canvas.width = MASK_SIZE;
-      mask = new Array<number>(MASK_SIZE * MASK_SIZE / 8).fill(0);
+      if (canvas) canvas.width = MASK_SIZE;
       unavailable();
+      return new Array<number>(MASK_SIZE * MASK_SIZE / 8).fill(0);
     }
-    const payload = JSON.stringify({ pet: { ...rectOf(pet), radius: 0 }, mask, controls: controls().map(rectOf), pressed: pressedPointer !== undefined });
+  };
+  const update = (): void => {
+    if (!visible()) return;
+    const regions = { controls: controls().map(rectOf), pressed: pressedPointer !== undefined };
+    const payload = JSON.stringify(pet ? { pet: { ...rectOf(pet), radius: 0 }, mask: readMask(), ...regions } : regions);
     if (pending) queued = payload;
     else if (payload !== last || performance.now() - lastSent >= 1_000) send(payload);
   };
   const down = (event: PointerEvent): void => {
     if (event.button !== 0 || pressedPointer !== undefined || !(event.target instanceof Node)) return;
-    if (pet.contains(event.target) || controls().some((element) => element.contains(event.target as Node))) {
+    if (pet?.contains(event.target) || controls().some((element) => element.contains(event.target as Node))) {
       pressedPointer = event.pointerId;
       update();
     }
@@ -150,14 +155,14 @@ export async function attachPetInteraction(
     pressedPointer = undefined;
     update();
   };
-  const stopHover = await listen<RegionStatus>("maneki://pointer-region", (event) => {
+  const stopHover = pet && await listen<RegionStatus>("maneki://pointer-region", (event) => {
     if (!visible()) return;
     if (event.payload.unavailable) unavailable();
     onNearby?.(event.payload.overPet && !event.payload.overControls && !event.payload.unavailable && pressedPointer === undefined);
   });
-  let stopShow: () => void;
-  try { stopShow = await listen("maneki://show-controls", onShow); }
-  catch (error) { stopHover(); throw error; }
+  let stopShow: (() => void) | undefined;
+  try { if (pet) stopShow = await listen("maneki://show-controls", onShow); }
+  catch (error) { stopHover?.(); throw error; }
   let timer: number | undefined;
   const visibility = (): void => {
     if (timer !== undefined) clearInterval(timer);
@@ -184,17 +189,18 @@ export async function attachPetInteraction(
     clearInterval(timer);
     cached = undefined;
     videoMasks.clear();
-    stopHover(); stopShow();
+    stopHover?.(); stopShow?.();
     document.removeEventListener("visibilitychange", visibility);
     document.removeEventListener("pointerdown", down, true);
     window.removeEventListener("pointerup", release);
     window.removeEventListener("pointercancel", release);
     document.removeEventListener("lostpointercapture", release, true);
     window.removeEventListener("blur", release);
-    canvas.width = canvas.height = 0;
+    if (canvas) canvas.width = canvas.height = 0;
   }
   return {
     dispose,
+    refresh: update,
     // 原生隐藏并不总会触发 WebView2 的 visibilitychange。
     setWindowVisible(value) {
       if (closed || value === windowVisible) return;

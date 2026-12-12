@@ -137,6 +137,20 @@ body,
   pointer-events: none;
 }
 
+.panel-progress {
+  position: absolute;
+  top: 70px;
+  padding: 5px 12px;
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: 20px;
+  box-shadow: var(--paper-shadow);
+  pointer-events: none;
+}
+.status-bubble[data-visible="true"] + .panel-progress { display: none; }
+
 .status-bubble {
   position: absolute;
   top: 8px;

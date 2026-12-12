@@ -149,6 +149,20 @@ describe("桌宠窗口切换", () => {
     } finally { stop(); vi.useRealTimers(); }
   });
 
+  it("同尺寸再次显式打开仍激活窗口，等待中的激活请求只执行一次", async () => {
+    const resize = vi.fn(async (_layout: AssistantLayout) => {});
+    const layout = createLayoutController(resize, vi.fn());
+    layout.request("panel", true);
+    await Promise.resolve();
+    layout.request("panel", true);
+    layout.request("panel", true);
+    await Promise.resolve();
+    await Promise.resolve();
+    layout.request("panel");
+    await Promise.resolve();
+    expect(resize.mock.calls).toEqual([["panel"], ["panel"]]);
+  });
+
   it("从守夜直接打开连接时跳过中间的常用设置尺寸", async () => {
     const resize = vi.fn(async (_layout: AssistantLayout) => {});
     const controller = createLayoutController(resize, vi.fn());

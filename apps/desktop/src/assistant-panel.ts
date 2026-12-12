@@ -333,6 +333,7 @@ export function createAssistantPanel(
   const title = input(t.titleLabel),
     notes = input(t.notes),
     deadline = input(t.deadline, "date");
+  todoForm.autocomplete = "off";
   title.input.required = true;
   title.input.maxLength = 200;
   notes.input.maxLength = 2000;
@@ -353,16 +354,15 @@ export function createAssistantPanel(
   );
   todoForm.addEventListener("submit", (event) => {
     event.preventDefault();
+    if (todoSave.disabled) return;
+    todoSave.disabled = true;
+    const edit = editingTodo;
+    const fields = { title: title.input.value, notes: notes.input.value, dueDate: deadline.input.value };
     void perform(async () => {
-      await mutate({
-        action: editingTodo ? "todo.update" : "todo.create",
-        ...editingTodo,
-        title: title.input.value,
-        notes: notes.input.value,
-        dueDate: deadline.input.value,
-      });
-      resetTodo();
-    });
+      await mutate({ action: edit ? "todo.update" : "todo.create", ...edit, ...fields });
+      if (editingTodo === edit && title.input.value === fields.title && notes.input.value === fields.notes &&
+          deadline.input.value === fields.dueDate) resetTodo();
+    }).finally(() => { todoSave.disabled = false; });
   });
   todos.append(el("h2", t.todos), todoForm, todoList);
 
@@ -419,6 +419,7 @@ export function createAssistantPanel(
     linkLabel = el("label", t.link),
     link = el("select"),
     zone = el("small");
+  reminderForm.autocomplete = "off";
   remindBody.input.required = true;
   remindBody.input.maxLength = 512;
   remindTime.input.required = true;
@@ -445,16 +446,19 @@ export function createAssistantPanel(
   );
   reminderForm.addEventListener("submit", (event) => {
     event.preventDefault();
+    if (reminderSave.disabled) return;
+    reminderSave.disabled = true;
+    const edit = editingReminder;
+    const message = remindBody.input.value, remindLocal = remindTime.input.value, todoId = link.value;
     void perform(async () => {
       await mutate({
-        action: editingReminder ? "reminder.update" : "reminder.create",
-        ...editingReminder,
-        message: remindBody.input.value,
-        remindLocal: remindTime.input.value,
-        ...(!editingReminder && link.value ? { todoId: link.value } : {}),
+        action: edit ? "reminder.update" : "reminder.create",
+        ...edit, message, remindLocal,
+        ...(!edit && todoId ? { todoId } : {}),
       });
-      resetReminder();
-    });
+      if (editingReminder === edit && remindBody.input.value === message &&
+          remindTime.input.value === remindLocal && link.value === todoId) resetReminder();
+    }).finally(() => { reminderSave.disabled = false; });
   });
   reminders.append(el("h2", t.reminders), reminderForm, reminderList);
   function renderReminders() {

@@ -69,6 +69,24 @@ describe("window drag", () => {
   });
   afterEach(() => { handle.detach(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+  it("只有确实拖动桌宠才通知收起副窗，单击和轻微抖动保留当前看板", async () => {
+    handle.detach();
+    const closePanel = vi.fn();
+    handle = attachWindowDrag(element as unknown as HTMLElement, closePanel);
+    pointer("pointerdown", 250);
+    await settle();
+    pointer("pointermove", 253);
+    pointer("pointerup", 254);
+    expect(closePanel).not.toHaveBeenCalled();
+    pointer("pointerdown", 250);
+    await settle();
+    pointer("pointermove", 256);
+    pointer("pointermove", 260);
+    pointer("pointerup", 270);
+    expect(closePanel).toHaveBeenCalledOnce();
+    expect(handle.consumeRecentDrag()).toBe(true);
+  });
+
   it("follows screen movement without jumping back as the window moves", async () => {
     pointer("pointerdown", 250);
     await settle();

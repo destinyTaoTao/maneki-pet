@@ -13,6 +13,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { createAssistantPanel, type AssistantTarget } from "./assistant-panel.js";
 import { bindPopupDismiss, createLayoutController, createSessionNavigation } from "./assistant-layout.js";
+import { assistantRegions, createPanelElements } from "./panel-shell.js";
+import { createPanelWindow } from "./panel-window.js";
 import { createMotionPicker } from "./pet-motion.js";
 import { createPetWardrobe, petPortrait, petVariantForPack, preferredPackOrder } from "./pet-wardrobe.js";
 import { assistantText } from "./assistant-text.js";
@@ -61,43 +63,31 @@ const status = document.createElement("div");
 status.className = "status-bubble";
 status.setAttribute("role", "status");
 status.textContent = uiText.loading;
+const progress = document.createElement("span");
+progress.className = "panel-progress";
+progress.setAttribute("role", "status");
+progress.hidden = true;
+progress.textContent = uiText.openingPanel;
+let progressTimer: ReturnType<typeof setTimeout> | undefined;
 
-const panel = document.createElement("section");
-panel.className = "settings-panel";
-panel.id = "pet-settings";
-panel.setAttribute("aria-label", assistantText.appearanceTitle);
-panel.hidden = true;
+const { panel, assistantHost, runtimeInfo, runtimeStateLine, runtimeLimitsLine, runtimeDndLine } = createPanelElements();
 let selectedPack: string | undefined;
-const wardrobe = createPetWardrobe((id) => {
+const packs = new Map<string, ValidatedPetPack>();
+const failedPacks: string[] = [];
+function choosePack(id: string): void {
+  if (!packs.has(id)) return;
   if (id !== selectedPack) applyPack(id);
   if (!reducedMotion.matches) player.respondToTap();
   try { localStorage.setItem("maneki.selectedPack", id); } catch { /* 仅在本次生效。 */ }
-});
+}
+const wardrobe = createPetWardrobe(choosePack);
 const motion = createMotionPicker(
   state => player.setState(state),
   () => player.setState(latestExpression),
   id => player.playAction(id),
 );
-const runtimeInfo = document.createElement("details");
-const runtimeSectionLabel = document.createElement("summary");
-runtimeSectionLabel.textContent = uiText.runtimeSection;
-const runtimeStateLine = document.createElement("div");
-runtimeStateLine.className = "runtime-line";
-runtimeStateLine.textContent = uiText.runtimeConnecting;
-const runtimeLimitsLine = document.createElement("div");
-runtimeLimitsLine.className = "runtime-line";
-const runtimeDndLine = document.createElement("div");
-runtimeDndLine.className = "runtime-line";
-runtimeInfo.append(runtimeSectionLabel, runtimeStateLine, runtimeLimitsLine, runtimeDndLine);
-runtimeInfo.hidden = !isTauriRuntime();
 panel.append(motion.root);
-app.append(status, petButton, panel);
-const assistantHost=document.createElement("section");
-assistantHost.className="assistant-panel";
-assistantHost.id="watchdog-panel";
-assistantHost.hidden=true;
-assistantHost.setAttribute("aria-label",assistantText.title);
-app.append(assistantHost);
+app.append(status, progress, petButton, panel, assistantHost);
 const quickMenu=document.createElement("aside");
 quickMenu.id = "pet-quick-menu";
 petButton.setAttribute("aria-controls", quickMenu.id);
@@ -222,8 +212,9 @@ async function refreshCompanionVisibility():Promise<boolean> {
   return visible;
 }
 let openingPanels = 0;
+const isPanelHidden = () => assistantHost.hidden && !panelWindow.active;
 function syncPanelBusy(): void {
-  companionPresence?.setBusy("panel", openingPanels > 0 || !quickMenu.hidden || !assistantHost.hidden || !overview.root.hidden);
+  companionPresence?.setBusy("panel", openingPanels > 0 || !quickMenu.hidden || !isPanelHidden() || !overview.root.hidden);
   syncOverviewEntry();
 }
 const setQuickOpen = (open: boolean): void => {
@@ -248,6 +239,7 @@ function closeAssistant(): void {
   assistantPanel.close();
   setQuickOpen(false);
   app!.dataset.assistantOpen="false";
+  delete app!.dataset.panelCompact;
   for(const node of [status,petButton,panel])node.inert=false;
   petButton.focus();
   layout.request("closed");
@@ -256,16 +248,21 @@ const runtimeEvents = new RuntimeEventHub();
 const assistantPanel = createAssistantPanel(assistantHost, closeAssistant, showBubble, panel, {
   say: sayCompanion,
   onReady: ready => {
+    panelWindow.notify("connected");
     void companionClient?.connected(ready);
     void overview.refresh();
   },
   onDisconnected: () => {
+    panelWindow.notify("disconnected");
     overview.close();
     companionClient?.disconnected();
   },
   onEvent:(event)=>{
+    if (event.kind === "assistant.changed" || event.kind === "assistant.observations_changed" || event.kind === "dnd.changed") {
+      panelWindow.notify(event.kind);
+    }
     if (event.kind === "assistant.observations_changed") {
-      motion.stop();
+      stopPreview();
       void overview.refresh();
     }
     if(event.kind==="assistant.companion")void refreshCompanionVisibility().then(visible=>{if(visible)companionClient?.onEvent(event);});
@@ -276,6 +273,63 @@ const assistantPanel = createAssistantPanel(assistantHost, closeAssistant, showB
   stopPreview: motion.stop,
   onLayout: compact => layout.request(compact ? "compact" : "panel"),
 }, runtimeEvents);
+let companionAvailability: string | null = null;
+function setCompanionAvailability(reason: string | null) {
+  companionAvailability = reason;
+  assistantPanel.setCompanionAvailability(reason);
+  panelWindow.sync();
+}
+function stopPreview(restore = true) {
+  if (!motion.active) return;
+  motion.stop(restore);
+  panelWindow.stopPreview();
+}
+const panelWindow = createPanelWindow({
+  settings: () => ({
+    selected: selectedPack ?? null,
+    packs: Array.from(packs, ([id, { pack }]) => ({ id, name: pack.name, actions: pack.actions.map(a => a.id) })),
+    failed: failedPacks,
+    enabled: {
+      codex: usageAlerts?.codex.isEnabled() ?? false,
+      "claude-code": usageAlerts?.["claude-code"].isEnabled() ?? false,
+      music: music?.isEnabled() ?? false,
+    },
+    musicUnavailable: music?.unavailable ?? false,
+    companion: companionAvailability,
+    runtime: { state: runtimeStateLine.textContent, limits: runtimeLimitsLine.textContent, dnd: runtimeDndLine.textContent },
+  }),
+  access: assistantPanel.ensureConnected,
+  say: sayCompanion,
+  choose: choosePack,
+  preview: (pack, preview) => {
+    if (pack === selectedPack) motion.start(preview.type, preview.value);
+  },
+  restore: () => motion.stop(),
+  preparing(pending) {
+    clearTimeout(progressTimer);
+    petButton.setAttribute("aria-busy", String(pending));
+    if (pending) progressTimer = setTimeout(() => { progress.hidden = false; }, 120);
+    else progress.hidden = true;
+  },
+  setting(name, enabled) {
+    if (typeof enabled !== "boolean") return;
+    if (name === "music") music?.setEnabled(enabled);
+    else if (name === "codex" || name === "claude-code") usageAlerts?.[name].setEnabled(enabled);
+    panelWindow.sync();
+  },
+  shown: compact => { app.dataset.panelCompact = String(compact); },
+  closed: closeAssistant,
+  fallback({ target, waiting, message }, draft) {
+    if (draft) assistantPanel.restoreDraft(draft);
+    app.dataset.assistantOpen = "true";
+    void assistantPanel.open(target, waiting, message).catch(() => showBubble(uiText.runtimeUnavailable));
+    syncPanelBusy();
+  },
+  unavailable: () => showBubble(uiText.interactionUnavailable),
+});
+const runtimeDetails = new MutationObserver(() => panelWindow.sync());
+runtimeDetails.observe(runtimeInfo, { childList: true, subtree: true, characterData: true });
+window.addEventListener("pagehide", () => runtimeDetails.disconnect(), { once: true });
 const overview = createSessionOverview({
   read: assistantPanel.readSessions,
   canReturn: () => codexLinksAvailable,
@@ -291,14 +345,14 @@ app.append(overview.entry, overview.root);
 
 function syncOverviewEntry(): void {
   const state = usageExpressionReady && nativeVisible ? latestExpression : undefined;
-  const free = !openingPanels && quickMenu.hidden && assistantHost.hidden && status.dataset.visible !== "true";
+  const free = !openingPanels && quickMenu.hidden && isPanelHidden() && status.dataset.visible !== "true";
   overview.setEntry(state, free);
 }
 function clearTransientSessions(): void {
   navigation.cancel();
   overview.close();
   waitingNotices.clear();
-  motion.stop();
+  stopPreview();
 }
 
 async function openAssistant(target: AssistantTarget = "sessions", waiting?: SessionTarget, message?: string): Promise<void> {
@@ -308,10 +362,11 @@ async function openAssistant(target: AssistantTarget = "sessions", waiting?: Ses
   overview.close();
   setQuickOpen(false);
   try {
-    app!.dataset.assistantOpen = "true";
     // 面板会抑制主动气泡，用户点播的手动气泡仍可关闭。
     status.inert = status.dataset.interactive !== "true";
     if (runtimeToken) void refreshRuntimePanel(runtimeToken);
+    if (isTauriRuntime() && panelWindow.open({ target, waiting, message })) return;
+    app!.dataset.assistantOpen = "true";
     // open 同步显示面板，数据加载慢时也允许用户随时收起。
     return assistantPanel.open(target, waiting, message);
   } finally {
@@ -364,7 +419,7 @@ if (isTauriRuntime()) {
 const bubbleView = createBubbleView({
   status,
   overviewId: overview.root.id,
-  isPanelHidden: () => assistantHost.hidden,
+  isPanelHidden,
   onFocusPet: () => petButton.focus({ preventScroll: true }),
   onDismissUtterance: (id) => companionBubble?.dismiss(id),
   onImportantChange: (important) => companionPresence?.setBusy("important", important),
@@ -400,8 +455,8 @@ companionClient=new CompanionClient({
   show:(utterance)=>nativeVisible?companionBubble!.show(utterance):false,
   reconnect:()=>assistantPanel.reconnectCompanion(),wallNow:Date.now,monoNow:()=>performance.now(),
   onDropAutomatic:()=>companionBubble?.dropAutomatic(),
-  onPolicy:(policy)=>assistantPanel.setCompanionAvailability(policy.healthy?null:assistantText.companionUnavailable),
-  onUnavailable:()=>assistantPanel.setCompanionAvailability(assistantText.companionUnavailable),
+  onPolicy:(policy)=>setCompanionAvailability(policy.healthy?null:assistantText.companionUnavailable),
+  onUnavailable:()=>setCompanionAvailability(assistantText.companionUnavailable),
 });
 companionPresence=new CompanionPresence(state=>{
   syncCompanionDisplay(state);
@@ -464,12 +519,11 @@ companionSay.addEventListener("click", () => {
   void sayCompanion().catch(() => showFeedback(assistantText.companionUnavailable));
 });
 quickMenu.insertBefore(companionSay, quickDndLabel);
-const packs = new Map<string, ValidatedPetPack>();
-const dragHandle = isTauriRuntime() ? attachWindowDrag(petButton) : undefined;
+const dragHandle = isTauriRuntime() ? attachWindowDrag(petButton, panelWindow.close) : undefined;
 
 const showQuickMenu = (): void => {
   if (!windowShown) void refreshCompanionVisibility();
-  if (assistantHost.hidden && !openingPanels) setQuickOpen(true);
+  if (isPanelHidden() && !openingPanels) setQuickOpen(true);
 };
 window.addEventListener("blur", navigation.blur);
 const stopPopupDismiss = bindPopupDismiss(window, () => {
@@ -485,6 +539,7 @@ petButton.addEventListener("keydown", (event) => {
 });
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing && !event.repeat) {
+    if (panelWindow.active) { panelWindow.back(); return; }
     if (!assistantHost.hidden) {
       if (!(event.target instanceof Node) || !assistantHost.contains(event.target)) assistantPanel.backOrClose();
       return;
@@ -516,16 +571,7 @@ if (isTauriRuntime()) {
   void attachPetInteraction(petButton, () => {
     const regions: HTMLElement[] = [];
     if (!assistantHost.hidden) {
-      const compact = assistantHost.dataset.compact === "true";
-      // 只登记可见的实体控件，圆形头像之间、开关与桌宠之间保留穿透。
-      const selector = compact
-        ? ".assistant-drawer > nav, .panel-close, .panel-reload, .assistant-notice:not(:empty), " +
-          ".wardrobe-choices button, .preference-row, .murmur-snooze, .murmur-preference p:not(:empty), " +
-          ".motion-tabs, .motion-choices:not([hidden]) button"
-        : ".assistant-drawer > nav, .assistant-paper";
-      for (const region of assistantHost.querySelectorAll<HTMLElement>(selector)) {
-        if (region.getClientRects().length) regions.push(region);
-      }
+      regions.push(...assistantRegions(assistantHost));
     } else if (!quickMenu.hidden) {
       regions.push(...quickMenu.querySelectorAll<HTMLElement>(":scope > button, :scope > label"));
     } else if (!overview.root.hidden) {
@@ -546,14 +592,15 @@ if (isTauriRuntime()) {
 
 petButton.addEventListener("contextmenu", (event) => {
   event.preventDefault();
-  if (assistantHost.hidden) setQuickOpen(quickMenu.hidden);
+  if (isPanelHidden()) setQuickOpen(quickMenu.hidden);
+  else if (panelWindow.active && panelWindow.compact) panelWindow.back();
   else if (assistantHost.dataset.compact === "true") assistantPanel.backOrClose();
   else void openAssistant("settings").catch(() => showBubble(uiText.runtimeUnavailable));
 });
 petButton.addEventListener("click", () => {
   if (dragHandle?.consumeRecentDrag()) return;
   setQuickOpen(false);
-  if (motion.active) motion.stop();
+  stopPreview();
   if (["thinking", "working", "waiting_input"].includes(latestExpression)) {
     void openAssistant().catch(() => showBubble(uiText.runtimeUnavailable));
   } else {
@@ -571,6 +618,7 @@ function applyPack(id: string): void {
   assistantPanel.setPetAppearance(id);
   wardrobe.select(id, pack.pack.name);
   motion.update(pack.pack);
+  panelWindow.sync();
 }
 
 async function start(): Promise<void> {
@@ -579,9 +627,10 @@ async function start(): Promise<void> {
     for (const id of packOrder) {
       let pack: ValidatedPetPack;
       try { pack = await loadPack(id); }
-      catch (error) { wardrobe.showError(id); errors.push(error); continue; }
+      catch (error) { wardrobe.showError(id); failedPacks.push(id); panelWindow.sync(); errors.push(error); continue; }
       packs.set(id, pack);
       wardrobe.add(id, pack.pack.name);
+      if (packs.size > 1) panelWindow.sync();
       if (packs.size === 1) {
         applyPack(id);
         if (status.textContent === uiText.loading) {
@@ -728,7 +777,7 @@ async function connectRuntime(): Promise<void> {
     const restart = latestExpression !== state || motion.active;
     latestExpression = state as PetState;
     usageExpressionReady = true;
-    motion.stop(false);
+    stopPreview(false);
     if (restart) player.setState(latestExpression);
     syncProactiveAvailability();
     return true;
@@ -760,7 +809,7 @@ async function connectRuntime(): Promise<void> {
       }
       if (event.kind === "observations.waiting" || event.kind === "observations.waiting_cleared") {
         // 第二个会话进入待答时，聚合状态可能不变，也要立刻让出预览。
-        if (event.kind === "observations.waiting") motion.stop();
+        if (event.kind === "observations.waiting") stopPreview();
         if (runtimeDnd !== true && nativeVisible) waitingNotices.receive(event);
         return;
       }

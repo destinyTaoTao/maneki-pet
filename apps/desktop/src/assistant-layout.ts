@@ -66,17 +66,19 @@ export function createLayoutController(
   let applied: AssistantLayout | undefined = "closed";
   let desired: AssistantLayout = applied;
   let pending = false;
+  let activating = false;
   let disposed = false;
   async function flush() {
-    while (!disposed && applied !== desired) {
+    while (!disposed && (applied !== desired || activating)) {
       const target = desired;
+      activating = false;
       try {
         await resize(target);
         applied = target;
       } catch {
         // 调整位置失败前，尺寸可能已改变。下次请求仍须重试。
         applied = undefined;
-        if (desired !== target) continue;
+        if (desired !== target || activating) continue;
         pending = false;
         if (!disposed) failed(target);
         return;
@@ -85,9 +87,10 @@ export function createLayoutController(
     pending = false;
   }
   return {
-    request(layout: AssistantLayout): void {
+    request(layout: AssistantLayout, activate = false): void {
       desired = layout;
-      if (pending || disposed || applied === desired) return;
+      activating ||= activate;
+      if (pending || disposed || (applied === desired && !activating)) return;
       pending = true;
       queueMicrotask(() => void flush());
     },

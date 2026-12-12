@@ -8,7 +8,8 @@
   width: var(--size);
   height: var(--size);
 }
-#app:has(.assistant-panel[data-compact="true"]:not([hidden])) .status-bubble {
+#app:has(.assistant-panel[data-compact="true"]:not([hidden])) .status-bubble,
+#app[data-panel-compact="true"] .status-bubble {
   left: 50%;
   max-width: calc(100vw - 32px);
   max-height: 34px;
@@ -17,13 +18,17 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-#app:has(.assistant-panel[data-compact="true"]:not([hidden])) .status-bubble[data-interactive="true"] {
+/* 副窗的桌宠中心比主窗高 12px，折算后让气泡与衣柜顶部的留白对齐。 */
+#app[data-panel-compact="true"] .status-bubble { top: 20px; }
+#app:has(.assistant-panel[data-compact="true"]:not([hidden])) .status-bubble[data-interactive="true"],
+#app[data-panel-compact="true"] .status-bubble[data-interactive="true"] {
   display: flex;
   align-items: center;
   max-width: calc(100vw - 48px);
   padding-block: 4px;
 }
-#app:has(.assistant-panel[data-compact="true"]:not([hidden])) .status-bubble span {
+#app:has(.assistant-panel[data-compact="true"]:not([hidden])) .status-bubble span,
+#app[data-panel-compact="true"] .status-bubble span {
   overflow: hidden;
   text-overflow: ellipsis;
 }

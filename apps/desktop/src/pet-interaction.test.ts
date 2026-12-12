@@ -232,6 +232,26 @@ describe("pet interaction native bridge", () => {
     expect(lastMap().mask[0]).toBe(1);
   });
 
+  it("副窗只上报自己的控件，保留按下状态，不取视频帧或订阅桌宠事件", async () => {
+    controls = [pet as unknown as HTMLElement];
+    interaction = await attachPetInteraction(null, () => controls, vi.fn(), unavailable);
+    await settle();
+    expect(canvas.getContext).not.toHaveBeenCalled();
+    expect(native.listen).not.toHaveBeenCalled();
+    expect(native.invoke).toHaveBeenCalledWith("panel_controls", {
+      pressed: false,
+      controls: [expect.objectContaining({ left: 10, top: 20, width: 224, height: 224 })],
+    });
+    pointer("pointerdown", 4);
+    await settle();
+    expect(native.invoke).toHaveBeenLastCalledWith("panel_controls", expect.objectContaining({ pressed: true }));
+    controls = [];
+    pointer("lostpointercapture", 4);
+    await settle();
+    expect(native.invoke).toHaveBeenLastCalledWith("panel_controls", { controls: [], pressed: false });
+    expect(unavailable).not.toHaveBeenCalled();
+  });
+
   it("keeps tray recovery and control hit maps available without a canvas context", async () => {
     canvas.getContext.mockReturnValue(null);
     interaction = await attach(); await settle();

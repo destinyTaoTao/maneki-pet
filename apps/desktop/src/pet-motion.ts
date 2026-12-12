@@ -19,6 +19,8 @@ export function createMotionPicker(
 
   let selected: HTMLButtonElement | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const actions = new Map<string, () => void>();
+  const states = new Map<string, () => void>();
   function stop(restoreDisplay = true) {
     if (!selected) return;
     clearTimeout(timer);
@@ -34,8 +36,10 @@ export function createMotionPicker(
     timer = setTimeout(stop, 3000);
   }
 
-  function update(pack: Pick<PetPack, "actions">) {
+  function update<T extends Pick<PetPack["actions"][number], "id">>(pack: { actions: readonly T[] }) {
     stop();
+    actions.clear();
+    states.clear();
     const pages: { tab: HTMLButtonElement; options: HTMLElement }[] = [];
     tabs.replaceChildren();
     root.replaceChildren(tabs);
@@ -65,29 +69,39 @@ export function createMotionPicker(
       const group = page(uiText.actionGroups[i / pageSize] ?? uiText.motionPage(i / pageSize + 1));
       for (const { id } of pack.actions.slice(i, i + pageSize)) {
         const label = Object.hasOwn(uiText.actions, id) ? uiText.actions[id]! : id;
-        const choice = button(label, () => {
+        const start = () => {
           stop();
           preview(choice, () => play(id));
-        });
+        };
+        const choice = button(label, start);
+        actions.set(id, start);
         choice.setAttribute("aria-pressed", "false");
         group.append(choice);
       }
     }
-    const states = page(uiText.stateGroup);
-    states.setAttribute("aria-label", uiText.previewState);
+    const stateList = page(uiText.stateGroup);
+    stateList.setAttribute("aria-label", uiText.previewState);
     for (const state of petStates) {
-      const choice = button(uiText.states[state], () => {
+      const start = () => {
         if (choice === selected) return stop();
         stop(false);
         preview(choice, () => display(state));
-      });
+      };
+      const choice = button(uiText.states[state], start);
+      states.set(state, start);
       choice.setAttribute("aria-pressed", "false");
-      states.append(choice);
+      stateList.append(choice);
     }
     const hint = el("small", uiText.previewHint);
     hint.className = "motion-hint";
-    states.append(hint);
+    stateList.append(hint);
     show(0);
   }
-  return { root, update, stop, get active() { return !!selected; } };
+  return {
+    root, update, stop, get active() { return !!selected; },
+    // 副窗点播复用已验证动作和同一个还原计时器。
+    start(type: "state" | "action", value: string) {
+      (type === "state" ? states : actions).get(value)?.();
+    },
+  };
 }

@@ -105,6 +105,29 @@ it("首页只有猫、猴、龙，按偏好加载不改变位置，旧形象和�
   } finally { panel.dispose(); }
 });
 
+it("副窗不能点播当前角色之外的动作，真实会话打断后预览不会再改写状态", () => {
+  vi.useFakeTimers();
+  try {
+    const display = vi.fn(), restore = vi.fn(), play = vi.fn();
+    const picker = createMotionPicker(display, restore, play);
+    picker.update({ actions: [{ id: "wave" }] });
+    picker.start("action", "invalid");
+    picker.start("state", "invalid");
+    expect(picker.active).toBe(false);
+    picker.start("action", "wave");
+    expect(play).toHaveBeenCalledWith("wave");
+    picker.stop(false);
+    picker.update({ actions: [{ id: "finger-heart" }] });
+    picker.start("action", "wave");
+    expect(play).toHaveBeenCalledOnce();
+    picker.start("state", "thinking");
+    expect(display).toHaveBeenCalledWith("thinking");
+    picker.stop(false);
+    vi.advanceTimersByTime(3100);
+    expect(restore).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
+});
+
 it("动作直接点播，状态预览自动还原，收到真实事件后不再触发过期回调", () => {
   vi.useFakeTimers();
   try {
@@ -950,6 +973,30 @@ it("收起时等已提交的指令结束，结果未知时在新窗口重试仍�
     first.panel.dispose();
     next.panel.dispose();
   }
+});
+
+it("待办和提醒提交中继续编写，关闭后保留新内容且不重复发送", async () => {
+  const { panel, host } = setup();
+  const pending = pendingResult();
+  try {
+    await panel.open("agenda");
+    call.mockImplementation(async () => pending.promise);
+    for (const label of [t.titleLabel, t.remindBody]) {
+      const form = host.all().find(n => n.children.some(field => field.textContent === label))!;
+      const field = form.children.find(n => n.textContent === label)!.firstElementChild!;
+      field.value = "已提交";
+      form.requestSubmit();
+      form.requestSubmit();
+      field.value = "正在写第二条";
+    }
+    panel.close();
+    const closing = panel.collectDraft();
+    pending.resolve({});
+    const draft = await closing;
+    expect(call.mock.calls.filter(([, path]) => path === "/mutations")).toHaveLength(2);
+    expect(draft.todo.title).toBe("正在写第二条");
+    expect(draft.reminder.body).toBe("正在写第二条");
+  } finally { panel.dispose(); }
 });
 
 it("指令已收到回执后刷新失败不会再次提交同一草稿", async () => {
