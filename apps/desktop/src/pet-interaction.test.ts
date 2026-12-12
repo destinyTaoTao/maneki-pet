@@ -98,8 +98,12 @@ describe("pet interaction native bridge", () => {
     const video = { paused: false, readyState: 4, currentSrc: "blob:cat", videoWidth: 320, videoHeight: 320 };
     Object.assign(pet, { querySelector: (selector: string) => selector === "video" ? video : null });
     let timestamp = 0;
-    const close = vi.fn();
-    vi.stubGlobal("VideoFrame", class { timestamp = timestamp; close = close; });
+    const releases: ReturnType<typeof vi.fn>[] = [];
+    vi.stubGlobal("VideoFrame", class {
+      timestamp = timestamp;
+      close = vi.fn();
+      constructor() { releases.push(this.close); }
+    });
     const drawImage = vi.fn();
     Object.assign(context, { drawImage });
     const pixels = new Uint8ClampedArray(MASK_SIZE * MASK_SIZE * 4);
@@ -125,7 +129,31 @@ describe("pet interaction native bridge", () => {
     interaction.setWindowVisible(false);
     interaction.setWindowVisible(true);
     expect(context.getImageData).toHaveBeenCalledTimes(4);
-    expect(close).toHaveBeenCalledTimes(9);
+    expect(releases.length).toBeGreaterThan(0);
+    for (const release of releases) expect(release).toHaveBeenCalledOnce();
+  });
+
+  it("长视频只缓存前 128 个不同时间戳，跳转和没有 VideoFrame 时仍读当前画面", async () => {
+    const video = { paused: false, seeking: false, readyState: 4, currentSrc: "blob:long", videoWidth: 320, videoHeight: 320 };
+    Object.assign(pet, { querySelector: (selector: string) => selector === "video" ? video : null });
+    Object.assign(context, { drawImage: vi.fn() });
+    let timestamp = 0;
+    vi.stubGlobal("VideoFrame", class { timestamp = timestamp; close() {} });
+    interaction = await attach(); await settle();
+    for (timestamp = 1; timestamp < 128; timestamp += 1) timer();
+    expect(context.getImageData).toHaveBeenCalledTimes(128);
+    timer(); timer();
+    expect(context.getImageData).toHaveBeenCalledTimes(130);
+    timestamp = 0;
+    timer();
+    expect(context.getImageData).toHaveBeenCalledTimes(130);
+    video.seeking = true;
+    timer();
+    video.seeking = false;
+    vi.stubGlobal("VideoFrame", undefined);
+    timer();
+    expect(context.getImageData).toHaveBeenCalledTimes(132);
+    expect(unavailable).not.toHaveBeenCalled();
   });
 
   it("采样中途换帧或读不到时间戳时不复用错帧，也不报告轮廓故障", async () => {
