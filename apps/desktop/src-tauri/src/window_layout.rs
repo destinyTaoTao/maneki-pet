@@ -76,6 +76,22 @@ struct Placement {
     bounds: Bounds,
 }
 
+impl Placement {
+    // 副窗靠边夹取后，按实际显示的中心摆放透明主窗。只夹取一次，否则两层控件会错位。
+    // 保留最初的锚点，收起时还原。用户拖动后由 pet_anchor 改用实际位置。
+    fn pet_behind(self, scale: f64) -> Self {
+        let center = self.view.center(self.bounds.size, scale);
+        let visible = Point::new(
+            self.bounds.position.x.saturating_add(center.x),
+            self.bounds.position.y.saturating_add(center.y),
+        );
+        Self {
+            anchor: self.anchor,
+            ..View::Pet.place(visible, scale, None)
+        }
+    }
+}
+
 // 让位时保存未夹取的宠物中心。窗口被拖动或系统改变尺寸后以实际位置为准。
 fn pet_anchor(previous: Option<Placement>, actual: Bounds, scale: f64) -> Point {
     let view = match previous {
@@ -125,6 +141,24 @@ impl WindowLayout {
         open: bool,
         compact: Option<bool>,
     ) -> Result<(), String> {
+        self.place_windows(window, None, View::requested(open, compact))
+    }
+
+    pub(super) fn show_panel(
+        &self,
+        main: &WebviewWindow,
+        panel: &WebviewWindow,
+        compact: bool,
+    ) -> Result<(), String> {
+        self.place_windows(main, Some(panel), View::requested(true, Some(compact)))
+    }
+
+    fn place_windows(
+        &self,
+        window: &WebviewWindow,
+        panel: Option<&WebviewWindow>,
+        view: View,
+    ) -> Result<(), String> {
         let mut previous = self.0.lock().map_err(|_| "window layout unavailable")?;
         let actual = Bounds {
             position: window.outer_position().map_err(|e| e.to_string())?,
@@ -148,10 +182,19 @@ impl WindowLayout {
             .filter(|value| value.is_finite() && *value > 0.0)
             .unwrap_or(scale);
         let work = monitor.as_ref().and_then(work_area);
-        let mut next = View::requested(open, compact).place(anchor, target_scale, work);
+        let mut next = view.place(anchor, target_scale, work);
         if work.is_none() {
             // 屏幕信息暂不可用时只调整大小，避免把关闭按钮移到屏幕上方。
             next.bounds.position = actual.position;
+        }
+        if let Some(panel) = panel {
+            panel
+                .set_position(next.bounds.position)
+                .map_err(|e| e.to_string())?;
+            panel
+                .set_size(next.bounds.size)
+                .map_err(|e| e.to_string())?;
+            next = next.pet_behind(target_scale);
         }
         if next.bounds.position != actual.position {
             window
@@ -166,7 +209,7 @@ impl WindowLayout {
                 return Err(error.to_string());
             }
         }
-        *previous = open.then_some(next);
+        *previous = (view != View::Pet).then_some(next);
         Ok(())
     }
 }
@@ -179,6 +222,31 @@ mod tests {
         Bounds {
             position: Point::new(x, y),
             size: Size::new(w, h),
+        }
+    }
+
+    #[test]
+    fn panel_keeps_the_pet_small_aligned_and_restores_its_original_position() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let work = Some(rect(-1920, -270, 1920, 1040));
+            let initial = View::Pet.place(Point::new(-340, 100), scale, work);
+            let anchor = pet_anchor(None, initial.bounds, scale);
+            for view in [View::Board, View::Compact] {
+                let panel = view.place(anchor, scale, work);
+                let main = panel.pet_behind(scale);
+                assert_eq!(main.bounds.size, initial.bounds.size);
+                let offset = view.center(panel.bounds.size, scale);
+                let actual = pet_anchor(None, main.bounds, scale);
+                assert_eq!(actual.x, panel.bounds.position.x + offset.x);
+                assert_eq!(actual.y, panel.bounds.position.y + offset.y);
+                let original = pet_anchor(Some(main), main.bounds, scale);
+                assert_eq!(original, anchor);
+                let restored = View::Pet.place(original, scale, work);
+                assert_eq!(restored.bounds.position, initial.bounds.position);
+                let mut dragged = main.bounds;
+                dragged.position.x -= 50;
+                assert_eq!(pet_anchor(Some(main), dragged, scale).x, actual.x - 50);
+            }
         }
     }
 

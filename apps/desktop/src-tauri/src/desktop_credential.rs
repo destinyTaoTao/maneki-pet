@@ -6,12 +6,25 @@ const ASSISTANT_EXISTING: &str = "--assistant-credential-existing";
 
 /// 固定管理模式只输出客户端凭证；root 不越过 native 边界。
 #[tauri::command]
-pub async fn desktop_client_token(app: AppHandle) -> Result<String, String> {
+pub async fn desktop_client_token(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<String, String> {
+    if window.label() != "main" {
+        return Err("desktop_credential_unavailable".into());
+    }
     client_token(app, "--desktop-credential").await
 }
 
 #[tauri::command]
-pub async fn assistant_client_token(app: AppHandle, create: bool) -> Result<String, String> {
+pub async fn assistant_client_token(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    create: bool,
+) -> Result<String, String> {
+    if create && window.label() != "main" {
+        return Err("assistant_credential_pairing_required".into());
+    }
     client_token(
         app,
         if create {

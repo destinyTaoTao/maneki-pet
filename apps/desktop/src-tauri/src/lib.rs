@@ -1,5 +1,6 @@
 mod assistant_control;
 mod assistant_entry;
+mod assistant_window;
 mod autostart;
 mod desktop_credential;
 mod interaction;
@@ -35,7 +36,10 @@ struct NativeSettings {
 struct SharedSettings(Mutex<NativeSettings>);
 /// 保留启动进程句柄；后台模式不依赖 stdin，关闭桌宠不终止 Runtime。
 struct RuntimeChild(Mutex<Option<Child>>);
-struct TrayDndItem(Mutex<Option<CheckMenuItem<tauri::Wry>>>);
+struct TrayToggles {
+    dnd: CheckMenuItem<tauri::Wry>,
+    click_through: CheckMenuItem<tauri::Wry>,
+}
 
 impl RuntimeChild {
     /// 检查和启动必须在同一临界区内。存活只用于去重，就绪与身份仍由客户端核验。
@@ -163,22 +167,49 @@ fn spawn_runtime(app: AppHandle) -> Result<(), String> {
 /// 运行时勿扰状态同步回托盘勾选（Shell 连接后对齐）。
 #[tauri::command]
 fn sync_tray_dnd(app: AppHandle, enabled: bool) -> Result<(), String> {
-    let item = app
-        .state::<TrayDndItem>()
-        .0
-        .lock()
-        .expect("tray dnd mutex poisoned")
-        .clone();
-    if let Some(item) = item {
-        item.set_checked(enabled).map_err(|e| e.to_string())?;
+    if let Some(items) = app.try_state::<TrayToggles>() {
+        items.dnd.set_checked(enabled).map_err(|e| e.to_string())?;
     }
     with_settings(&app, |settings| settings.do_not_disturb = enabled);
     Ok(())
 }
 
+fn restore_pointer(app: &AppHandle) {
+    with_settings(app, |settings| settings.click_through = false);
+    if let Some(items) = app.try_state::<TrayToggles>() {
+        let _ = items.click_through.set_checked(false);
+    }
+}
+
+fn show_desktop(app: &AppHandle, controls: bool) {
+    restore_pointer(app);
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let _ = window.show();
+    if let Some(panel) = app.state::<assistant_window::AssistantWindow>().current(app) {
+        if panel.is_visible().unwrap_or(false) {
+            let _ = panel.set_focus();
+            return;
+        }
+    }
+    let _ = window.set_focus();
+    if controls {
+        let _ = window.emit("maneki://show-controls", ());
+    }
+}
+
 #[tauri::command]
-fn assistant_view(app: AppHandle, open: bool, compact: Option<bool>) -> Result<(), String> {
-    with_settings(&app, |settings| settings.click_through = false);
+fn assistant_view(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    open: bool,
+    compact: Option<bool>,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("not the pet window".into());
+    }
+    restore_pointer(&app);
     if let Some(window) = app.get_webview_window("main") {
         window
             .set_ignore_cursor_events(false)
@@ -199,8 +230,12 @@ fn request_assistant(app: &AppHandle) {
 }
 
 #[tauri::command]
-fn assistant_entry(entry: tauri::State<'_, assistant_entry::AssistantEntry>) -> bool {
-    entry.listener_ready() || std::env::args().any(|arg| arg == "--assistant-view")
+fn assistant_entry(
+    window: tauri::WebviewWindow,
+    entry: tauri::State<'_, assistant_entry::AssistantEntry>,
+) -> bool {
+    window.label() == "main"
+        && (entry.listener_ready() || std::env::args().any(|arg| arg == "--assistant-view"))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -210,19 +245,16 @@ pub fn run() {
     }
     tauri::Builder::default()
         .manage(assistant_entry::AssistantEntry::default())
+        .manage(assistant_window::AssistantWindow::default())
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if args.iter().any(|arg| arg == "--close-view") {
                 app.exit(0);
                 return;
             }
-            with_settings(app, |settings| settings.click_through = false);
-            if args.iter().any(|arg| arg == "--assistant-view") {
+            let assistant = args.iter().any(|arg| arg == "--assistant-view");
+            show_desktop(app, !assistant);
+            if assistant {
                 request_assistant(app);
-            }
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.set_focus();
-                let _ = window.emit("maneki://show-controls", ());
             }
         }))
         .manage(SharedSettings(Mutex::new(NativeSettings {
@@ -230,7 +262,6 @@ pub fn run() {
             ..NativeSettings::default()
         })))
         .manage(RuntimeChild(Mutex::new(None)))
-        .manage(TrayDndItem(Mutex::new(None)))
         .manage(interaction::InteractionState::default())
         .manage(window_layout::WindowLayout::default())
         .setup(|app| {
@@ -285,7 +316,8 @@ pub fn run() {
             let dnd_for_event = dnd.clone();
             let always_on_top_for_event = always_on_top.clone();
             let click_through_for_event = click_through.clone();
-            app.manage(TrayDndItem(Mutex::new(Some(dnd.clone()))));
+            // Tauri 同类型状态只接受首次注册，因此等两个真实菜单项都创建好后再注册。
+            app.manage(TrayToggles { dnd, click_through });
             TrayIconBuilder::new()
                 .icon(
                     app.default_window_icon()
@@ -296,21 +328,10 @@ pub fn run() {
                 .menu(&menu)
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "assistant" => {
+                        show_desktop(app, false);
                         request_assistant(app);
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.set_focus();
-                        }
                     }
-                    "show" => {
-                        with_settings(app, |settings| settings.click_through = false);
-                        let _ = click_through_for_event.set_checked(false);
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.set_focus();
-                            let _ = window.emit("maneki://show-controls", ());
-                        }
-                    }
+                    "show" => show_desktop(app, true),
                     "dnd" => {
                         let enabled = with_settings(app, |settings| {
                             settings.do_not_disturb = !settings.do_not_disturb;
@@ -327,6 +348,9 @@ pub fn run() {
                         });
                         if let Some(window) = app.get_webview_window("main") {
                             let _ = window.set_always_on_top(enabled);
+                        }
+                        if let Some(panel) = app.state::<assistant_window::AssistantWindow>().current(app) {
+                            let _ = panel.set_always_on_top(enabled);
                         }
                         let _ = always_on_top_for_event.set_checked(enabled);
                     }
@@ -363,6 +387,12 @@ pub fn run() {
             desktop_credential::assistant_client_token,
             assistant_view,
             assistant_entry,
+            assistant_window::create_panel,
+            assistant_window::attach_panel,
+            assistant_window::panel_message,
+            assistant_window::panel_controls,
+            assistant_window::present_panel,
+            assistant_window::destroy_panel,
             spawn_runtime,
             sync_tray_dnd,
             interaction::update_hit_map

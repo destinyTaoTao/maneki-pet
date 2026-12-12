@@ -9,7 +9,7 @@ const MASK_BYTES: usize = GRID * GRID / 8;
 const MAX_CONTROLS: usize = 20;
 const LEASE: Duration = Duration::from_secs(2);
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct Rect {
     left: f64,
     top: f64,
@@ -69,13 +69,35 @@ impl HitMap {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct InteractionState {
-    snapshot: Mutex<Snapshot>,
-    cursor_dirty: AtomicBool,
+    snapshot: Arc<Mutex<Snapshot>>,
+    cursor_dirty: Arc<AtomicBool>,
 }
 
 impl InteractionState {
+    fn update(&self, map: HitMap) -> Result<(), String> {
+        if !map.valid() {
+            return Err("invalid pet interaction map".into());
+        }
+        let mut snapshot = self
+            .snapshot
+            .lock()
+            .map_err(|_| "pet interaction unavailable")?;
+        snapshot.map = Some(map);
+        snapshot.updated = Some(Instant::now());
+        Ok(())
+    }
+
+    pub(super) fn update_controls(&self, controls: Vec<Rect>, pressed: bool) -> Result<(), String> {
+        self.update(HitMap {
+            pet: Rect::default(),
+            mask: vec![0; MASK_BYTES],
+            controls,
+            pressed,
+        })
+    }
+
     pub(super) fn invalidate_cursor(&self) {
         self.cursor_dirty.store(true, Ordering::Release);
     }
@@ -131,18 +153,11 @@ impl Snapshot {
 }
 
 #[tauri::command]
-pub fn update_hit_map(app: AppHandle, map: HitMap) -> Result<(), String> {
-    if !map.valid() {
-        return Err("invalid pet interaction map".into());
+pub fn update_hit_map(window: tauri::WebviewWindow, map: HitMap) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("not the pet window".into());
     }
-    let state = app.state::<InteractionState>();
-    let mut snapshot = state
-        .snapshot
-        .lock()
-        .map_err(|_| "pet interaction unavailable")?;
-    snapshot.map = Some(map);
-    snapshot.updated = Some(Instant::now());
-    Ok(())
+    window.state::<InteractionState>().update(map)
 }
 
 #[derive(Clone, Copy)]
@@ -198,9 +213,15 @@ pub fn start(app: AppHandle) {
     let Some(main) = app.get_webview_window("main") else {
         return;
     };
+    track_window(&main, app.state::<InteractionState>().inner().clone());
+}
+
+pub(super) fn track_window(window: &tauri::WebviewWindow, state: InteractionState) {
+    let app = window.app_handle().clone();
+    let label = window.label().to_string();
     let dirty = Arc::new(AtomicBool::new(true));
     let changed = dirty.clone();
-    main.on_window_event(move |event| {
+    window.on_window_event(move |event| {
         if matches!(
             event,
             WindowEvent::Moved(_)
@@ -217,7 +238,7 @@ pub fn start(app: AppHandle) {
         let mut last_emit = Instant::now();
         loop {
             std::thread::sleep(Duration::from_millis(16));
-            let Some(window) = app.get_webview_window("main") else {
+            let Some(window) = app.get_webview_window(&label) else {
                 break;
             };
             let placement = geometry(&mut saved, &dirty, Instant::now(), || {
@@ -231,7 +252,6 @@ pub fn start(app: AppHandle) {
                     unavailable: true,
                 },
             );
-            let state = app.state::<InteractionState>();
             let (next_ignored, mut hover) = match (cursor_position(&window), placement) {
                 (Some(cursor), Some(Geometry { origin, scale, .. })) => {
                     let x = (cursor.x - origin.x as f64) / scale;
@@ -251,7 +271,9 @@ pub fn start(app: AppHandle) {
                 hover.unavailable = true;
             }
             // 重载后的 WebView 也需拿到当前悬停状态，即使光标没有移动。
-            if last_hover != Some(hover) || last_emit.elapsed() >= Duration::from_secs(1) {
+            if label == "main"
+                && (last_hover != Some(hover) || last_emit.elapsed() >= Duration::from_secs(1))
+            {
                 if window.emit("maneki://pointer-region", hover).is_ok() {
                     last_hover = Some(hover);
                     last_emit = Instant::now();
@@ -264,6 +286,37 @@ pub fn start(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_regions_are_independent_and_never_claim_the_pet() {
+        let panel = InteractionState::default();
+        let pet = InteractionState::default();
+        let control = Rect {
+            left: 10.0,
+            top: 12.0,
+            width: 60.0,
+            height: 60.0,
+            radius: 30.0,
+        };
+        panel.update_controls(vec![control.clone()], false).unwrap();
+        assert!(panel
+            .update_controls(vec![control; MAX_CONTROLS + 1], false)
+            .is_err());
+        let now = Instant::now();
+        let snapshot = panel.snapshot.lock().unwrap();
+        let (ignore, hover) = snapshot.hit_test(40.0, 42.0, false, now);
+        assert!(!ignore && hover.over_controls && !hover.over_pet);
+        assert!(snapshot.hit_test(10.0, 12.0, false, now).0);
+        assert!(snapshot.hit_test(40.0, 42.0, true, now).0);
+        assert!(snapshot.hit_test(40.0, 42.0, false, now + LEASE).0);
+        assert!(
+            pet.snapshot
+                .lock()
+                .unwrap()
+                .hit_test(40.0, 42.0, false, now)
+                .0
+        );
+    }
 
     #[test]
     fn placement_rechecks_changes_during_reads_and_never_reuses_a_failed_position() {
