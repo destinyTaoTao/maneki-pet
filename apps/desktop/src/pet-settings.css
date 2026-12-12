@@ -133,10 +133,17 @@
 }
 .wardrobe-choices button:not(:nth-child(2)) { top: 13px; }
 .wardrobe-choices img {
-  width: 95%;
-  height: 95%;
+  /* 复用待机首帧，60px 的换装按钮只显示上半身，点击区域仍是原来的按钮。 */
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 148%;
+  height: 148%;
+  translate: -50% -34%;
   object-fit: contain;
-  transform-origin: 50% 85%;
+  clip-path: circle(32% at 50% 34%);
+  pointer-events: none;
+  transform-origin: 50% 34%;
   transition: transform 200ms cubic-bezier(.2,.85,.3,1);
 }
 .wardrobe-choices button:enabled:is(:hover, :focus-visible) img { transform: translateY(-3px) rotate(-4deg); }
