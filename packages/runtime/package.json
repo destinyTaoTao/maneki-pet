@@ -19,7 +19,7 @@
   ],
   "scripts": {
     "build:native": "node scripts/build-instance-lock.mjs",
-    "build": "node scripts/build-instance-lock.mjs && tsc -p tsconfig.build.json",
+    "build": "node scripts/build-instance-lock.mjs && node ../../scripts/clean-dist.mjs && tsc -p tsconfig.build.json",
     "pretest": "node scripts/build-instance-lock.mjs",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json"
