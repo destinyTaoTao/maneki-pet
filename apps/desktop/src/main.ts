@@ -347,9 +347,15 @@ document.addEventListener("pointerdown",(event)=>{
   if(!quickMenu.contains(event.target)&&!petButton.contains(event.target))setQuickOpen(false);
 });
 window.addEventListener("pagehide",()=>assistantPanel.dispose(),{once:true});
-if(isTauriRuntime()){
-  void listen("maneki://assistant-open",()=>void openAssistant().catch(()=>showBubble(uiText.runtimeUnavailable)));
-  void invoke<boolean>("assistant_entry").then(open=>{if(open)void openAssistant().catch(()=>showBubble(uiText.runtimeUnavailable));});
+if (isTauriRuntime()) {
+  const unavailable = () => showBubble(uiText.runtimeUnavailable);
+  const openBoard = () => void openAssistant().catch(unavailable);
+  // 先等原生监听注册完成，再取启动期间积压的打开请求，避免两条路径之间漏收。
+  void listen("maneki://assistant-open", openBoard)
+    .catch(unavailable)
+    .then(() => invoke<boolean>("assistant_entry"))
+    .then(open => { if (open) openBoard(); })
+    .catch(unavailable);
 }
 
 const bubbleView = createBubbleView({

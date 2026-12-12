@@ -1,4 +1,5 @@
 mod assistant_control;
+mod assistant_entry;
 mod autostart;
 mod desktop_credential;
 mod interaction;
@@ -191,9 +192,15 @@ fn assistant_view(app: AppHandle, open: bool, compact: Option<bool>) -> Result<(
     Ok(())
 }
 
+fn request_assistant(app: &AppHandle) {
+    if app.state::<assistant_entry::AssistantEntry>().request() {
+        let _ = app.emit("maneki://assistant-open", ());
+    }
+}
+
 #[tauri::command]
-fn assistant_entry() -> bool {
-    std::env::args().any(|arg| arg == "--assistant-view")
+fn assistant_entry(entry: tauri::State<'_, assistant_entry::AssistantEntry>) -> bool {
+    entry.listener_ready() || std::env::args().any(|arg| arg == "--assistant-view")
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -202,6 +209,7 @@ pub fn run() {
         return;
     }
     tauri::Builder::default()
+        .manage(assistant_entry::AssistantEntry::default())
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if args.iter().any(|arg| arg == "--close-view") {
                 app.exit(0);
@@ -209,7 +217,7 @@ pub fn run() {
             }
             with_settings(app, |settings| settings.click_through = false);
             if args.iter().any(|arg| arg == "--assistant-view") {
-                let _ = app.emit("maneki://assistant-open", ());
+                request_assistant(app);
             }
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
@@ -288,7 +296,7 @@ pub fn run() {
                 .menu(&menu)
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "assistant" => {
-                        let _ = app.emit("maneki://assistant-open", ());
+                        request_assistant(app);
                         if let Some(window) = app.get_webview_window("main") {
                             let _ = window.show();
                             let _ = window.set_focus();
