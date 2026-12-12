@@ -4,22 +4,46 @@ Maneki 在 Windows 10/11 x64 上使用 WebView2。安装器提供桌宠与本机
 
 1. 升级前，通过旧版托盘退出助理，确认后台停止，再备份 `%APPDATA%\com.manekipet.desktop\runtime`。备份包含本机凭证。安装器会拒绝覆盖仍在运行的版本。
 2. 运行本包内的安装器。桌宠与 Runtime 随安装器一起升级。安装器按当前用户安装，系统安全提示由用户处理。
-3. 打开小招，从托盘打开助手。在「守夜」点击「前往接入宿主」，或打开「设置 → 高级设置 → 连接」。选择宿主接入后，让宿主跑一次任务，再到「守夜」查看会话状态。
+3. 在安装结束页选择「Open Maneki to choose your agents」打开守夜看板，也可以稍后从托盘打开。在「守夜」点击「前往接入宿主」或「接入 Agent」。仅打开面板不会写入任何宿主配置。选择宿主接入后，让宿主跑一次任务，再到「守夜」查看会话状态。
 
-## Claude Code、Codex 与本机 Bot
+## 选一只小招
 
-在「设置 → 高级设置 → 连接」接入 Codex 或 Claude Code。接入 Codex 后还需在宿主的 `/hooks` 中审阅并信任变更。给本机 Bot 接入时，填写独立的客户端名称，点击「复制 Bot MCP 配置」，把结果粘贴到 Bot 宿主的 MCP 设置。
+右键桌宠打开「全部设置」，也可以聚焦桌宠后按 Shift+F10。点橘子猫、桃桃猴或青团龙，即时切换并保存。旧版形象默认显示橘子猫，首次明确选择时才更新偏好。切换不会改动已接入的 Agent、提醒或开关。
+
+桌宠两侧可以切换勿扰、自动碎碎念、随音乐起舞和登录启动。鼠标悬停或用 Tab 聚焦可看说明。按住小招仍能拖动，透明间隙可以点到桌面。
+
+点下方「动作」，在「互动」和「玩耍」中点播，或选「状态」预览 3 秒思考、工作、等待输入等状态。预览只在本机显示，不会向宿主发消息。按 Esc 返回常用设置，再按一次收起。也可以点右下角的关闭按钮直接回到桌宠。
+
+## 接入 Agent 与本机 Bot
+
+在「设置 → 连接」逐个选择需要接入的宿主。打开或刷新时，小招会在本机 PATH 前 64 项和用户配置位置查找固定文件名，不执行宿主。检测提示和实际接入配置分开显示。发现配置文件可能只是以前留下的记录，未确认安装也可以手动接入。
+
+接入 Codex 后还需在宿主的 `/hooks` 中审阅并信任变更。给本机 Bot 接入时，填写独立的客户端名称，点击「复制 Bot MCP 配置」，把结果粘贴到 Bot 宿主的 MCP 设置。
 
 使用命令行时，先从开始菜单打开小招，再执行相应的 PowerShell 命令。下面使用默认安装目录。使用自定义目录时，在安装目录打开 PowerShell，将命令中的安装路径换成 `.\maneki.cmd`。
 
 ```powershell
 & "$env:LOCALAPPDATA\Maneki\maneki.cmd" setup codex
 & "$env:LOCALAPPDATA\Maneki\maneki.cmd" setup claude-code
+& "$env:LOCALAPPDATA\Maneki\maneki.cmd" setup gemini-cli
+& "$env:LOCALAPPDATA\Maneki\maneki.cmd" setup copilot-cli
+& "$env:LOCALAPPDATA\Maneki\maneki.cmd" setup cursor
+& "$env:LOCALAPPDATA\Maneki\maneki.cmd" setup opencode
 ```
 
-「连接」显示每个宿主在本机已配置的 Hook 数量、工具完成上报模式和最近一次丢弃原因。部分配置或旧版配置可点击更新。「移除」只清除对应宿主的 Maneki 托管 Hook，保留配对凭证及其他 Hook。手工修改配置后可点「重新读取」。
+「连接」显示已配置的 Hook 数量、上报模式和最近一次丢弃原因，OpenCode 单独显示插件状态。部分配置或旧版配置可点击更新。「移除」只清除对应宿主的 Maneki 托管 Hook 或插件，保留配对凭证及其他 Hook。手工修改配置后可点「重新读取」。
 
 Codex 需要在 `/hooks` 中审阅并信任新增或变更的 Hook。在命令末尾追加 `--check` 可核对配置；脚本可用 `--check --json` 读取同一状态。已接入旧版的用户可重新执行相应宿主的 `setup`，将 Maneki 托管的前置工具 Hook 收窄到提问。运行前会备份原配置。安装版的 `args` 命令 Hook 已在 Claude Code `2.1.332` 验证。
+
+Gemini CLI 接入用户目录下的 `.gemini/settings.json`。设置了 `GEMINI_CLI_HOME` 时，需让小招和终端使用相同的绝对主目录。已有文件需为标准 JSON，含注释等不兼容内容时保留原文件。重启 Gemini CLI 会话，确认 Hook 已启用。在 [Gemini CLI 的 Hook 事件](https://geminicli.com/docs/hooks/reference/)中，小招只接收任务开始、工具授权请求、工具执行后、回合回复和会话结束。权限请求以外的通知不会触发等待。会话关闭事件可能未送达。小招不会批准工具调用，也不读取提示词或回复用于展示。
+
+GitHub Copilot CLI 使用用户目录下的 `.copilot/hooks/maneki.json`。如设置了 `COPILOT_HOME`，两端需指向相同的绝对路径，配置位于该目录下的 `hooks/maneki.json`。需要支持[用户级 Hook 与直接执行命令](https://docs.github.com/en/copilot/reference/hooks-reference)的 CLI 版本。接入、更新或移除后重启 CLI。在项目里运行一次任务，观察守夜看板的思考、工作和结束状态。当前只展示主会话进度，异步通知和子代理事件不会触发待答。移动安装目录后，如果标出托管命令失效，点击更新配置即可。
+
+Cursor 使用用户目录下的 `.cursor/hooks.json`，已有文件需为版本 1 的标准 JSON。重新加载 Cursor 窗口，完成一次工具调用或一轮对话。小招只接收 [postToolUse 和 stop](https://cursor.com/docs/agent/hooks)，所以任务刚开始时可能暂时没有进度。多根工作区显示为「Cursor 工作区」。
+
+OpenCode 2 会在用户配置的 `plugins` 目录安装 `maneki-watchdog.js`。默认位置是 `~/.config/opencode/plugins`，设置了 `OPENCODE_CONFIG_DIR` 或 `XDG_CONFIG_HOME` 时，需让两端使用相同的绝对路径。前者优先，后者使用其下的 `opencode` 目录。重启 OpenCode 服务，在项目里运行一次任务后检查守夜看板。插件仅处理[主会话执行事件](https://opencode.ai/docs/build/plugins/server/)，不读取消息正文。若同名文件并非小招管理或已被手动修改，小招会保留原文件并停止写入。
+
+Cursor 和 OpenCode 只提供进度与结果。两者均可在命令后加 `--check` 查看配置，加 `--uninstall` 移除托管项。移除后重新加载对应宿主。
 
 以下命令为本机 Bot 单独配对，并将 stdio MCP 配置复制到剪贴板。请为不同 Bot 使用不同名称。省略 `| Set-Clipboard` 可直接查看配置。
 
@@ -27,7 +51,7 @@ Codex 需要在 `/hooks` 中审阅并信任新增或变更的 Hook。在命令�
 & "$env:LOCALAPPDATA\Maneki\maneki.cmd" pair orca-bot --preset bot --mcp-config | Set-Clipboard
 ```
 
-如果迁移安装目录，重新执行 `setup` 并更新 Bot 的 MCP 配置。Codex 接入会校验安装和凭证路径能否安全写入 Windows 命令行。卸载桌宠前，可用 `setup <宿主> --uninstall` 移除 Maneki 管理的 Hook。若 Codex 的其他 Hook 因位置变动需要重新信任，可在 `/hooks` 审阅。
+如果迁移安装目录，重新执行 `setup` 并更新 Bot 的 MCP 配置。Codex 接入会校验安装和凭证路径能否安全写入 Windows 命令行。卸载桌宠前，可用 `setup <宿主> --uninstall` 移除 Maneki 管理的 Hook 或插件。若 Codex 的其他 Hook 因位置变动需要重新信任，可在 `/hooks` 审阅。
 
 ### 处理等待与排查漏报
 
@@ -64,15 +88,25 @@ omit_tools_from = ["direct", "deferred", "code_mode"]
 
 重开 Codex，在 `/mcp` 核对 `maneki-watchdog` 已连接，在 `/hooks` 审阅并信任变更。若宿主不支持或服务器无法连接，可执行 `maneki.cmd setup codex --post-tool-use command`，重新信任后运行 `codex mcp remove maneki-watchdog`。手工删除该 MCP 配置前也应先切回命令 Hook。
 
+## 用量与轻陪伴
+
+「查看用量」默认打开总览。Codex CLI 显示当前登录环境的额度，Claude Code 显示最近上报。两者分别显示重置和更新时间。点击来源名称进入明细。Claude Code 的会话 Hook 与订阅上报独立，在小招安装目录的 PowerShell 中执行 `.\maneki.cmd setup-claude-usage`，再到 Claude Code 终端完成一次回复并刷新。授权已撤销时，先确认确实需要重新接入，将旧的 `%APPDATA%\com.manekipet.desktop\runtime\clients\claude-code-usage.json` 移至本机安全位置，再重新运行接入命令。不要分享该凭证。每个宿主可单独开启余量提醒，同一有效窗口剩余 10% 或更少时提醒一次。同一批多个窗口合并为一条提醒。两个来源在 3 秒内先后告急时，共用一条气泡，点击后打开总览。重置或读数过期后气泡撤下，旧读数不触发提醒。
+
+轻点空闲的小招可以互动。有会话正在思考、工作或等待时，轻点打开守夜看板。连续空闲约 90 秒后，小招会在动作结束时偶尔伸懒腰或揉脸。勿扰、隐藏窗口或系统减少动态效果都会暂停这些小动作。Codex 正常完成才触发完成反馈，中断后关闭会话不会误报成功。
+
+「设置」可单独开启自动碎碎念和随音乐起舞。音乐联动默认关闭，使用 [Windows 系统媒体会话](https://learn.microsoft.com/en-us/uwp/api/windows.media.control.globalsystemmediatransportcontrolssessionmanager)，仅在播放器明确报告音乐正在播放时周期性播放角色动作。不采集声音或曲目信息，不跟踪节拍。若未起舞，请检查勿扰和系统减少动态效果设置，关闭面板并等待桌宠空闲。未接入系统媒体控制、类型未知或报告为视频的播放器不会触发。
+
 ## dsh 观察插件
 
-在受支持的 dsh 环境中，使用安装包附带的插件 tgz。将下列路径替换成实际文件，重启对应的 dsh profile。
+先在日常使用的 dsh 中运行 `/maneki status`。这条命令只检查小招后台。没有这条命令时，使用随预览版提供的插件 tgz。以下示例用于普通 CLI 的 `web` 配置，请按实际情况替换插件路径。安装或更新后重启对应的 dsh。
 
 ```powershell
-dsh plugin --profile web add 'C:\Downloads\Maneki\maneki-pet-dsh-plugin-0.4.0.tgz'
+dsh plugin --profile web add 'C:\Downloads\Maneki\maneki-pet-dsh-plugin-0.4.1.tgz'
 ```
 
-在 dsh 执行 `/maneki pair` 并核对原生确认框，再执行 `/maneki connect`。用 `/maneki assistant` 可打开守夜看板。
+**Desktop 用户**先打开一次 DeepSeek Harness Desktop 初始化配置，完全退出后，使用 Desktop 自带的 dsh 入口执行 `plugin --profile desktop add <插件包路径>`。全局 npm 入口无法管理保留的 `desktop` 配置。安装后重新启动 Desktop。
+
+首次配对时在 dsh 执行 `/maneki pair` 并核对原生确认框。确认后会自动连接，已配对但断线时可执行 `/maneki connect`。用 `/maneki assistant` 打开守夜看板。插件 `0.4.1` 只展示主会话，多个提问或授权全部回应后方可退出待答。
 
 ## 校验与卸载
 

@@ -2,17 +2,30 @@
 
 **多个 AI Agent 一起跑，不用盯着每个窗口。哪个在等你，小招会招手。**
 
-Maneki（小招）是 Windows 本机的多 Agent 守夜人。接入 Claude Code、Codex、dsh 或 ZCode 后，等待中的会话会优先显示在守夜看板。你可以查看项目和会话定位，再回到对应宿主继续处理。
+Maneki（小招）是 Windows 上的多 Agent 桌面展示层。可以接入 Claude Code、Codex、Gemini CLI、GitHub Copilot CLI、Cursor、OpenCode 2、dsh 或 ZCode。守夜看板优先显示已上报的待答会话。你可以查看项目和会话定位，再回到对应宿主继续处理。
 
-已配对的本机 Bot 也能共用小招的桌面形象，通过 MCP 显示气泡、播放动作、查简报或安排提醒。桌宠内还可管理个人待办与提醒。
+Windows 安装完成时选择打开小招，在「守夜」点击「前往接入宿主」。已有会话时点「接入 Agent」，也可打开「设置 → 连接」。连接页会标出本机发现的命令或配置文件。你可以逐个接入、检查和移除托管 Hook，查看最近的丢弃原因，或复制 Bot MCP 配置。命令行备选入口见 [安装版接入指南](docs/install-windows.md)。
 
-在「设置 → 高级设置 → 装扮」选「云团小白猫」即可切换到四足白猫。点击桌宠会抬爪招手，「试试动作」里还能点播踩奶、拨毛线球、纸箱探头等 30 个动作。
+「查看用量 → 总览」同时显示 Codex 和 Claude Code 的订阅窗口。可以分别开启剩余 10% 或更少时的提醒，同一来源的多条告急会合并展示。两个来源同时告急时，点击气泡打开总览。Claude Code 需单独接入终端状态栏。其他宿主只展示上报的会话进度。
 
-已有 Windows 安装包时，从空守夜看板点击「前往接入宿主」，或打开「设置 → 高级设置 → 连接」。这里可查看 Codex、Claude Code 的 Hook 配置和最近丢弃原因，更新或移除托管 Hook，也可复制 Bot MCP 配置。命令行备选入口见 [安装版接入指南](docs/install-windows.md)。
+会话完成时，小招有空会鼓掌或跳一下。自动碎碎念会给工作和待答让位。在「设置」开启默认关闭的「随音乐起舞」后，三只小动物都会跟着音乐摇摆、转圈。仅在本机查询 Windows 标为音乐的播放状态，不录音、不取歌名，也不分析节拍。勿扰、减少动态效果和会话活动都会暂停联动。
+
+## 迭代路线图
+
+小招专注于展示本机 Agent 的进度、提醒和轻互动。任务执行、授权确认和对话都留在原来的 Agent 里。接下来优先打磨 **Codex 和 dsh 同时工作**的体验。
+
+| 阶段 | 希望解决的问题 | 接下来的工作 |
+| --- | --- | --- |
+| 1 · 陪伴与交互 | 怎么看一眼就知道谁在等我？ | 试做宠物身边的会话概览。让三只角色在空闲、被轻点、工作结束和夜间有不同表现，待答优先。 |
+| 2 · 日用可靠性 | 同时开几个项目，能否准确提醒、快速切回？ | 用 Codex 和 dsh 验证同名项目、并行提问、中断和唤醒。测量冷启动、Hook 开销和连续运行 24 / 72 小时的资源占用。 |
+| 3 · 用量与反馈 | 怎样及时知道额度快用完，又少被打断？ | 试做简明用量预览，标明来源和更新时间。实测低余量提醒、勿扰和音乐播放切换。 |
+| 4 · Windows 预览版 | 新用户能否在 3 分钟内看到第一次待答？ | 完善首次引导和按需接入，在干净环境验证安装、升级、移除及数据保留，提供校验文件和实机演示。 |
+
+以上是计划。已交付功能、实测数据和未完成的验收项见[项目路线图](docs/roadmap.md)。当前额度来源为 Codex 和 Claude Code，dsh 支持进度与待答。
 
 ## 从源码启动
 
-需要 Node.js 22+、Corepack，以及 Windows 上构建 Tauri 所需的 Rust MSVC 工具链、Visual Studio C++ Build Tools 和 WebView2。在仓库根目录运行：
+需要 Node.js 22+、Corepack、FFmpeg 和 ffprobe（用于校验素材），以及 Windows 上构建 Tauri 所需的 Rust MSVC 工具链、Visual Studio C++ Build Tools 和 WebView2。在仓库根目录运行：
 
 ```powershell
 corepack pnpm install --frozen-lockfile
@@ -21,15 +34,20 @@ corepack pnpm --filter @maneki-pet/desktop tauri build --no-bundle
 .\apps\desktop\src-tauri\target\release\maneki-desktop.exe
 ```
 
+三套角色媒体随仓库提供，常规构建不需要重新生成。只在修改角色原画或动作时使用 [生成脚本](apps/desktop/scripts/build-friends.mjs)，输出到独立目录，复核视频、精灵图和头像后同步[发布指纹](apps/desktop/recipes/animals-delivery-v1.json)。旧版素材校验保留在 `node apps/desktop/scripts/validate-packs.mjs --legacy --packs-dir <目录>`。
+
 当前源码预览版本为 `0.2.0-alpha.3`。从旧预览切换前，先通过旧桌宠托盘退出后台，再成套运行当前桌宠和 Runtime。
 
-体验守夜可以先接入 [Codex](#一键接入-claude-code--codex) 和 [dsh](#dsh)，在两个项目里并行工作。勿扰关闭时，气泡优先显示待答摘要。可直达的 Codex 会话点「去 Codex 回应」；其他宿主点「查看这条待答」进入看板复制定位信息。旧宿主缺少定位信息时打开完整看板。将鼠标停在待答气泡上，或用 Tab 聚焦它，可以停下来阅读；会话已处理时气泡自动撤下。
+体验守夜可以先接入 [Codex](#一键接入-agent) 和 [dsh](#dsh)，在两个项目里并行工作。勿扰关闭时，气泡优先显示待答摘要。可直达的 Codex 会话点「去 Codex 回应」；其他宿主点「查看这条待答」进入看板复制定位信息。旧宿主缺少定位信息时打开完整看板。将鼠标停在待答气泡上，或用 Tab 聚焦它，可以停下来阅读；会话已处理时气泡自动撤下。
 
-桌宠启动本机 Runtime，默认监听 `127.0.0.1:18100`。单击小招会招手，右键打开快捷操作，键盘聚焦小招后可按 Shift+F10 打开同一菜单，托盘可找回窗口或切换勿扰。关闭桌宠视图后，Runtime 继续调度已保存的提醒。通过托盘的退出入口可关闭 Runtime。
+桌宠启动本机 Runtime，默认监听 `127.0.0.1:18100`。空闲时轻点小招，它会按形象轮换回应。思考、工作或待答时，轻点直接打开守夜看板。右键或聚焦后按 Shift+F10 可打开快捷菜单，托盘可找回窗口或切换勿扰。关闭桌宠视图后，Runtime 继续调度已保存的提醒。通过托盘的退出入口可关闭 Runtime。
 
 - **守夜**展示宿主、项目、会话阶段及摘要，优先显示在线且等待输入的会话。
+- 小招连续空闲约 90 秒后，偶尔会伸懒腰、揉脸或踩奶。任务完成时会庆祝，明确失败时会歪头或张望。Codex 中断或关闭会话不会触发庆祝。开启系统「减少动态效果」后，状态动画停在静帧，仍可手动点播。
+- 已配对的本机 Bot 也能共用小招的桌面形象，通过 MCP 显示气泡、播放动作、查简报或安排提醒。
 - **提醒与待办**可管理桌面的待办和单次提醒。外部客户端可通过 MCP 管理自己安排的单次和重复提醒。
-- 右键小招可切换勿扰，点**全部设置**即可调整勿扰、自动碎碎念或暂停两小时。「高级设置」保留装扮与点播动作、Windows 登录启动，以及宿主接入、客户端授权和运行状态。切换橘猫娘、白猫娘或黑猫娘时，气泡、快捷菜单和面板会一起换色。
+- 右键小招 → **全部设置**，点上方头像换成橘子猫、桃桃猴或青团龙。四个常用开关就在它身边，鼠标悬停或用 Tab 聚焦可看说明。切换后自动记住选择，原来的勿扰、碎碎念、音乐和登录启动偏好都保留。旧形象默认显示为橘子猫。
+- **设置 → 动作**可以点播招手、踩奶、比心等 16 个动作，也能预览 7 种状态。预览 3 秒后回到当前状态，收到新会话状态时立即切回。通过「连接」管理宿主接入、客户端授权和运行状态。
 - 在快捷操作中点**输入快捷指令**即可输入，按 Esc 收起并保留草稿。可试「哪个会话在等我」「待办：明天交周报」「半小时后提醒我休息」或「来一句」。
 
 ## 一条配对命令，一个 MCP 服务
@@ -55,17 +73,29 @@ node $cli pair orca-bot --preset bot
 
 `watchdog` 只允许上报，`bot` 允许表达、简报和提醒，`full` 包含两者。也可以用 `--scopes` 选取所需能力。工具列表随授权变化。凭证文件只交给对应的本机宿主。可在桌宠设置中撤销，或运行 `node $cli revoke orca-bot`。该客户端此前安排的提醒仍会照常触发。
 
-### 一键接入 Claude Code / Codex
+### 一键接入 Agent
 
-小招运行后，使用 CLI 生成独立的守夜凭证并合入用户级 Hooks：
+小招运行后，按需选择对应的 setup 命令。每个宿主使用独立守夜凭证。OpenCode 2 使用用户级插件，其余使用用户级 Hook。
 
 ```powershell
 node $cli setup claude-code
 node $cli setup codex
+node $cli setup gemini-cli
+node $cli setup copilot-cli
+node $cli setup cursor
+node $cli setup opencode
 node $cli setup codex --check
 ```
 
-更改前会备份已有配置。使用 `setup <宿主> --uninstall` 移除 Maneki 管理的 Hook。Codex 需要通过 `/hooks` 审阅并信任新 Hook。守夜页显示最近收到的更新，可复制会话定位信息，或忽略已无需处理的状态。
+更改前会备份已有配置。使用 `setup <宿主> --uninstall` 移除 Maneki 管理的 Hook 或插件。Codex 首次接入默认安装 7 个命令 Hook，需在 `/hooks` 中审阅并信任。已有的 `PostToolUse` 上报方式在重复接入时保留。守夜页显示最近收到的更新，可复制会话定位信息，或忽略已无需处理的状态。
+
+Gemini CLI 接入使用 [五种 Hook 事件](https://geminicli.com/docs/hooks/reference/)，只显示会话进度和工具权限等待。重启 Gemini CLI 会话，确认 Hook 已启用并跑一次任务。检查配置用 `node $cli setup gemini-cli --check`。详见[安装说明](docs/install-windows.md)。
+
+GitHub Copilot CLI 接入独立的[用户级 Hook 文件](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/use-hooks)。重启 CLI 后可显示任务开始、工具执行后、回合完成和会话结束，暂不提供待答或订阅额度。可用 `node $cli setup copilot-cli --check` 核对配置。
+
+Cursor 通过 [postToolUse 和 stop](https://cursor.com/docs/agent/hooks) 展示工具执行后的进度和回合结果。重新加载窗口后运行一次任务。小招不挂接提交前或审批事件。
+
+OpenCode 2 使用[只读服务端插件](https://opencode.ai/docs/build/plugins/server/)。重启宿主后，在对应项目中运行一次任务。小招按会话归属展示进度和结果，忽略子会话与无法确定归属的事件。Cursor 和 OpenCode 暂无待答提醒和额度数据。配置位置和排障见 [Windows 接入指南](docs/install-windows.md)。
 
 ### Claude Code 手动配置
 
@@ -138,7 +168,7 @@ node $cli report --host zcode --session zcode-42 --project sample --phase waitin
 
 ### dsh
 
-安装 [dsh 插件](apps/dsh-plugin/README.md)，在 dsh 中运行 `/maneki pair` 并确认，再运行 `/maneki connect` 启用只读观察。需要 MCP 工具时，使用 [统一 MCP 配置示例](apps/dsh-plugin/mcp.patch.example.yml)。
+在日常使用的 dsh 配置中执行 `/maneki status`。该命令只检查小招后台。没有这条命令时，先为当前配置安装 [dsh 插件](apps/dsh-plugin/README.md) 并重启 dsh。Desktop 用户通过桌面版自带入口管理插件。首次运行 `/maneki pair` 并确认后会自动连接，断线时可用 `/maneki connect` 重连。插件 `0.4.1` 支持并行提问和授权，最后一项回应后才退出待答。dsh 目前展示会话进度和待答，不提供订阅额度。需要 MCP 工具时，使用 [统一 MCP 配置示例](apps/dsh-plugin/mcp.patch.example.yml)。
 
 ### Orca bot
 
@@ -154,4 +184,4 @@ cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
 corepack pnpm --filter @maneki-pet/desktop tauri build --no-bundle
 ```
 
-参阅 [架构与协议](docs/architecture.md)、[路线图和验收状态](docs/roadmap.md) 与 [ADR-0007](docs/adr/0007-v2-desktop-watchdog-and-body.md)。
+参阅[架构与协议](docs/architecture.md)、[路线图和验收状态](docs/roadmap.md)、[迭代交接](docs/handoff.md) 与 [ADR-0007](docs/adr/0007-v2-desktop-watchdog-and-body.md)。
