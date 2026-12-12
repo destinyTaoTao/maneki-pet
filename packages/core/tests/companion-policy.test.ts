@@ -72,4 +72,33 @@ describe("original companion catalog", () => {
     expect(selectCompanionTemplate({ mode: "automatic", hour: 12, excludedIds: new Set(["c"]), lastTheme: "stretch", lastTemplateId: null }, pool)).toBeNull();
     expect(selectCompanionTemplate({ mode: "manual", hour: 12, excludedIds: new Set(["a", "c"]), lastTheme: null, lastTemplateId: "a" }, pool)?.id).toBe("c");
   });
+  it("连续自动展示能轮到所有主题，问候与当天时段匹配", () => {
+    const input = { mode: "automatic" as const, dayKey: "2026-12-12", hour: 8, excludedIds: new Set<string>(), lastTemplateId: null };
+    const seen: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const lastTheme = seen.at(-1) ?? null;
+      const line = selectCompanionTemplate({ ...input, lastTheme }, companionTemplates)!;
+      expect(line.theme).not.toBe(lastTheme);
+      if (line.theme === "greeting") expect(line.id).toBe("greeting_1");
+      input.excludedIds.add(line.id);
+      seen.push(line.theme);
+    }
+    expect(new Set(seen).size).toBe(6);
+  });
+  it("同主题候选按本地日期轮换，手动请求优先切换主题", () => {
+    const options = { mode: "manual" as const, hour: 16, excludedIds: new Set<string>(), lastTheme: null, lastTemplateId: "company_2" };
+    const pick = (dayKey: string) => selectCompanionTemplate({ ...options, dayKey }, companionTemplates)!;
+    expect(pick("2026-12-12").theme).toBe("stretch");
+    expect(pick("2026-12-12").id).not.toBe(pick("2026-12-13").id);
+    expect(pick("2026-12-12")).toEqual(pick("2026-12-12"));
+  });
+  it("只为少量匹配台词指定现有短动作", () => {
+    const gestures = companionTemplates.filter(t => t.actionId !== null);
+    expect(gestures.map(t => t.actionId)).toContain("stretch");
+    expect(gestures.map(t => t.actionId)).toContain("wave");
+    for (const template of gestures) {
+      expect(["stretch", "wave"]).toContain(template.actionId);
+      expect(template.text).toMatch(template.actionId === "stretch" ? /懒腰|伸展/ : /招招手/);
+    }
+  });
 });

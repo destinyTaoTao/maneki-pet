@@ -118,7 +118,11 @@ export class CompanionService {
       const recent=budget.usedTemplates.filter(u=>companionDayKey(u.lastUsedAt,settings.timeZone)===day||u.lastUsedAt>now-86400000);
       const excludedHashes=new Set(recent.map(u=>u.contentHash));
       const excludedIds=new Set(companionTemplates.filter(t=>excludedHashes.has(hash(t.text))).map(t=>t.id));
-      const template=selectCompanionTemplate({mode,hour:hour(now,settings.timeZone),excludedIds,lastTheme:budget.lastAutomaticTheme,lastTemplateId:mode==="manual"?this.lastManualTemplate:null},companionTemplates);
+      const template=selectCompanionTemplate({
+        mode, dayKey: day, hour: hour(now, settings.timeZone), excludedIds,
+        lastTheme: budget.lastAutomaticTheme,
+        lastTemplateId: mode === "manual" ? this.lastManualTemplate : null,
+      }, companionTemplates);
       if(!template)return this.fail(503,"companion_content_unavailable");
       const digest=hash(template.text),utteranceId=randomUUID();
       budget.attempts=budget.attempts.filter(a=>a.at>now-72*3600000);
