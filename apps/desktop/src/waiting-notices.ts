@@ -47,6 +47,10 @@ export class WaitingNotices {
     } else this.schedule();
   }
 
+  resumePending(): void {
+    this.schedule();
+  }
+
   private schedule(): void {
     if (this.reading || !this.pending.size || this.timer !== undefined) return;
     const delay = 900 - (performance.now() - this.lastShown);
@@ -67,12 +71,15 @@ export class WaitingNotices {
   private flush(): void {
     this.timer = undefined;
     const latest = Array.from(this.pending.entries()).at(-1);
-    this.pending.clear();
     if (!latest) return;
     const [key, event] = latest;
     if (this.show(event, this.count)) {
+      this.pending.clear();
       this.displayed = { key, eventId: event.eventId };
       this.lastShown = performance.now();
+    } else if (typeof event.payload.waitingId !== "string") {
+      // 旧事件没有撤回标识，稍后无法确定是否仍有效。
+      this.pending.delete(key);
     }
   }
 }

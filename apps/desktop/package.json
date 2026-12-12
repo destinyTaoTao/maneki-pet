@@ -7,14 +7,13 @@
     "dev": "vite",
     "prebuild": "node scripts/generate-packs.mjs",
     "build": "tsc -p tsconfig.json && vite build",
-    "pretest": "node scripts/generate-packs.mjs",
     "test": "vitest run && node scripts/validate-packs.mjs",
     "typecheck": "tsc -p tsconfig.json",
     "generate:packs": "node scripts/generate-packs.mjs",
     "prepare:packs": "node scripts/validate-packs.mjs",
     "import:pack": "node scripts/install-pack.mjs",
     "build:catgirl-pack": "node scripts/build-catgirl-pack.mjs",
-    "generate:icons": "node scripts/generate-packs.mjs && tauri icon src-tauri/icons/icon-source.png",
+    "generate:icons": "node scripts/generate-packs.mjs && tauri icon public/variants/cat.png",
     "tauri": "tauri"
   },
   "dependencies": {

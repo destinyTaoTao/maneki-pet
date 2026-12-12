@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createAssistantPanel } from "./assistant-panel.js";
+import { createMotionPicker } from "./pet-motion.js";
+import { createPetWardrobe, preferredPackOrder, petPortrait } from "./pet-wardrobe.js";
 import { AssistantClientError } from "./assistant-client.js";
 
 const { call, local, credential, invokeNative } = vi.hoisted(() => ({
@@ -17,6 +19,7 @@ vi.mock("./assistant-client.js", async (original) => ({
 vi.mock("./runtime-client.js", () => ({
   connectEvents: async () => () => undefined,
   getDnd: async () => false,
+  ensureRuntime: async () => true,
 }));
 
 class PanelNode extends EventTarget {
@@ -40,6 +43,11 @@ class PanelNode extends EventTarget {
 
 const snapshot = { todos: [], reminders: [], settings: { version: 2, timeZone: "Asia/Shanghai" } };
 const companion = { onEvent: vi.fn(), onReady: vi.fn(), onDisconnected: vi.fn(), say: vi.fn() };
+function pendingResult() {
+  let resolve!: (value: unknown) => void;
+  const promise = new Promise<unknown>(finish => { resolve = finish; });
+  return { promise, resolve };
+}
 function setup() {
   const host = new PanelNode();
   const panel = createAssistantPanel(
@@ -62,6 +70,97 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("首页只有猫、猴、龙，按偏好加载不改变位置，旧形象和未知值回退到猫", async () => {
+  const ids = ["mikan-cat", "momo-monkey", "taro-dragon"];
+  for (const old of [null, "xiaozhao-default", "xiaozhao-white", "xiaozhao-black", "cloud-kitten", "mint-test", "invalid"]) {
+    expect(preferredPackOrder(old)).toEqual(ids);
+  }
+  expect(preferredPackOrder("taro-dragon")).toEqual(["taro-dragon", "mikan-cat", "momo-monkey"]);
+  expect(ids.map(petPortrait)).toEqual(["/variants/cat.png", "/variants/monkey.png", "/variants/dragon.png"]);
+  const host = new PanelNode();
+  const wardrobe = createPetWardrobe(id => wardrobe.select(id, id));
+  const panel = createAssistantPanel(
+    host as unknown as HTMLElement, vi.fn(), vi.fn(), new PanelNode() as unknown as HTMLElement,
+    companion, undefined, undefined, undefined, { wardrobe: wardrobe.root, stopPreview: vi.fn() },
+  );
+  try {
+    await panel.open("settings");
+    for (const id of preferredPackOrder("taro-dragon")) wardrobe.add(id, id);
+    const home = host.all().find(n => n.className === "pet-preferences")!;
+    const buttons = home.all().filter(n => n.dataset.variant);
+    expect(buttons.map(n => n.attributes["aria-label"])).toEqual(ids);
+    for (const choice of buttons) {
+      choice.dispatchEvent(new Event("click"));
+      expect(buttons.filter(n => n.attributes["aria-pressed"] === "true")).toEqual([choice]);
+    }
+    expect(local).not.toHaveBeenCalledWith("local-token", "/clients");
+    expect(invokeNative).not.toHaveBeenCalledWith("setup_watchdog", expect.anything());
+  } finally { panel.dispose(); }
+});
+
+it("动作直接点播，状态预览自动还原，收到真实事件后不再触发过期回调", () => {
+  vi.useFakeTimers();
+  try {
+    const display = vi.fn(), restore = vi.fn(), play = vi.fn();
+    const picker = createMotionPicker(display, restore, play);
+    picker.update({ actions: [{ id: "wave", clips: ["wave"], priority: 1, interruptible: true }] });
+    const click = (text: string) => (picker.root as unknown as PanelNode).all()
+      .find(node => node.textContent === text)!.dispatchEvent(new Event("click"));
+    click("睡觉");
+    expect(display).toHaveBeenCalledWith("sleeping");
+    vi.advanceTimersByTime(2999);
+    expect(restore).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(restore).toHaveBeenCalledOnce();
+    click("思考");
+    click("招手");
+    expect(play).toHaveBeenCalledWith("wave");
+    expect(restore).toHaveBeenCalledTimes(2);
+    click("睡觉");
+    picker.stop(false);
+    vi.runAllTimers();
+    expect(restore).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
+});
+
+it("每组最多八个动作，翻组和离开时立即停止预览", () => {
+  const restore = vi.fn();
+  const picker = createMotionPicker(vi.fn(), restore, vi.fn());
+  picker.update({ actions: Array.from({ length: 16 }, (_, i) =>
+    ({ id: "test-" + i, clips: ["wave"], priority: 1, interruptible: true })) });
+  const root = picker.root as unknown as PanelNode;
+  const visible = () => root.children.filter(node => node.className === "motion-choices" && !node.hidden);
+  const click = (text: string) => root.all().find(node => node.textContent === text)!.dispatchEvent(new Event("click"));
+  expect(visible()).toHaveLength(1);
+  expect(visible()[0]!.children).toHaveLength(8);
+  click("test-0");
+  expect(picker.active).toBe(true);
+  click("玩耍");
+  expect(restore).toHaveBeenCalledOnce();
+  expect(visible()).toHaveLength(1);
+  expect(visible()[0]!.children[0]!.textContent).toBe("test-8");
+  click("状态");
+  click("睡觉");
+  picker.stop();
+  expect(restore).toHaveBeenCalledTimes(2);
+  expect(picker.active).toBe(false);
+});
+
+it("本地设置立即展开，后台配对完成时不重新打开已收起窗口", async () => {
+  const pending = pendingResult();
+  credential.mockReturnValue(pending.promise);
+  const { host, panel } = setup();
+  try {
+    const opening = panel.open("settings");
+    expect(host.hidden).toBe(false);
+    expect(host.dataset.compact).toBe("true");
+    panel.close();
+    pending.resolve("local-token");
+    await opening;
+    expect(host.hidden).toBe(true);
+  } finally { panel.dispose(); }
+});
+
 it("主动打开用量后才查询，刷新失败保留上次读数并可返回守夜", async () => {
   const observedAt = Date.now();
   const data = { observedAt, windows: [
@@ -70,6 +169,7 @@ it("主动打开用量后才查询，刷新失败保留上次读数并可返回�
   ] };
   local.mockImplementation(async (_token, path, _body, method) => {
     if (path === "/usage/codex" && method === "GET") return { status: "ready", snapshot: data };
+    if (path === "/usage/claude-code" && method === "GET") return { status: "unavailable", snapshot: null };
     if (path === "/usage/codex/refresh" && method === "POST") throw new Error("disconnected");
     throw new Error(`unexpected request ${path}`);
   });
@@ -94,11 +194,88 @@ it("主动打开用量后才查询，刷新失败保留上次读数并可返回�
 
     await panel.open("usage");
     expect(local.mock.calls.map(([, path]) => path)).toEqual([
-      "/usage/codex", "/usage/codex/refresh", "/usage/codex", "/usage/codex/refresh",
+      "/usage/codex", "/usage/claude-code", "/usage/codex/refresh",
+      "/usage/codex", "/usage/claude-code", "/usage/codex/refresh",
     ]);
   } finally {
     panel.dispose();
   }
+});
+
+it("额度总览分开渲染两个来源，切换明细复用读数，手动刷新只查当前来源", async () => {
+  const codex = pendingResult();
+  const ready = (usedPercent: number) => ({ status: "ready", snapshot: { observedAt: Date.now(), windows: [
+    { durationMinutes: 300, usedPercent, resetsAt: Date.now() + 60_000 },
+  ] } });
+  local.mockImplementation(async (_token, path) => path === "/usage/claude-code" ? ready(92)
+    : path === "/usage/codex" ? { status: "idle", snapshot: null } : codex.promise);
+  const { host, panel } = setup();
+  const find = (text: string) => host.all().find(node => node.textContent === text)!;
+  const sections = () => host.all().filter(node => node.className === "agent-usage" && !node.hidden);
+  try {
+    const opening = panel.open("usage");
+    await vi.waitFor(() => expect(find("剩余 8%")).toBeDefined());
+    expect(find("总览").attributes["aria-pressed"]).toBe("true");
+    expect(sections().map(node => node.attributes["aria-label"])).toEqual(["Codex", "Claude Code"]);
+    expect(find("正在读取 Codex 额度…")).toBeDefined();
+    expect(sections()[1]?.contains(find("额度告急"))).toBe(true);
+    codex.resolve(ready(33));
+    await opening;
+    expect(sections()[0]?.contains(find("剩余 67%"))).toBe(true);
+    host.all().find(node => node.textContent === "Claude Code" && node.attributes["aria-pressed"] === "false")!.dispatchEvent(new Event("click"));
+    expect(sections().map(node => node.attributes["aria-label"])).toEqual(["Claude Code"]);
+    expect(local).toHaveBeenCalledTimes(3);
+    find("刷新额度").dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(local).toHaveBeenCalledTimes(4));
+    expect(local.mock.calls.at(-1)?.[1]).toBe("/usage/claude-code");
+    panel.close();
+    await panel.open("codex-usage");
+    expect(sections().map(node => node.attributes["aria-label"])).toEqual(["Codex"]);
+    expect(local.mock.calls.slice(4).map(([, path]) => path)).toEqual(["/usage/codex", "/usage/codex/refresh"]);
+  } finally { panel.dispose(); }
+});
+
+it("总览仅提供接入引导，在 Claude 明细中显示命令，离开后不再发起 Codex 刷新", async () => {
+  const codex = pendingResult();
+  local.mockImplementation(async (_token, path) => path === "/usage/codex" ? codex.promise
+    : path === "/clients" ? { clients: [] } : { status: "idle", snapshot: null });
+  const { host, panel } = setup();
+  try {
+    const opening = panel.open("usage");
+    const details = host.all().find(node => node.textContent === "查看接入方式")!;
+    const setupPanel = host.all().find(node => node.className === "agent-usage-setup")!;
+    await vi.waitFor(() => expect(details.hidden).toBe(false));
+    expect(setupPanel.hidden).toBe(true);
+    details.dispatchEvent(new Event("click"));
+    expect(details.hidden).toBe(true);
+    expect(setupPanel.hidden).toBe(false);
+    expect(document.activeElement).toHaveProperty("textContent", "Claude Code");
+    codex.resolve({ status: "idle", snapshot: null });
+    await opening;
+    expect(local.mock.calls.map(([, path]) => path)).toEqual(["/usage/codex", "/usage/claude-code", "/clients"]);
+  } finally { panel.dispose(); }
+});
+
+it("撤销后重新打开 Claude 额度，旧请求迟到也不能恢复上轮告急读数", async () => {
+  const first = pendingResult();
+  local.mockImplementationOnce(() => first.promise)
+    .mockResolvedValueOnce({ status: "idle", snapshot: null })
+    .mockResolvedValueOnce({ clients: [{ name: "claude-code-usage", scopes: ["observe"], revokedAt: "2026-12-12" }] });
+  const { host, panel } = setup();
+  try {
+    const old = panel.open("claude-usage");
+    await vi.waitFor(() => expect(local).toHaveBeenCalledTimes(1));
+    panel.close();
+    const next = panel.open("claude-usage");
+    await vi.waitFor(() => expect(local).toHaveBeenCalledTimes(3));
+    await next;
+    first.resolve({ status: "ready", snapshot: { observedAt: Date.now(), windows: [
+      { durationMinutes: 300, usedPercent: 99, resetsAt: Date.now() + 60_000 },
+    ] } });
+    await old;
+    expect(host.all().some(node => node.textContent.includes("授权已撤销"))).toBe(true);
+    expect(host.all().some(node => node.dataset.usage === "low")).toBe(false);
+  } finally { panel.dispose(); }
 });
 
 it("Claude 用量入口只读取本机快照，切换 Codex 后按需刷新", async () => {
@@ -122,6 +299,55 @@ it("Claude 用量入口只读取本机快照，切换 Codex 后按需刷新", as
   } finally {
     panel.dispose();
   }
+});
+
+it.each([
+  { clients: [{ name: "claude-code", scopes: ["observe"] }], hint: "尚未授权" },
+  { clients: [{ name: "claude-code-usage", scopes: ["observe"], revokedAt: "2026-01-01" }], hint: "授权已撤销" },
+  { clients: [{ name: "claude-code-usage", scopes: ["observe"], revokedAt: "2026-01-01" },
+    { name: "claude-code-usage", scopes: ["observe"], revokedAt: null }], hint: "正在等状态栏上报" },
+])("Claude 无读数时检查独立额度授权，提示 $hint", async ({ clients, hint }) => {
+  local.mockImplementation(async (_, path) => path === "/clients" ? { clients } : { status: "idle", snapshot: null });
+  const writeText = vi.fn();
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  const { host, panel } = setup();
+  try {
+    await panel.open("claude-usage");
+    expect(local.mock.calls.map(([, path]) => path)).toEqual(["/usage/claude-code", "/clients"]);
+    expect(host.all().some(node => node.textContent.includes(hint))).toBe(true);
+    expect(writeText).not.toHaveBeenCalled();
+    host.all().find(node => node.textContent === "复制命令")!.dispatchEvent(new Event("click"));
+    expect(writeText).toHaveBeenCalledWith(".\\maneki.cmd setup-claude-usage");
+  } finally { panel.dispose(); }
+});
+
+it("读取失败不误报未授权，也不引导重复安装", async () => {
+  local.mockRejectedValue(new Error("offline"));
+  const { host, panel } = setup();
+  try {
+    await panel.open("claude-usage");
+    expect(host.all().some(node => node.textContent.includes("未能读取本机用量"))).toBe(true);
+    expect(host.all().find(node => node.className === "agent-usage-setup")?.hidden).toBe(true);
+  } finally { panel.dispose(); }
+});
+
+it("过期和重置的窗口均不会标为额度告急", async () => {
+  vi.useFakeTimers();
+  const now = Date.now();
+  local.mockResolvedValue({ status: "ready", snapshot: { observedAt: now, windows: [
+    { durationMinutes: 300, usedPercent: 90, resetsAt: now + 1_000 },
+    { durationMinutes: 10080, usedPercent: 91, resetsAt: now + 600_000 },
+  ] } });
+  const { host, panel } = setup();
+  const states = () => host.all().flatMap(node => node.dataset.usage ?? []);
+  try {
+    await panel.open("claude-usage");
+    expect(states()).toEqual(["low", "low"]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(states()).toEqual(["previous", "low"]);
+    await vi.advanceTimersByTimeAsync(299_000);
+    expect(states()).toEqual(["previous", "previous"]);
+  } finally { panel.dispose(); vi.useRealTimers(); }
 });
 
 it("已看见保留宿主等待，复制相同局部 ID 时包含来源", async () => {
@@ -176,6 +402,29 @@ it("把等待中的宿主置顶并按纯文本显示摘要", async () => {
     const cards = host.all().filter((node) => node.dataset.phase);
     expect(cards.map((card) => card.children[0]?.textContent)).toEqual(["Codex", "dsh"]);
     expect(cards[0]?.children.some((node) => node.textContent === "<img>")).toBe(true);
+  } finally { panel.dispose(); }
+});
+
+it("大量已完成和离线记录不会挤走活跃会话，统计按截断前的快照计算", async () => {
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+  const row = (phase: string, observedAt: number) => ({ sessionId: String(observedAt), phase, observedAt, projectName: "sample" });
+  call.mockResolvedValue({ ...snapshot, observations: [
+    { connected: false, sessions: [row("waiting_input", 99)] },
+    { connected: true, sessions: [
+      ...Array.from({ length: 20 }, (_, i) => row("completed", 10 + i)),
+      row("working", 2), row("thinking", 3), row("waiting_input", 1),
+    ] },
+  ] });
+  const { host, panel } = setup();
+  try {
+    await panel.open();
+    const phases = host.all().filter(node => node.dataset.phase).map(node => node.dataset.phase);
+    expect(phases).toHaveLength(20);
+    expect(phases.slice(0, 4)).toEqual(["waiting_input", "thinking", "working", "completed"]);
+    expect(host.all().some(node => node.textContent === "1 个待回应 · 2 个进行中 · 共 24 个会话")).toBe(true);
+    host.all().find(node => node.textContent === "接入 Agent")!.dispatchEvent(new Event("click"));
+    expect(host.dataset.tab).toBe("settings");
+    expect(invokeNative).not.toHaveBeenCalledWith("setup_watchdog", expect.anything());
   } finally { panel.dispose(); }
 });
 
@@ -260,6 +509,9 @@ it.each([{ observations: [] }, { observations: [{ sessions: [] }] }])("空看板
     expect(host.dataset.tab).toBe("settings");
     expect(host.all().find((node) => node.className === "pet-connections")?.hidden).toBe(false);
     expect(host.all().find((node) => node.textContent === "连接")?.attributes["aria-pressed"]).toBe("true");
+    expect(host.dataset.compact).toBe("false");
+    panel.backOrClose();
+    expect(host.dataset.tab).toBe("sessions");
     expect(invokeNative).not.toHaveBeenCalledWith("setup_watchdog", expect.anything());
   } finally { panel.dispose(); }
 });
@@ -276,7 +528,7 @@ it("设置页只显示外部授权并可撤销对应客户端", async () => {
   try {
     await panel.open("settings");
     expect(local).not.toHaveBeenCalledWith("local-token", "/clients");
-    host.all().find(node => node.textContent === "高级设置")!.dispatchEvent(new Event("click"));
+    expect(host.dataset.compact).toBe("true");
     host.all().find(node => node.textContent === "连接")!.dispatchEvent(new Event("click"));
     await vi.waitFor(() => expect(host.all().some(node => node.attributes["aria-label"] === "撤销授权 orca")).toBe(true));
     expect(host.all().some((node) => ["desktop-assistant", "desktop-shell"].includes(node.textContent))).toBe(false);
@@ -292,17 +544,23 @@ it("设置页按用户点击配置指定宿主并复制命名 Bot 的 MCP 配置
   const config = '{"command":"maneki-runtime.exe","args":["bundle.mjs","mcp"],"env":{"MANEKI_TOKEN_FILE":"fixture.json"}}';
   const empty = { configured: false, installedEvents: 0, totalEvents: 7, legacyPreToolUse: false, mode: null, lastDrop: null };
   let codexInstalled = false;
+  let pluginInstalled = false;
   invokeNative.mockImplementation(async (command, args) => {
     if (command === "bot_mcp_config") return config;
     if (command === "watchdog_status") {
+      if (args.host === "opencode") return {
+        ...empty, configured: pluginInstalled, totalEvents: 1, installedEvents: Number(pluginInstalled),
+        mode: pluginInstalled ? "plugin" : null,
+      };
       if (args.host === "claude-code") return { ...empty, totalEvents: 8 };
       return codexInstalled ? { ...empty, configured: true, installedEvents: 7, mode: "mcp" } : empty;
     }
+    if (args?.host === "opencode") pluginInstalled = command === "setup_watchdog";
     if (args?.host === "codex") codexInstalled = command === "setup_watchdog";
     return undefined;
   });
   const { host, panel } = setup();
-  const find = (label: string) => host.all().find((node) => node.textContent === label)!;
+  const find = (label: string) => host.all().find((node) => node.textContent === label || node.attributes["aria-label"] === label)!;
   const click = (label: string) => find(label).dispatchEvent(new Event("click"));
   try {
     await panel.open("settings");
@@ -312,13 +570,16 @@ it("设置页按用户点击配置指定宿主并复制命名 Bot 的 MCP 配置
     expect(section("assistant-appearance").hidden).toBe(true);
     expect(section("pet-connections").hidden).toBe(true);
     expect(invokeNative).not.toHaveBeenCalledWith("watchdog_status", expect.anything());
-    click("高级设置");
+    click("动作");
+    expect(host.dataset.settingsPage).toBe("wardrobe");
+    expect(host.dataset.compact).toBe("true");
     expect(section("assistant-appearance").hidden).toBe(false);
     expect(section("pet-preferences").hidden).toBe(true);
     click("返回常用设置");
     expect(section("pet-preferences").hidden).toBe(false);
-    click("高级设置");
+    expect(host.dataset.compact).toBe("true");
     click("连接");
+    expect(host.dataset.compact).toBe("false");
     expect(section("pet-connections").hidden).toBe(false);
     await vi.waitFor(() => expect(find("接入 Codex")).toHaveProperty("disabled", false));
     click("接入 Codex");
@@ -328,6 +589,8 @@ it("设置页按用户点击配置指定宿主并复制命名 Bot 的 MCP 配置
     expect(invokeNative).not.toHaveBeenCalledWith("setup_watchdog", { host: "claude-code" });
     await vi.waitFor(() => expect(find("接入 Claude Code")).toHaveProperty("disabled", false));
     expect(find("已配置 7/7 · MCP 模式")).toBeDefined();
+    expect(invokeNative.mock.calls.filter(([cmd]) => cmd === "watchdog_status").map(([, args]) => args.host))
+      .toEqual(["codex", "claude-code", "gemini-cli", "copilot-cli", "cursor", "opencode", "codex"]);
     expect(find("更新 Codex 配置")).toBeDefined();
     click("移除 Codex 托管 Hook");
     await vi.waitFor(() => expect(find("接入 Codex")).toHaveProperty("disabled", false));
@@ -336,6 +599,30 @@ it("设置页按用户点击配置指定宿主并复制命名 Bot 的 MCP 配置
     click("接入 Claude Code");
     await vi.waitFor(() => expect(find("复制 Bot MCP 配置")).toHaveProperty("disabled", false));
     expect(invokeNative).toHaveBeenCalledWith("setup_watchdog", { host: "claude-code" });
+    expect(invokeNative).not.toHaveBeenCalledWith("setup_watchdog", { host: "gemini-cli" });
+    click("接入 Gemini CLI");
+    await vi.waitFor(() => expect(find("复制 Bot MCP 配置")).toHaveProperty("disabled", false));
+    expect(invokeNative).toHaveBeenCalledWith("setup_watchdog", { host: "gemini-cli" });
+    expect(host.all().some(node => node.textContent.includes("请重启终端会话"))).toBe(true);
+    expect(invokeNative).not.toHaveBeenCalledWith("setup_watchdog", { host: "copilot-cli" });
+    click("接入 GitHub Copilot CLI");
+    await vi.waitFor(() => expect(find("复制 Bot MCP 配置")).toHaveProperty("disabled", false));
+    expect(invokeNative).toHaveBeenCalledWith("setup_watchdog", { host: "copilot-cli" });
+    expect(host.all().some(node => node.textContent.includes("请重启 CLI"))).toBe(true);
+
+    expect(invokeNative).not.toHaveBeenCalledWith("setup_watchdog", { host: "cursor" });
+    click("接入 Cursor");
+    await vi.waitFor(() => expect(find("接入 OpenCode")).toHaveProperty("disabled", false));
+    expect(invokeNative).toHaveBeenCalledWith("setup_watchdog", { host: "cursor" });
+    expect(invokeNative).not.toHaveBeenCalledWith("setup_watchdog", { host: "opencode" });
+    click("接入 OpenCode");
+    await vi.waitFor(() => expect(find("更新 OpenCode 配置")).toHaveProperty("disabled", false));
+    expect(find("已配置只读插件")).toBeDefined();
+    expect(find("移除 OpenCode 插件").hidden).toBe(false);
+    click("移除 OpenCode 插件");
+    await vi.waitFor(() => expect(find("接入 OpenCode")).toHaveProperty("disabled", false));
+    expect(invokeNative).toHaveBeenCalledWith("uninstall_watchdog", { host: "opencode" });
+    expect(find("移除 OpenCode 插件").hidden).toBe(true);
 
     const name = find("Bot 客户端名称").children[0]!;
     name.value = "../invalid";
@@ -350,11 +637,102 @@ it("设置页按用户点击配置指定宿主并复制命名 Bot 的 MCP 配置
   } finally { panel.dispose(); }
 });
 
+it("dsh 入口以实际快照区分连接和失联，展开指引不会修改宿主配置", async () => {
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+  const source = { host: "dsh", clientId: "dsh-client", profileId: "desktop", sourceId: "desktop", connected: true, sessions: [] };
+  call.mockResolvedValue({ ...snapshot, observations: [source] });
+  invokeNative.mockImplementation(async cmd => cmd === "watchdog_status"
+    ? { configured: false, installedEvents: 0, totalEvents: 4 } : undefined);
+  const { host, panel } = setup();
+  const find = (label: string) => host.all().find(node => node.textContent === label)!;
+  try {
+    await panel.open();
+    find("前往接入宿主").dispatchEvent(new Event("click"));
+    const guide = find("接入说明");
+    expect(guide.attributes["aria-label"]).toBe("dsh 接入说明");
+    expect(find("已收到上报").dataset.state).toBe("connected");
+    guide.dispatchEvent(new Event("click"));
+    expect(guide.attributes["aria-expanded"]).toBe("true");
+    const pairing = host.all().find(node => node.textContent.includes("/maneki pair"))!;
+    expect(pairing.hidden).toBe(true);
+    call.mockResolvedValue({ ...snapshot, observations: [{ ...source, connected: false }] });
+    find("重新读取").dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(find("上报已中断").dataset.state).toBe("offline"));
+    expect(pairing.hidden).toBe(false);
+    expect(invokeNative.mock.calls.every(([command]) => command !== "setup_watchdog" && command !== "uninstall_watchdog")).toBe(true);
+  } finally { panel.dispose(); }
+});
+
+it("重复刷新接入页时最多并行检查两个宿主，旧结果不覆盖新状态", async () => {
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+  const gate = pendingResult();
+  const calls: string[] = [];
+  invokeNative.mockImplementation(async (command, args) => {
+    if (command !== "watchdog_status") return;
+    calls.push(args.host);
+    if (calls.length <= 2) return gate.promise;
+    return { configured: false, installedEvents: 0, totalEvents: 4 };
+  });
+  const { host, panel } = setup();
+  const click = (text: string) => host.all().find(node => node.textContent === text)!.dispatchEvent(new Event("click"));
+  try {
+    await panel.open();
+    click("前往接入宿主");
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    click("重新读取");
+    click("重新读取");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(calls).toEqual(["codex", "claude-code"]);
+    gate.resolve({ configured: true, installedEvents: 7, totalEvents: 7, mode: "mcp" });
+    await vi.waitFor(() => expect(calls).toHaveLength(8));
+    expect(calls.slice(2)).toEqual(["codex", "claude-code", "gemini-cli", "copilot-cli", "cursor", "opencode"]);
+    expect(host.all().some(node => node.textContent.includes("已配置 7/7"))).toBe(false);
+  } finally { panel.dispose(); }
+});
+
+it("从看板按需识别宿主，探测失败不影响手动接入，旧结果不覆盖新的识别", async () => {
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+  const stale = pendingResult();
+  let reads = 0;
+  invokeNative.mockImplementation(async command => {
+    if (command === "watchdog_status") return { configured: false, installedEvents: 0, totalEvents: 4 };
+    if (command !== "detect_watchdog_hosts") return;
+    if (++reads === 1) return stale.promise;
+    if (reads === 2) return { codex: "settings", "claude-code": "command", "gemini-cli": "unknown", "copilot-cli": "command", cursor: "command", opencode: "settings" };
+    throw new Error("unavailable");
+  });
+  const { host, panel } = setup();
+  const find = (text: string) => host.all().find(node => node.textContent === text || node.attributes["aria-label"] === text)!;
+  const hints = () => host.all().filter(n => n.className === "host-detection").map(n => n.textContent);
+  try {
+    await panel.open();
+    expect(reads).toBe(0);
+    find("前往接入宿主").dispatchEvent(new Event("click"));
+    expect(invokeNative).toHaveBeenCalledWith("detect_watchdog_hosts");
+    await vi.waitFor(() => expect(find("接入 Codex")).toHaveProperty("disabled", false));
+    find("重新读取").dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(hints()).toEqual(["发现配置文件", "发现本机命令", "未确认安装", "发现本机命令", "发现本机命令", "发现配置文件"]));
+    stale.resolve({ codex: "command" });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(hints()[0]).toBe("发现配置文件");
+    find("重新读取").dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(hints()).toEqual(Array(6).fill("未确认安装")));
+    expect(find("接入 GitHub Copilot CLI")).toHaveProperty("disabled", false);
+    expect(invokeNative).not.toHaveBeenCalledWith("setup_watchdog", expect.anything());
+    host.all().find(node => node.textContent === "返回守夜" && node.className === "settings-back")!.dispatchEvent(new Event("click"));
+    expect(host.dataset.tab).toBe("sessions");
+    expect(document.activeElement).toBe(find("前往接入宿主"));
+  } finally { panel.dispose(); }
+});
+
 it("独立展示宿主的读取错误、部分配置和丢弃原因", async () => {
   vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
   invokeNative.mockImplementation(async (command, args) => {
     if (command !== "watchdog_status") return;
     if (args.host === "codex") throw "watchdog_status_failed";
+    if (args.host === "copilot-cli") return {
+      configured: false, installedEvents: 0, totalEvents: 4, legacyPreToolUse: false, mode: null, staleManaged: true,
+    };
     return {
       configured: false, installedEvents: 1, totalEvents: 8, legacyPreToolUse: true, mode: "command",
       lastDrop: { at: "2026-01-01T00:00:00.000Z", reason: "invalid_input" },
@@ -364,13 +742,15 @@ it("独立展示宿主的读取错误、部分配置和丢弃原因", async () =
   try {
     await panel.open();
     host.all().find((node) => node.textContent === "前往接入宿主")!.dispatchEvent(new Event("click"));
-    const find = (text: string) => host.all().find((node) => node.textContent.includes(text));
+    const find = (text: string) => host.all().find((node) => node.textContent.includes(text) || node.attributes["aria-label"] === text);
     await vi.waitFor(() => expect(find("旧版前置 Hook")).toBeDefined());
     expect(find("部分配置 1/8")).toBeDefined();
     expect(find("输入格式无效")).toBeDefined();
-    expect(find("无法读取 Hook 配置")).toBeDefined();
+    expect(find("无法读取接入配置")).toBeDefined();
     expect(find("接入 Codex")).toHaveProperty("disabled", true);
     expect(find("移除 Claude Code 托管 Hook")?.hidden).toBe(false);
+    expect(find("托管命令已失效或重复")).toBeDefined();
+    expect(find("移除 GitHub Copilot CLI 托管 Hook")?.hidden).toBe(false);
   } finally { panel.dispose(); }
 });
 
@@ -389,6 +769,27 @@ it("从快捷菜单进入时聚焦输入，收起后再开仍保留未提交的�
   } finally { panel.dispose(); }
 });
 
+it("冷启动期间只执行已提交的内容，不清空新草稿", async () => {
+  const pending = pendingResult();
+  credential.mockReturnValue(pending.promise);
+  call.mockImplementation(async (_token, path) => path === "/chat" ? { reply: { text: "已记录待办" } } : snapshot);
+  const { host, panel } = setup();
+  try {
+    const opening = panel.open("command");
+    const input = document.activeElement as HTMLInputElement;
+    input.value = "待办：买牛奶";
+    host.all().find(node => node.className === "assistant-command")!.requestSubmit();
+    input.value = "待办：明早再说";
+    pending.resolve("local-token");
+    await opening;
+    await vi.waitFor(() => expect(host.all().find(node => node.className === "assistant-notice")?.textContent).toBe("已记录待办"));
+    expect(call.mock.calls.filter(([, path]) => path === "/chat")).toEqual([
+      ["local-token", "/chat", expect.objectContaining({ text: "待办：买牛奶" })],
+    ]);
+    expect(input.value).toBe("待办：明早再说");
+  } finally { panel.dispose(); }
+});
+
 it("快捷指令展示实际回复并刷新待办与提醒", async () => {
   call.mockImplementation(async (_token, path) => path === "/chat" ? { reply: { text: "已记录待办" } } : snapshot);
   const { host, panel } = setup();
@@ -398,6 +799,25 @@ it("快捷指令展示实际回复并刷新待办与提醒", async () => {
     host.all().find((node) => node.className === "assistant-command")!.requestSubmit();
     await vi.waitFor(() => expect(host.all().some((node) => node.textContent === "已记录待办")).toBe(true));
     expect(call).toHaveBeenCalledWith("local-token", "/chat", expect.objectContaining({ text: "待办：买牛奶", requestId: expect.any(String) }));
+  } finally { panel.dispose(); }
+});
+
+it("从待答看板切到设置时，迟到的空快照不会抢回焦点或显示旧提示", async () => {
+  const target = { host: "codex", clientId: "test", sourceId: "old", sessionId: "019deabc-0000-7000-abcd-000000000000" };
+  const pending = pendingResult();
+  call.mockReturnValueOnce(pending.promise);
+  const { host, panel } = setup();
+  try {
+    const opening = panel.open("sessions", target, "跳转失败");
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("local-token", "/snapshot"));
+    host.all().find(node => node.dataset.view === "settings")!.dispatchEvent(new Event("click"));
+    const control = host.all().find(node => node.attributes["aria-label"] === "勿扰")!;
+    control.focus();
+    pending.resolve(snapshot);
+    await opening;
+    expect(host.dataset.compact).toBe("true");
+    expect(document.activeElement).toBe(control);
+    expect(host.all().find(node => node.className === "assistant-notice")?.textContent).toBe("");
   } finally { panel.dispose(); }
 });
 
@@ -417,6 +837,7 @@ it("气泡定位精确到来源，过期待答不再跳转，同名会话仍可�
     expect(first.all().find(node => node.className === "session-primary")).toBe(document.activeElement);
     expect(host.all().some(node => node.textContent === "其他会话（1）")).toBe(true);
     expect(await panel.returnIfWaiting({ ...target, host: "custom" })).toBe(false);
+    expect(await panel.returnIfWaiting(target, () => false)).toBe(false);
     expect(await panel.returnIfWaiting(target)).toBe(true);
     waiting = false;
     expect(await panel.returnIfWaiting(target)).toBe(false);

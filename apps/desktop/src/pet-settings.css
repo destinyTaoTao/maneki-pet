@@ -1,193 +1,384 @@
-.assistant-settings .settings-categories {
+/* 常用设置和动作直接围着桌宠。透明父层不吃点击，命中区域与 main 中可见控件一致。 */
+#app:has(.assistant-panel[data-compact="true"]:not([hidden])) .pet-button {
+  position: absolute;
+  top: 56%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  --size: min(224px, 46.67vw, 56vh, max(96px, 100vw - 196px));
+  width: var(--size);
+  height: var(--size);
+}
+#app:has(.assistant-panel[data-compact="true"]:not([hidden])) .status-bubble {
+  left: 50%;
+  max-width: calc(100vw - 32px);
+  max-height: 34px;
+  padding-block: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#app:has(.assistant-panel[data-compact="true"]:not([hidden])) .status-bubble[data-interactive="true"] {
   display: flex;
-  gap: 18px;
-  margin-bottom: 14px;
-  border-bottom: 1px solid var(--rule);
+  align-items: center;
+  max-width: calc(100vw - 48px);
+  padding-block: 4px;
 }
-.assistant-settings .settings-categories button {
-  margin: 0 0 -1px;
-  padding: 7px 4px;
-  background: transparent;
-  color: var(--muted);
-  border: 0;
-  border-bottom: 3px solid transparent;
-  border-radius: 0;
-  box-shadow: none;
+#app:has(.assistant-panel[data-compact="true"]:not([hidden])) .status-bubble span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.assistant-settings .settings-categories button[aria-pressed="true"] {
+.assistant-panel .settings-categories { display: none; }
+.assistant-panel[data-compact="true"] {
+  --lift: 0 2px 5px #28160618, 0 6px 14px #2816061a;
+  --edge: 1px solid color-mix(in srgb, var(--rule) 70%, var(--field));
+  --wing: clamp(92px, 24vw, 116px);
+  --indent: max(8px, calc(50% - 224px));
+  --dock: min(294px, 100vw - 68px);
+  --floor: max(9px, 3vh);
+  font-size: 13px;
+}
+.assistant-panel[data-compact="true"] :is(.assistant-drawer, .assistant-paper, main, header, .settings-panel) {
+  display: contents;
+  pointer-events: none;
+}
+.assistant-panel[data-compact="true"] .assistant-drawer { --lift: inherit; }
+.assistant-panel[data-compact="true"] :is(.assistant-rail-mark, [data-view="settings"], header strong),
+.assistant-panel[data-compact="true"]:not(:has(.assistant-notice:not(:empty))) .panel-reload {
+  display: none;
+}
+.assistant-panel[data-compact="true"] :is(nav, header button, .preference-row, .murmur-snooze,
+  .murmur-preference p, .wardrobe-choices button, .motion-tabs, .motion-choices button) {
+  pointer-events: auto;
+  box-shadow: var(--lift);
+  border: var(--edge);
+  border-radius: 40px;
+  background: var(--paper);
+  margin: 0;
+}
+.assistant-panel[data-compact="true"] nav {
+  position: absolute;
+  left: calc(50% - 25px);
+  transform: translateX(-50%);
+  bottom: var(--floor);
+  width: var(--dock);
+  padding: 4px;
+  gap: 0;
+}
+.assistant-panel[data-compact="true"] nav button {
+  flex: 1;
+  padding: 7px 0;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--ink);
+}
+.assistant-panel[data-compact="true"] .settings-categories {
+  display: flex;
+  flex: 2;
+  align-items: center;
+}
+.settings-categories::before { content: ""; width: 1px; height: 16px; background: var(--rule); }
+.assistant-panel[data-compact="true"] .settings-categories button {
   color: var(--accent);
   background: transparent;
-  border-bottom-color: var(--accent);
-  font-weight: 700;
 }
-.wardrobe-scene {
+.assistant-panel[data-compact="true"] :is(nav button, header button):hover { background: var(--tonal); color: var(--accent); }
+.assistant-panel[data-compact="true"] header button {
+  position: absolute;
+  width: 40px;
+  height: 40px;
+  bottom: calc(var(--floor) + 2px);
+  left: calc(50% + var(--dock) / 2 - 15px);
+}
+.assistant-panel[data-compact="true"] .panel-reload {
+  inset: 5px 8px auto auto;
+  width: 32px;
+  height: 32px;
+}
+.assistant-panel[data-compact="true"] .assistant-notice:not(:empty) {
+  position: absolute;
+  inset: 5px 46px auto 10px;
+  padding: 6px 12px;
+  background: var(--paper);
+  border-radius: 16px;
+  box-shadow: var(--lift);
+  pointer-events: auto;
+  max-height: 34px;
+}
+.wardrobe-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+}
+.wardrobe-choices, .motion-tabs {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  top: max(43px, calc(56% - 178px));
+  left: 50%;
+  transform: translateX(-50%);
+  gap: clamp(10px, 4vw, 20px);
+}
+.assistant-panel[data-compact="true"] .wardrobe-choices button {
+  --portrait: min(60px, 16vw, 15vh);
   position: relative;
-  isolation: isolate;
+  display: grid;
+  place-items: center;
+  width: var(--portrait);
+  height: var(--portrait);
+  padding: 0;
+  background: var(--field);
+  color: var(--ink);
+}
+.wardrobe-choices button:not(:nth-child(2)) { top: 13px; }
+.wardrobe-choices img {
+  width: 95%;
+  height: 95%;
+  object-fit: contain;
+  transform-origin: 50% 85%;
+  transition: transform 200ms cubic-bezier(.2,.85,.3,1);
+}
+.wardrobe-choices button:enabled:is(:hover, :focus-visible) img { transform: translateY(-3px) rotate(-4deg); }
+.wardrobe-choices button:enabled:active img { transform: scale(.94); }
+.assistant-panel[data-compact="true"] .wardrobe-choices button[aria-pressed="true"] {
+  box-shadow: 0 0 0 2px var(--field), 0 0 0 4px var(--accent), var(--lift);
+  background: var(--tonal);
+}
+.wardrobe-choices button[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  bottom: -2px;
+  right: -2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid var(--field);
+  background: var(--accent) url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20stroke%3D%22white%22%20stroke-width%3D%223%22%20fill%3D%22none%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20d%3D%22M5%2012l5%205L19%207%22%2F%3E%3C%2Fsvg%3E") center / 15px no-repeat;
+}
+.wardrobe-choices span, .assistant-settings .preference-row small, .assistant-settings .motion-hint {
+  display: none;
+  position: fixed;
+  width: max-content;
+  max-width: calc(100vw - 20px);
+  left: 50%;
+  top: 7px;
+  transform: translateX(-50%);
+  padding: 5px 12px;
+  border-radius: 18px;
+  box-shadow: var(--lift);
+  background: var(--field);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+  text-align: center;
+  pointer-events: none;
+}
+.wardrobe-choices span { position: absolute; top: -35px; }
+.wardrobe-choices img[hidden] + span, .wardrobe-choices button:disabled span { position: static; transform: none; padding: 0; box-shadow: none; }
+.wardrobe-choices img[hidden] + span, .wardrobe-choices button:is(:hover, :focus-visible) span,
+.preference-row:is(:hover, :has(:focus-visible)) small, .assistant-settings .motion-hint { display: block; }
+.pet-preferences:has(:focus-visible) .preference-row:not(:has(:focus-visible)) small,
+.pet-preferences:has(:focus-visible) .wardrobe-choices button:not(:focus-visible) span,
+.assistant-panel:has(.assistant-notice:not(:empty)) :is(.preference-row small, .motion-hint, .wardrobe-choices span),
+#app:has(.status-bubble[data-visible="true"]) :is(.preference-row small, .motion-hint, .wardrobe-choices span) { display: none; }
+
+.assistant-panel[data-compact="true"] .preference-row {
+  position: absolute;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  min-height: 164px;
-  overflow: hidden;
-  padding: 8px 18px 8px 22px;
-  border-radius: 14px;
-  background: var(--scene);
-  color: var(--ink);
-}
-/* 让小幅肖像与衣服保持明暗分离，配饰的暖色在背景中有呼应。 */
-:root:is([data-pet-theme="white"], [data-pet-theme="black"]) .wardrobe-scene {
-  background: linear-gradient(110deg, var(--scene) 42%, color-mix(in srgb, var(--scene) 78%, var(--light)));
-}
-.wardrobe-scene > div:first-child { min-width: 0; }
-.wardrobe-scene span { color: var(--ink); font-size: 12px; }
-.wardrobe-scene strong {
-  display: block;
-  margin-top: 5px;
-  font-family: "DengXian", "Microsoft YaHei UI", sans-serif;
-  font-size: clamp(20px, 4vw, 26px);
-  line-height: 1.32;
-  overflow-wrap: anywhere;
-}
-.wardrobe-portrait {
-  position: relative;
-  isolation: isolate;
-  display: grid;
-  place-items: center;
-  flex: 0 0 43%;
-  height: 148px;
-  color: var(--ink);
-  font-size: 36px;
-  font-weight: 700;
-}
-.wardrobe-portrait::before {
-  position: absolute;
-  content: "";
-  z-index: -1;
-  width: min(100%, 138px);
-  aspect-ratio: 1;
-  border-radius: 50%;
-  background: var(--light);
-}
-.wardrobe-portrait img { width: 100%; height: 148px; object-fit: contain; }
-.wardrobe-choices { display: flex; flex-wrap: wrap; gap: 6px; padding: 9px 0 3px; }
-.assistant-settings .wardrobe-choices button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  padding: 6px 9px;
-  background: var(--field);
-  color: var(--ink);
-  font-size: 12px;
-}
-.wardrobe-choices button::before {
-  content: "";
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  border: 1px solid #56637d59;
-  background: var(--swatch, #95bdae);
-}
-.wardrobe-choices [data-variant="orange"] { --swatch: #edab68; }
-.wardrobe-choices [data-variant="white"] { --swatch: #f6f2e8; }
-.wardrobe-choices [data-variant="cloud-kitten"] { --swatch: #acd4c6; }
-.wardrobe-choices [data-variant="black"] { --swatch: #47475b; }
-.assistant-settings .wardrobe-choices button[aria-pressed="true"] {
-  border-color: var(--accent);
-  background: var(--tonal);
-  color: var(--ink);
-  box-shadow: inset 0 0 0 1px var(--accent);
-  font-weight: 700;
-}
-.wardrobe-motion {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto;
-  align-items: end;
-  gap: 8px;
-  min-width: 0;
-  margin: 6px 0 0;
-  padding: 4px 0;
-  border: 0;
-}
-.wardrobe-motion legend, .pet-connections h2 { padding: 0; font-size: 15px; font-weight: 700; }
-.assistant-settings .wardrobe-motion label { margin: 0; color: var(--muted); }
-.assistant-settings .wardrobe-motion select {
-  min-width: 0;
-  min-height: 36px;
-  border-color: var(--rule);
-  background: var(--field);
-  color: var(--ink);
-}
-.assistant-settings .wardrobe-motion button { min-height: 36px; margin: 0; border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
-.assistant-settings .preference-row {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  align-items: center;
-  gap: 3px 12px;
-  padding: 14px 0;
-  margin: 0;
-  border-bottom: 1px solid var(--rule);
+  gap: 3px;
+  width: var(--wing);
+  padding: 0 9px;
+  min-height: 43px;
+  line-height: 1.4;
+  white-space: nowrap;
   font-weight: 600;
-}
-.preference-row small { grid-column: 1; font-weight: 400; }
-.assistant-settings .preference-row input[type="checkbox"] {
-  grid-area: 1 / 2 / span 2;
-  appearance: none;
-  width: 39px;
-  height: 23px;
-  margin: 0;
-  border: 1px solid #768397;
-  border-radius: 15px;
-  background: #8693a4;
   cursor: pointer;
 }
-.preference-row input::before {
+.preference-row::before {
+  content: "";
+  width: 18px;
+  height: 18px;
+  background: var(--accent);
+  mask: var(--icon) center / contain no-repeat;
+}
+.preference-row[data-icon="moon"] { --icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20stroke%3D%22black%22%20stroke-width%3D%221.9%22%20fill%3D%22none%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20d%3D%22M21%2014a9%209%200%200%201-11-11%209%209%200%201%200%2011%2011ZM18%202v6m-3-3h6%22%2F%3E%3C%2Fsvg%3E"); }
+.preference-row[data-icon="message"] { --icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20stroke%3D%22black%22%20stroke-width%3D%221.9%22%20fill%3D%22none%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20d%3D%22M4%2017Q1%2013%203%208Q5%203%2012%203T21%209Q23%2016%2017%2019Q13%2021%208%2019L3%2021Z%20M8%2011h.3M12%2011h.3M16%2011h.3%22%2F%3E%3C%2Fsvg%3E"); }
+.preference-row[data-icon="music"] { --icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20stroke%3D%22black%22%20stroke-width%3D%221.9%22%20fill%3D%22none%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20d%3D%22M9%2017.5V6l11-3v12M9%2010l11-3M9%2017a3.4%203%200%201%201-6.8%201a3.4%203%200%200%201%206.8-1M20%2014a3.4%203%200%201%201-6.8%201a3.4%203%200%200%201%206.8-1%22%2F%3E%3C%2Fsvg%3E"); }
+.preference-row[data-icon="sun"] { --icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20stroke%3D%22black%22%20stroke-width%3D%221.9%22%20fill%3D%22none%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20d%3D%22M7%2012a5%205%200%201%200%2010%200a5%205%200%201%200-10%200M12%202v2m0%2016v2M2%2012h2m16%200h2M5%205l1%201m12%2012l1%201M5%2019l1-1M18%206l1-1%22%2F%3E%3C%2Fsvg%3E"); }
+.preference-row:is([data-icon="moon"], [data-icon="sun"]) { left: var(--indent); }
+.preference-row:is([data-icon="message"], [data-icon="music"]) { right: var(--indent); }
+.preference-row:is([data-icon="moon"], [data-icon="message"]) { top: calc(53% - 72px); }
+.preference-row:is([data-icon="sun"], [data-icon="music"]) { top: calc(53% + 37px); }
+.assistant-panel[data-compact="true"] .preference-row:has(:checked) { background: var(--tonal); }
+.assistant-panel[data-compact="true"] .preference-row:hover { border-color: var(--accent); }
+.assistant-panel[data-compact="true"] .preference-row:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+.assistant-panel .preference-row input:focus-visible { outline: 0; }
+.assistant-panel :is(.preference-row, .agent-usage-alert-option) input[type="checkbox"] {
+  appearance: none;
+  width: 42px;
+  height: 25px;
+  margin: 0;
+  padding: 3px;
+  border: 0;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--muted) 78%, var(--field));
+  cursor: pointer;
+  transition: background 150ms ease;
+}
+:is(.preference-row, .agent-usage-alert-option) input::before {
   display: block;
   content: "";
-  width: 15px;
-  height: 15px;
-  margin: 3px;
+  width: 19px;
+  height: 19px;
   border-radius: 50%;
-  background: white;
+  background: var(--on-accent);
+  box-shadow: 0 1px 3px #4423123b;
+  transition: transform 190ms cubic-bezier(.2,.8,.2,1);
 }
-.assistant-settings .preference-row input:checked { background: var(--accent); }
-.preference-row input:checked::before { background: var(--on-accent); transform: translateX(15px); }
+.assistant-panel :is(.preference-row, .agent-usage-alert-option) input[type="checkbox"]:checked { background: var(--accent); }
+:is(.preference-row, .agent-usage-alert-option) input:checked::before { transform: translateX(17px); }
 .preference-row input:disabled { opacity: .55; cursor: default; }
-.companion-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
-.pet-preferences p:empty { display: none; }
+.assistant-panel .preference-row input[type="checkbox"] { width: 30px; height: 18px; padding: 2px; }
+.preference-row input::before { width: 14px; height: 14px; }
+.preference-row input:checked::before { transform: translateX(12px); }
+.assistant-panel[data-compact="true"] :is(.murmur-snooze, .murmur-preference p) {
+  position: absolute;
+  top: calc(53% - 19px);
+  right: var(--indent);
+  padding: 5px 9px;
+  font-size: 12px;
+  max-width: var(--wing);
+  line-height: 1.4;
+  color: var(--accent);
+}
+.murmur-preference p:empty { display: none; }
+
+.assistant-panel[data-compact="true"] .motion-tabs {
+  top: max(47px, calc(56% - 165px));
+  gap: 2px;
+  padding: 4px;
+}
+.assistant-panel .motion-tabs button {
+  margin: 0;
+  border: none;
+  background: transparent;
+  padding: 7px 16px;
+  border-radius: 20px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.assistant-panel[data-compact="true"] .motion-choices button {
+  position: absolute;
+  top: calc(54% + var(--dy));
+  width: min(96px, 26vw);
+  font-weight: 600;
+  height: 39px;
+  padding: 0 3px;
+}
+.motion-choices button:nth-child(-n+4) { left: calc(var(--indent) + var(--dx)); }
+.motion-choices button:nth-child(n+5) { right: calc(var(--indent) + var(--dx)); }
+.motion-choices button:nth-child(4n+1) { --dx: 3.5vw; --dy: -101px; }
+.motion-choices button:nth-child(4n+2) { --dx: 0px; --dy: -48px; }
+.motion-choices button:nth-child(4n+3) { --dx: 0px; --dy: 5px; }
+.motion-choices button:nth-child(4n+4) { --dx: 3.5vw; --dy: 58px; }
+.assistant-panel[data-compact="true"] :is(.motion-choices button, .murmur-snooze):hover { background: var(--tonal); }
+.assistant-panel[data-compact="true"] .wardrobe-motion button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.assistant-settings .settings-back {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 0;
+  border: 0;
+  margin: 0 0 8px;
+  background: transparent;
+  color: var(--accent);
+}
+.settings-back::before {
+  content: "";
+  width: 16px;
+  height: 16px;
+  mask: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20stroke%3D%22black%22%20stroke-width%3D%222.4%22%20fill%3D%22none%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20d%3D%22M15%205l-7%207%207%207%22%2F%3E%3C%2Fsvg%3E") center / contain;
+  background: currentColor;
+}
+.pet-connections h2 { font-size: 15px; font-weight: 650; }
 .pet-connections { overflow-wrap: anywhere; }
-.pet-connections article small:not(:empty) { display: block; margin-bottom: 6px; }
-.pet-connections p, .pet-preferences p { color: var(--muted); font-size: 13px; }
+.pet-connections article small:not(:empty) { display: block; margin: 3px 0 0; line-height: 1.45; }
+.pet-connections p { color: var(--muted); font-size: 13px; }
 .pet-connections h2 { margin: 18px 0 6px; }
 .pet-connections h2:first-child { margin-top: 0; }
+.pet-connections .host-connection {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 0;
+  padding: 11px 0;
+  border: 0;
+  border-top: 1px solid var(--rule);
+  border-radius: 0;
+  background: transparent;
+}
+.pet-connections .host-connection p { margin: 3px 0 0; }
+.host-connection :is(p, small):empty { display: none; }
+.host-detection, .dsh-status { display: inline-block; margin-inline-start: 8px; color: var(--muted); font-size: 12px; }
+.dsh-guide { grid-column: 1 / -1; padding-block: 2px; }
+.pet-connections .dsh-guide p { line-height: 1.65; }
+.host-detection[data-detection="command"], .dsh-status[data-state="connected"] { color: var(--accent); font-weight: 600; }
+.host-connection > div + div { display: grid; justify-items: end; gap: 2px; }
+.assistant-settings .host-connection button { margin: 0; min-width: 60px; font-size: 13px; }
+.host-connection:has([data-detection="command"]) button:first-child:has(+ [hidden]) {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
+}
+.host-connection button + button { background: transparent; color: var(--muted); font-size: 12px; border-color: transparent; }
 .pet-connections details { padding: 12px 0; border-top: 1px solid var(--rule); }
 .pet-connections summary { cursor: pointer; font-weight: 600; }
 .pet-connections .runtime-line { color: var(--muted); }
-[data-tab="settings"] .assistant-settings button:hover:not(:disabled),
-[data-tab="settings"] .assistant-command button:hover { background: var(--tonal); color: var(--accent); }
-@media (max-width: 440px) {
-  .assistant-panel .assistant-drawer { inset: 4px; width: auto; }
-  .assistant-panel main { padding-inline: 12px; }
-  .wardrobe-motion { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); }
-  .wardrobe-motion button { grid-column: 2; }
+@media (max-width: 530px) {
+  .assistant-panel .assistant-drawer { inset: 8px; width: auto; --inset: 16px; gap: 7px; }
+  .assistant-panel .assistant-paper { border-radius: 26px; }
+  .assistant-panel nav { padding-inline: 5px; }
+  .assistant-panel nav button { padding-inline: 7px; font-size: 12px; }
+  .assistant-panel .assistant-rail-mark { margin: 0; }
+  .assistant-panel header { padding-block: 11px 8px; }
+  .assistant-panel header strong { font-size: 18px; }
+  .host-detection, .dsh-status { margin-inline-start: 4px; }
+}
+@media (max-width: 447px) {
+  .preference-row::before { display: none; }
+  .assistant-panel[data-compact="true"] .preference-row { padding: 0 8px; font-size: 12px; gap: 3px; }
+}
+@media (max-width: 349px) {
+  .assistant-panel .assistant-rail-mark { display: none; }
+  .assistant-panel .assistant-drawer { --inset: 12px; }
+  .assistant-panel[data-compact="true"] nav button { font-size: 12px; }
+}
+@media (max-height: 374px) {
+  .assistant-panel[data-compact="true"] .motion-tabs { top: 43px; }
+  .motion-choices button:nth-child(4n+1) { --dy: -92px; }
+  .motion-choices button:nth-child(4n+2) { --dy: -44px; }
+  .motion-choices button:nth-child(4n+4) { --dy: 51px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .assistant-panel[data-compact="true"] :is(.wardrobe-choices, .preference-row, .motion-choices, .motion-tabs) {
+    animation: reveal-pet-controls 180ms ease-out;
+  }
+  @keyframes reveal-pet-controls { from { opacity: .35; } }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wardrobe-choices img, .assistant-panel .preference-row input,
+  :is(.preference-row, .agent-usage-alert-option) input::before { transition: none; }
+  .wardrobe-choices button img { transform: none !important; }
 }
 @media (forced-colors: active) {
-  .assistant-settings .preference-row input[type="checkbox"] { appearance: auto; }
-  .preference-row input::before { display: none; }
+  .assistant-panel :is(.preference-row, .agent-usage-alert-option) input[type="checkbox"] { appearance: auto; }
+  :is(.preference-row, .agent-usage-alert-option) input::before { display: none; }
   .assistant-settings button[aria-pressed="true"] { outline: 2px solid Highlight; }
 }
-
-.assistant-settings .settings-forward, .assistant-settings .settings-back {
-  display: block;
-  padding: 8px 0;
-  margin: 10px 0 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  font-weight: 650;
-  text-align: left;
-}
-.assistant-settings .settings-forward { width: 100%; border-top: 1px solid var(--rule); }
-.settings-forward::after { content: "›"; float: right; }
-.settings-back::before { content: "‹ "; }
-.pet-preferences > small { color: var(--muted); }

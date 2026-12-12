@@ -1,17 +1,11 @@
 /** 解码前的像素预算；不等同于浏览器实际内存占用。 */
 export const MAX_MEDIA_PIXELS = 8 * 1024 * 1024;
-export class MediaBudgetError extends Error {}
 
 export function withinPixelBudget(width: number, height: number): boolean {
   return Number.isSafeInteger(width) && Number.isSafeInteger(height) && width > 0 && height > 0 && width * height <= MAX_MEDIA_PIXELS;
 }
 
 /** 在创建位图前读取 PNG/WebP 尺寸，未知或截断头部直接拒绝。 */
-export function imageWithinPixelBudget(buffer: ArrayBuffer, mime: string): boolean {
-  const dimensions = imageDimensions(buffer, mime);
-  return !!dimensions && withinPixelBudget(dimensions.width, dimensions.height);
-}
-
 export function imageDimensions(buffer: ArrayBuffer, mime: string): { width: number; height: number } | undefined {
   const bytes = new Uint8Array(buffer);
   const view = new DataView(buffer);

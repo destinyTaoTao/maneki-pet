@@ -7,6 +7,34 @@ const event = (key: string, count: number, cleared = false) => ({
   eventId: "notice-" + key, occurredAt: "", payload: { waitingId: key, waitingCount: count },
 });
 
+it("提醒或手动气泡占用时保留可撤销待答，空闲后只补发仍有效的最新一条", () => {
+  vi.useFakeTimers();
+  const show = vi.fn(() => false);
+  const notices = new WaitingNotices(show, vi.fn());
+  notices.receive(event("A", 1));
+  notices.receive(event("B", 2));
+  notices.receive(event("B", 1, true));
+  vi.advanceTimersByTime(6000);
+  show.mockReturnValue(true);
+  notices.resumePending();
+  notices.resumePending();
+  expect(show).toHaveBeenLastCalledWith(event("A", 1), 1);
+  expect(show.mock.results.filter(result => result.value)).toHaveLength(1);
+});
+
+it("被挡住的待答在断线、勿扰、已处理或缺少可撤销标识时不补发", () => {
+  const show = vi.fn(() => false);
+  const notices = new WaitingNotices(show, vi.fn());
+  notices.receive(event("A", 1));
+  notices.clear();
+  notices.receive(event("B", 1));
+  notices.receive(event("B", 0, true));
+  notices.receive({ ...event("old", 1), payload: { waitingCount: 1 } });
+  show.mockClear();
+  notices.resumePending();
+  expect(show).not.toHaveBeenCalled();
+});
+
 it("撤回已解决的等待，并保留同一合并窗口内仍在等待的来源", () => {
   vi.useFakeTimers();
   const show = vi.fn(() => true), dismiss = vi.fn();

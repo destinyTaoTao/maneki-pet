@@ -3,16 +3,22 @@ import type { AgentUsageView, AgentUsageWindow } from "@maneki-pet/core";
 const freshnessMs = 2 * 60_000;
 const displayRetryMs = 6_500;
 export type UsageProvider = "codex" | "claude-code";
+export const lowUsageThreshold = 10;
 const alertConfig = {
   codex: { storageKey: "maneki.codexUsageAlerts", intervalMs: 10 * 60_000 },
   "claude-code": { storageKey: "maneki.claudeCodeUsageAlerts", intervalMs: 30_000 },
 } satisfies Record<UsageProvider, { storageKey: string; intervalMs: number }>;
 export type UsageAlertWindow = AgentUsageWindow & { resetsAt: number };
+export interface UsageNotice {
+  provider: UsageProvider;
+  windows: UsageAlertWindow[];
+  expiresAt: number;
+}
 
 interface UsageAlertOptions {
   storage: Pick<Storage, "getItem" | "setItem">;
   read(): Promise<AgentUsageView>;
-  show(window: UsageAlertWindow): boolean;
+  show(notice: UsageNotice): boolean;
   hide(): void;
 }
 
@@ -27,7 +33,7 @@ export class UsageAlerts {
   private readonly shown: Map<string, number>;
   private readonly config: typeof alertConfig[UsageProvider];
 
-  constructor(provider: UsageProvider, private readonly options: UsageAlertOptions) {
+  constructor(private readonly provider: UsageProvider, private readonly options: UsageAlertOptions) {
     this.config = alertConfig[provider];
     this.enabled = this.readLocal(this.config.storageKey) === true;
     const entries = this.readLocal(`${this.config.storageKey}.shown`);
@@ -94,20 +100,22 @@ export class UsageAlerts {
   private tryShow(view: AgentUsageView): "blocked" | undefined {
     const now = Date.now();
     const snapshot = view.snapshot;
-    if (view.status !== "ready" || !snapshot || snapshot.observedAt > now || now - snapshot.observedAt > freshnessMs) return;
+    if (view.status !== "ready" || !snapshot || snapshot.observedAt > now || now - snapshot.observedAt >= freshnessMs) return;
     for (const [key, reset] of this.shown) if (reset <= now) this.shown.delete(key);
 
-    const candidates = snapshot.windows.filter((window): window is UsageAlertWindow =>
-      window.usedPercent >= 90 && window.resetsAt !== null && window.resetsAt > now);
-    candidates.sort((a, b) => b.usedPercent - a.usedPercent);
-    for (const window of candidates) {
+    const candidates = new Map<string, UsageAlertWindow>();
+    for (const window of snapshot.windows) {
+      if (window.usedPercent < 100 - lowUsageThreshold || window.resetsAt === null || window.resetsAt <= now) continue;
       const key = `${window.durationMinutes}:${window.resetsAt}`;
-      if (this.shown.has(key)) continue;
-      if (!this.options.show(window)) return "blocked";
-      this.shown.set(key, window.resetsAt);
-      this.writeLocal(`${this.config.storageKey}.shown`, [...this.shown].slice(-16));
-      return;
+      if (this.shown.has(key) || (candidates.get(key)?.usedPercent ?? 0) >= window.usedPercent) continue;
+      candidates.set(key, { ...window, resetsAt: window.resetsAt });
     }
+    if (!candidates.size) return;
+    const windows = [...candidates.values()].sort((a, b) => b.usedPercent - a.usedPercent);
+    const expiresAt = Math.min(snapshot.observedAt + freshnessMs, ...windows.map(window => window.resetsAt));
+    if (!this.options.show({ provider: this.provider, windows, expiresAt })) return "blocked";
+    for (const [key, window] of candidates) this.shown.set(key, window.resetsAt);
+    this.writeLocal(`${this.config.storageKey}.shown`, [...this.shown].slice(-16));
     return undefined;
   }
 

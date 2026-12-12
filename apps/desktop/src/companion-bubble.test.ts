@@ -29,6 +29,61 @@ it("外部气泡按指定时长展示，系统提醒优先", () => {
   bubble.dispose();
 });
 
+it("失败时歪头，不播放庆祝，待答可以立刻抢占", () => {
+  vi.useFakeTimers();
+  const render = vi.fn(), playAction = vi.fn(), restoreLatest = vi.fn();
+  const bubble = new CompanionBubble({ render, playAction, restoreLatest });
+  bubble.showExternal("failed", "这轮出错了。", 4000, "session_failed");
+  expect(playAction.mock.calls).toEqual([["head-tilt", "look-around"]]);
+  expect(bubble.showWaiting("wait", "等待确认", { label: "查看", source: "dsh", activate: vi.fn(), others: undefined })).toBe(true);
+  expect(restoreLatest).toHaveBeenCalledOnce();
+  vi.advanceTimersByTime(4000);
+  expect(render.mock.lastCall?.[0]?.utteranceId).toBe("wait");
+  bubble.dispose();
+});
+
+it("只有已显示且有完成标记的气泡触发庆祝，旧消息与同文案的外部消息保持纯文字", () => {
+  vi.useFakeTimers();
+  const render = vi.fn(), playAction = vi.fn(), restoreLatest = vi.fn();
+  const bubble = new CompanionBubble({ render, playAction, restoreLatest });
+  bubble.showExternal("old", "有会话已完成。", 4000);
+  bubble.showExternal("bot", "有会话已完成。", 4000, "other");
+  expect(playAction).not.toHaveBeenCalled();
+  bubble.showExternal("done", "完成了", 4000, "session_completed");
+  expect(render.mock.lastCall?.[0]?.utteranceId).toBe("done");
+  expect(playAction).toHaveBeenCalledWith("clap", "jump");
+  bubble.showImportant("alarm", "系统提醒");
+  expect(restoreLatest).toHaveBeenCalledOnce();
+  bubble.showExternal("done2", "完成了", 4000, "session_completed");
+  expect(render.mock.lastCall?.[0]?.utteranceId).toBe("alarm");
+  bubble.setUserBusy(true);
+  expect(render.mock.lastCall?.[0]).toBeNull();
+  expect(restoreLatest).toHaveBeenCalledTimes(2);
+  bubble.showExternal("busy", "完成了", 4000, "session_completed");
+  expect(playAction).toHaveBeenCalledOnce();
+  bubble.setUserBusy(false);
+  bubble.showExternal("done3", "完成了", 4000, "session_completed");
+  expect(playAction).toHaveBeenCalledTimes(2);
+  vi.advanceTimersByTime(4000);
+  expect(render.mock.lastCall?.[0]).toBeNull();
+  expect(restoreLatest).toHaveBeenCalledTimes(3);
+  bubble.dispose();
+});
+
+it("碎碎念配合短动作，待答抢占后不重放", () => {
+  vi.useFakeTimers();
+  const render = vi.fn(), playAction = vi.fn(), restoreLatest = vi.fn();
+  const bubble = new CompanionBubble({ render, playAction, restoreLatest });
+  expect(bubble.show({ ...sample("auto"), actionId: "stretch" })).toBe(true);
+  expect(playAction).toHaveBeenCalledWith("stretch");
+  const waiting = { source: "Codex", label: "去回应", activate: vi.fn(), others: undefined };
+  expect(bubble.showWaiting("pending", "请确认", waiting)).toBe(true);
+  expect(restoreLatest).toHaveBeenCalledOnce();
+  expect(bubble.show({ ...sample("blocked"), actionId: "wave" })).toBe(false);
+  expect(playAction).toHaveBeenCalledOnce();
+  bubble.dispose();
+});
+
 it("阅读待答时暂停收起，移开后恢复；提醒抢占时仍按自己的时限收起", () => {
   vi.useFakeTimers();
   const render = vi.fn();
@@ -57,20 +112,56 @@ it("额度气泡让位给待答、系统提醒和用户操作", () => {
   const bubble = new CompanionBubble({ render, playAction: vi.fn(), restoreLatest: vi.fn() });
   const waiting = { source: "Codex", label: "去回应", activate: vi.fn(), others: undefined };
   const open = vi.fn();
-  expect(bubble.showUsage("usage", "额度告急", open)).toBe(true);
+  const notice = { provider: "codex" as const, expiresAt: Date.now() + 60_000,
+    windows: [{ durationMinutes: 300, usedPercent: 93, resetsAt: Date.now() + 120_000 }] };
+  expect(bubble.showUsage("usage", notice, open)).toBe(true);
+  expect(render.mock.lastCall?.[0]?.text).toContain("仅剩 7%");
   render.mock.lastCall?.[0]?.openUsage();
   expect(open).toHaveBeenCalledOnce();
+  expect(open).toHaveBeenCalledWith("codex");
   expect(bubble.show(sample("chatter"))).toBe(false);
   expect(bubble.showWaiting("pending", "需确认", waiting)).toBe(true);
-  expect(bubble.showUsage("next", "额度告急", open)).toBe(false);
+  expect(bubble.showUsage("next", notice, open)).toBe(false);
   bubble.dropUsage();
   expect(render.mock.lastCall?.[0]?.utteranceId).toBe("pending");
   bubble.dropWaiting();
-  expect(bubble.showUsage("later", "额度告急", open)).toBe(true);
+  expect(bubble.showUsage("later", notice, open)).toBe(true);
   bubble.showImportant("system", "到点提醒");
   bubble.dropUsage();
   expect(render.mock.lastCall?.[0]?.utteranceId).toBe("system");
   bubble.setUserBusy(true);
-  expect(bubble.showUsage("busy", "额度告急", open)).toBe(false);
+  expect(bubble.showUsage("busy", notice, open)).toBe(false);
+  bubble.dispose();
+});
+
+it("额度气泡按较早的来源截止时间撤下，勿扰或主动交互可提前撤回", () => {
+  vi.useFakeTimers();
+  const render = vi.fn(), open = vi.fn();
+  const bubble = new CompanionBubble({ render, playAction: vi.fn(), restoreLatest: vi.fn() });
+  const resetsAt = Date.now() + 120_000;
+  const first = { provider: "claude-code" as const, expiresAt: Date.now() + 60_000,
+    windows: [{ durationMinutes: 300, usedPercent: 93, resetsAt }, { durationMinutes: 10080, usedPercent: 99, resetsAt }] };
+  const second = { provider: "codex" as const, expiresAt: Date.now() + 1000,
+    windows: [{ durationMinutes: 300, usedPercent: 95, resetsAt }] };
+  expect(bubble.showUsage("first", first, open)).toBe(true);
+  const all = render.mock.lastCall?.[0];
+  expect(all?.text).toContain("7%");
+  expect(all?.text).toContain("1%");
+  all?.openUsage();
+  expect(open).toHaveBeenCalledWith("claude-code");
+  bubble.dropUsage("codex");
+  expect(bubble.showingUsage).toBe(true);
+  expect(bubble.showUsage("second", second, open)).toBe(true);
+  vi.advanceTimersByTime(1000);
+  expect(bubble.showingUsage).toBe(false);
+  expect(bubble.showUsage("expired", second, open)).toBe(false);
+  expect(bubble.showUsage("new", first, open)).toBe(true);
+  expect(bubble.showUsage("new2", { ...second, expiresAt: first.expiresAt }, open)).toBe(true);
+  bubble.dropUsage("claude-code");
+  expect(bubble.showingUsage).toBe(false);
+  expect(bubble.showUsage("last", first, open)).toBe(true);
+  expect(bubble.show({ ...sample("speak"), mode: "manual" })).toBe(true);
+  expect(bubble.showingUsage).toBe(false);
+  expect(render.mock.lastCall?.[0]?.mode).toBe("manual");
   bubble.dispose();
 });

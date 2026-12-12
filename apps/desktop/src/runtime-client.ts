@@ -12,6 +12,7 @@ const RUNTIME_PORT = 18100;
 const BASE = `http://127.0.0.1:${RUNTIME_PORT}`;
 const CLIENT_TOKEN_KEY = "maneki.clientToken";
 const RECONNECT_MS = 3_000;
+let pendingStartup: Promise<boolean> | undefined;
 let confirmedDnd: boolean | undefined;
 let dndRevision = 0;
 let dndReadSequence = 0;
@@ -51,7 +52,8 @@ async function fetchJson(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(`${BASE}${path}`, { ...init, signal: controller.signal });
+    const signal = init.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
+    const response = await fetch(`${BASE}${path}`, { ...init, signal });
     const body = (await response.json().catch(() => null)) as unknown;
     return { status: response.status, body };
   } finally {
@@ -72,8 +74,12 @@ export async function checkHealth(): Promise<boolean> {
   }
 }
 
-/** 健康发现失败时经 Rust 命令拉起 sidecar，再轮询就绪。 */
-export async function ensureRuntime(): Promise<boolean> {
+/** 桌宠与助理同时唤醒时共用一次启动。完成后重新探测，后台可能已退出。 */
+export function ensureRuntime(): Promise<boolean> {
+  return pendingStartup ??= checkOrStartRuntime().finally(() => { pendingStartup = undefined; });
+}
+
+async function checkOrStartRuntime(): Promise<boolean> {
   if (await checkHealth()) return true;
   await invoke("spawn_runtime");
   for (let attempt = 0; attempt < 20; attempt += 1) {
@@ -150,9 +156,11 @@ export async function getLimits(token: string): Promise<LimitsView> {
   return body as LimitsView;
 }
 
-async function issueWsTicket(token: string): Promise<string> {
-  const { body } = await fetchJson("/v1/ws-ticket", { method: "POST", headers: authHeaders(token) });
-  return (body as { ticket: string }).ticket;
+async function issueWsTicket(token: string, signal: AbortSignal): Promise<string> {
+  const { status, body } = await fetchJson("/v1/ws-ticket", { method: "POST", headers: authHeaders(token), signal });
+  const ticket = (body as { ticket?: unknown } | null)?.ticket;
+  if (status !== 200 || typeof ticket !== "string" || !ticket) throw new Error("ws ticket unavailable");
+  return ticket;
 }
 
 /** 订阅事件流：断线自动重连（有界退避），重连后重新取票据认证。 */
@@ -162,88 +170,74 @@ export async function connectEvents(
   onStateChange?: (connected: boolean) => void,
   onReady?: (ready: WsReady) => void,
 ): Promise<() => void> {
-  let closed = false;
+  const subscription = new AbortController();
   let socket: WebSocket | undefined;
-  let pendingSocket: WebSocket | undefined;
+  // 只有等待鉴权或重连时需要计时，连接存续期间由 close 事件驱动。
+  let timer: ReturnType<typeof setTimeout> | undefined;
 
-  const open = async (): Promise<void> => {
-    while (!closed) {
-      const connected = await new Promise<boolean>((resolve) => {
-        void (async () => {
-          try {
-            const ticket = await issueWsTicket(token);
-            if (closed) { resolve(false); return; }
-            const ws = new WebSocket(`ws://127.0.0.1:${RUNTIME_PORT}/v1/events`);
-            pendingSocket = ws;
-            let authed = false;
-            let expired = false;
-            const failTimer = setTimeout(() => { expired=true; if(pendingSocket===ws)pendingSocket=undefined; ws.close(); resolve(false); }, 4_000);
-            ws.addEventListener("open", () => {
-              if (closed || expired) { ws.close(); return; }
-              ws.send(JSON.stringify({ type: "auth", ticket }));
-            });
-            ws.addEventListener("message", (event) => {
-              if (closed || expired) return;
-              let message:Record<string,unknown>;
-              try { message = JSON.parse(event.data as string) as Record<string, unknown>; } catch { return; }
-              if(!message||typeof message!=="object")return;
-              const payloadEvent=message.event as {kind?:unknown}|undefined;
-              if(typeof payloadEvent?.kind==="string"&&payloadEvent.kind.startsWith("assistant.companion")&&new TextEncoder().encode(event.data as string).length>16384)return;
-              if (!authed) {
-                if (message.type === "ready") {
-                  authed = true;
-                  clearTimeout(failTimer);
-                  socket = ws;
-                  if(pendingSocket===ws)pendingSocket=undefined;
-                  onReady?.({ ...(typeof message.connectionId === "string" ? { connectionId: message.connectionId } : {}), ...(typeof message.runtimeEpoch === "string" ? { runtimeEpoch: message.runtimeEpoch } : {}) });
-                  onStateChange?.(true);
-                  resolve(true);
-                }
-                return;
-              }
-              if (message.type === "event") {
-                onEvent(message.event as RuntimeEvent);
-              }
-            });
-            ws.addEventListener("close", () => {
-              clearTimeout(failTimer);
-              if(pendingSocket===ws)pendingSocket=undefined;
-              if (socket === ws) socket = undefined;
-              if (!authed) resolve(false);
-              else if(!closed) onStateChange?.(false);
-            });
-            ws.addEventListener("error", () => {
-              clearTimeout(failTimer);
-              if (!authed) { expired=true; ws.close(); resolve(false); }
-            });
-          } catch {
-            resolve(false);
-          }
-        })();
-      });
-      if (closed) return;
-      if (connected) {
-        // 连接存续：等待关闭后重连。
-        await new Promise<void>((resolve) => {
-          const timer = setInterval(() => {
-            if (closed || socket === undefined) {
-              clearInterval(timer);
-              resolve();
-            }
-          }, 300);
-        });
-      }
-      if (closed) return;
-      onStateChange?.(false);
-      await new Promise((resolve) => setTimeout(resolve, RECONNECT_MS));
+  function retry(): void {
+    if (subscription.signal.aborted) return;
+    timer = setTimeout(() => void open(), RECONNECT_MS);
+    onStateChange?.(false);
+  }
+
+  async function open(): Promise<void> {
+    let ticket: string;
+    let ws: WebSocket;
+    try {
+      ticket = await issueWsTicket(token, subscription.signal);
+      if (subscription.signal.aborted) return;
+      ws = new WebSocket(`ws://127.0.0.1:${RUNTIME_PORT}/v1/events`);
+    } catch {
+      retry();
+      return;
     }
-  };
+    socket = ws;
+    let authed = false;
+    const disconnect = (close: boolean) => {
+      // 超时、error 和 close 可能先后到达，只有当前连接能发起一次重试。
+      if (socket !== ws) return;
+      socket = undefined;
+      clearTimeout(timer);
+      if (close) ws.close();
+      retry();
+    };
+    timer = setTimeout(() => disconnect(true), 4_000);
+    ws.addEventListener("close", () => disconnect(false));
+    ws.addEventListener("error", () => disconnect(true));
+    ws.addEventListener("open", () => {
+      if (socket === ws) ws.send(JSON.stringify({ type: "auth", ticket }));
+    });
+    ws.addEventListener("message", (event) => {
+      if (socket !== ws) return;
+      let message: Record<string, unknown>;
+      try { message = JSON.parse(event.data as string) as Record<string, unknown>; } catch { return; }
+      if (!message || typeof message !== "object") return;
+      const payloadEvent = message.event as { kind?: unknown } | undefined;
+      if (typeof payloadEvent?.kind === "string" && payloadEvent.kind.startsWith("assistant.companion")
+        && new TextEncoder().encode(event.data as string).length > 16384) return;
+      if (!authed) {
+        if (message.type !== "ready") return;
+        authed = true;
+        clearTimeout(timer);
+        onReady?.({
+          ...(typeof message.connectionId === "string" ? { connectionId: message.connectionId } : {}),
+          ...(typeof message.runtimeEpoch === "string" ? { runtimeEpoch: message.runtimeEpoch } : {}),
+        });
+        if (socket === ws) onStateChange?.(true);
+      } else if (message.type === "event") {
+        onEvent(message.event as RuntimeEvent);
+      }
+    });
+  }
   void open();
 
   return () => {
-    closed = true;
-    pendingSocket?.close();
-    socket?.close();
+    subscription.abort();
+    clearTimeout(timer);
+    const ws = socket;
+    socket = undefined;
+    ws?.close();
   };
 }
 

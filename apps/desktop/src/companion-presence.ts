@@ -1,4 +1,16 @@
 import type { CompanionBusyReason,CompanionDisplayState } from "@maneki-pet/core";
+
+/** 将会话占用只告知轻陪伴租约，不挡住待答气泡或手动「来一句」。 */
+export function companionDisplayState(state: CompanionDisplayState, idle: boolean): CompanionDisplayState {
+  if (idle || state.busyReasons.includes("important")) return state;
+  return { ...state, busyReasons: [...state.busyReasons, "important"] };
+}
+
+/** 完成气泡本身会占用 important，真实交互、隐藏、减少动态效果始终优先。 */
+export function canAnimateBubble(state: CompanionDisplayState | undefined, idle: boolean, reducedMotion: boolean): boolean {
+  return !!state?.visible && idle && !reducedMotion && state.busyReasons.every(reason => reason === "important");
+}
+
 /** 仅汇总小招窗口内的交互状态，不收集系统级活动。 */
 export class CompanionPresence {
   private visible=false;private readonly busy=new Set<CompanionBusyReason>();private seq=0;private disposed=false;

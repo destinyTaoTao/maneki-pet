@@ -72,7 +72,7 @@ it("rejects only the retired built-in default during preparation and preserves i
 
   for (const [script, args] of [
     ["generate-packs.mjs", ["--public-dir", publicDir]],
-    ["validate-packs.mjs", ["--packs-dir", packs]],
+    ["validate-packs.mjs", ["--legacy", "--packs-dir", packs]],
   ]) {
     const result = cli(script, args);
     expect(result.status).not.toBe(0);
@@ -127,21 +127,24 @@ it.each([
   const before = readFileSync(join(packs, "xiaozhao-default", "pet-pack.json"));
   const fallback = readFileSync(join(source, "assets", "approved.png"));
   writeFileSync(join(publicDir, "fallback.png"), fallback);
+  const license = join(packs, "ASSET-LICENSE.txt");
+  writeFileSync(license, "现有许可原文");
 
   const result = cli("generate-packs.mjs", ["--public-dir", publicDir]);
 
   expect(result.status, result.stderr).toBe(0);
   expect(readFileSync(join(publicDir, "fallback.png"))).toEqual(fallback);
+  expect(readFileSync(license, "utf8")).toBe("现有许可原文");
   expect(existsSync(join(packs, "mint-test", "pet-pack.json"))).toBe(true);
   expect(readFileSync(join(packs, "xiaozhao-default", "pet-pack.json"))).toEqual(before);
   expect(readFileSync(join(packs, "xiaozhao-default", "assets", "approved.png")))
     .toEqual(readFileSync(join(source, "assets", "approved.png")));
-  expect(cli("validate-packs.mjs", ["--packs-dir", packs]).status).toBe(0);
+  expect(cli("validate-packs.mjs", ["--legacy", "--packs-dir", packs]).status).toBe(0);
 }, 30_000);
 
 it("reports missing prepared assets with an explicit import step and creates no placeholder", () => {
   const packs = join(workspace(), "missing-packs");
-  const result = cli("validate-packs.mjs", ["--packs-dir", packs]);
+  const result = cli("validate-packs.mjs", ["--legacy", "--packs-dir", packs]);
 
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain("Missing prepared pack xiaozhao-default");

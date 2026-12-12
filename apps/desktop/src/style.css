@@ -1,77 +1,47 @@
-/* 气泡、快捷菜单和助手沿用当前形象的配色，其他动作包使用默认配色。 */
+/* 形象和界面共用主题。素材未加载或上次偏好失效时沿用橘子猫配色。 */
 :root {
-  --ink: #263851;
-  --muted: #51647d;
-  --accent: #324c75;
+  --ink: #422c24;
+  --muted: #77594a;
+  --accent: #a54520;
   --on-accent: #fff;
-  --focus: #366abc;
-  --paper: #f7f9fd;
-  --field: #fff;
-  --tonal: #e5edf8;
-  --rule: #c7d2e0;
-  --scene: #cbd9ef;
-  --light: #ffedbd;
-  --warning: #87481c;
-}
-:root[data-pet-theme="orange"] {
-  --ink: #3c2b23;
-  --muted: #735c4e;
-  --accent: #914527;
-  --focus: #a4471d;
-  --paper: #fff9f1;
-  --field: #fffdf8;
-  --tonal: #f7e6d4;
-  --rule: #dfcbbb;
-  --scene: #f3cfac;
-  --light: #fff0cc;
-  --warning: #884019;
-}
-:root[data-pet-theme="white"] {
-  --ink: #233344;
-  --muted: #4d5c6a;
-  --accent: #17665f;
-  --focus: #8e4159;
-  --paper: #fffbf4;
+  --focus: #8d3516;
+  --paper: #fffaf3;
   --field: #fffdfa;
-  --tonal: #dceee7;
-  --rule: #c8c9c2;
-  --scene: #f5daca;
-  --light: #567d80;
-  --source-ink: #813e55;
-  --warning: #854018;
-  --fur-palette: url(#fur-white);
-  --fur-rim: rgb(42 51 74 / 86%);
+  --tonal: #ffe7cd;
+  --rule: #e9d6c1;
+  --scene: #ffe4b6;
+  --light: #ffebc6;
+  --warning: #933816;
+  --spark: #ed9229;
 }
-:root[data-pet-theme="black"] {
-  --ink: #f6f2e9;
-  --muted: #c2cada;
-  --accent: #f0c47d;
-  --on-accent: #322417;
-  --focus: #abcdf9;
-  --paper: #202735;
-  --field: #293341;
-  --tonal: #333e55;
-  --rule: #526179;
-  --scene: #39465e;
-  --light: #e8c89e;
-  --source-ink: #c1c8ff;
-  --warning: #ffb29b;
-  --fur-palette: url(#fur-black);
-  --fur-rim: rgb(235 219 198 / 90%);
+:root[data-pet-theme="monkey"] {
+  --ink: #442b32;
+  --muted: #80535b;
+  --accent: #a43b53;
+  --focus: #912844;
+  --paper: #fff8f5;
+  --field: #fffdfb;
+  --tonal: #ffe3db;
+  --rule: #efd1c7;
+  --scene: #ffd9ca;
+  --light: #ffebd7;
+  --warning: #952b36;
+  --spark: #ec7565;
 }
-
-.fur-palettes { position: absolute; pointer-events: none; }
-
-/* 同一映射覆盖视频、静帧和序列帧。描边沿透明轮廓绘制，不扩大命中区域。 */
-:root:is([data-pet-theme="white"], [data-pet-theme="black"]) .player-root {
-  filter: var(--fur-palette) drop-shadow(0 0 1.6px var(--fur-rim));
+:root[data-pet-theme="dragon"] {
+  --ink: #153c3e;
+  --muted: #466a69;
+  --accent: #096d64;
+  --focus: #035c57;
+  --paper: #f5fcf9;
+  --field: #fcfffc;
+  --tonal: #d5f2e8;
+  --rule: #c5ded7;
+  --scene: #c6f0e6;
+  --light: #e1f7df;
+  --warning: #a34229;
+  --spark: #34a897;
 }
-:root:is([data-pet-theme="white"], [data-pet-theme="black"]) :is(.wardrobe-portrait img, .assistant-rail-avatar) {
-  filter: var(--fur-palette);
-}
-
-:root[data-pet-theme="black"] :is(.assistant-panel, .pet-quick-menu, .status-bubble) { color-scheme: dark; }
-
 :root {
   font-family: "Microsoft YaHei UI", system-ui, sans-serif;
   color: var(--ink);
@@ -174,42 +144,6 @@ body,
 
 .status-bubble[data-visible="true"] {
   opacity: 1;
-}
-
-.settings-panel {
-  position: absolute;
-  left: 50%;
-  bottom: 66px;
-  transform: translateX(-50%);
-  display: grid;
-  gap: 10px;
-  width: 248px;
-  max-height: calc(100% - 82px);
-  overflow-y: auto;
-  padding: 14px;
-  border: 1px solid var(--rule);
-  border-radius: 16px;
-  background: var(--paper);
-  box-shadow: 0 8px 28px rgb(63 45 26 / 18%);
-  font-size: 12px;
-}
-
-.settings-panel[hidden] {
-  display: none;
-}
-
-.settings-panel label {
-  display: grid;
-  gap: 5px;
-}
-
-.settings-panel select {
-  width: 100%;
-  padding: 5px;
-  border: 1px solid var(--rule);
-  border-radius: 7px;
-  color: var(--ink);
-  background: var(--field);
 }
 
 @media (prefers-reduced-motion: reduce) {

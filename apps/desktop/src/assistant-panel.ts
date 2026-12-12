@@ -5,11 +5,16 @@ import {
 } from "./assistant-client.js";
 import { assistantText as t } from "./assistant-text.js";
 import { petVariantForPack } from "./pet-wardrobe.js";
+import { sessionBoard } from "./session-board.js";
+import type { MusicDance } from "./music-dance.js";
 import * as runtime from "./runtime-client.js";
 import { isTauriRuntime } from "./window-drag.js";
 import { canReturnToCodex, isCodexSession, returnToCodex, findWaitingSession, type WaitingTarget } from "./session-return.js";
 import { observationHostLabel, sessionPhaseText } from "@maneki-pet/core";
-import { createUsageCard, type UsageAlertSettings } from "./usage-card.js";
+import { button, el } from "./panel-elements.js";
+import { createHostConnections } from "./host-connections.js";
+import { createUsagePanel } from "./usage-panel.js";
+import type { UsageAlertSettings } from "./usage-card.js";
 import type { UsageProvider } from "./usage-alerts.js";
 import "./assistant.css";
 import "./pet-settings.css";
@@ -24,33 +29,11 @@ interface SessionControls {
   copy: HTMLButtonElement;
   dismiss: HTMLButtonElement;
 }
-interface WatchdogStatus {
-  configured: boolean;
-  installedEvents: number;
-  totalEvents: number;
-  legacyPreToolUse: boolean;
-  mode: "command" | "mcp" | null;
-  lastDrop: { at: string; reason: keyof typeof t.dropReasons } | null;
-}
 interface CompanionDisplay {
   onEvent(event: runtime.RuntimeEvent): void;
   onReady(ready: runtime.WsReady): void;
   onDisconnected(): void;
   say(): Promise<void>;
-}
-const el = <K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  text?: string,
-): HTMLElementTagNameMap[K] => {
-  const node = document.createElement(tag);
-  if (text !== undefined) node.textContent = text;
-  return node;
-};
-function button(text: string, action: () => void): HTMLButtonElement {
-  const node = el("button", text);
-  node.type = "button";
-  node.addEventListener("click", action);
-  return node;
 }
 function input(
   label: string,
@@ -79,14 +62,16 @@ export function createAssistantPanel(
   companion: CompanionDisplay,
   runtimeInfo?: HTMLElement,
   usageAlerts?: Record<UsageProvider, UsageAlertSettings>,
+  music?: MusicDance,
+  pet?: { wardrobe: HTMLElement; stopPreview(): void; onLayout?(compact: boolean): void },
 ) {
   let token: string | undefined;
   let snapshot: AssistantSnapshot | undefined;
   let pendingCommand: { requestId: string; text: string } | undefined;
   let tab: View = "sessions";
-  let usageProvider: UsageProvider = "codex";
   let disposed = false;
   let connecting: Promise<void> | undefined;
+  let startup: Promise<boolean> | undefined;
   let stopEvents: (() => void) | undefined;
   let eventGeneration = 0;
   let refreshing: Promise<void> | undefined;
@@ -104,15 +89,19 @@ export function createAssistantPanel(
   const close = button(t.close, onClose);
   const reload = button(t.reload, () => {
     if (tab === "usage") {
-      void usageCards[usageProvider].refresh();
+      usage.refresh();
       return;
     }
     void perform(async () => {
-      if (tab === "settings" && !connections.hidden) void refreshWatchdogs();
+      if (tab === "settings" && !connections.hidden) void hosts.refresh();
       await connect(true);
       await refreshVisible();
     });
   });
+  reload.className = "panel-reload";
+  close.className = "panel-close";
+  close.setAttribute("aria-label", t.close);
+  close.title = t.close;
   header.append(heading, reload, close);
   const tabs = el("nav");
   tabs.setAttribute("aria-label", t.title);
@@ -125,7 +114,8 @@ export function createAssistantPanel(
   notice.setAttribute("role", "status");
   const content = el("main");
   const views = new Map<View, HTMLElement>();
-  const tabButtons = new Map<Tab, HTMLButtonElement>();
+  const tabButtons = new Map<View, HTMLButtonElement>();
+  const openUsage = button(t.viewUsage, () => void showUsage());
   for (const name of ["sessions", "agenda", "settings"] as const) {
     const view = el("section");
     view.className = `assistant-${name}`;
@@ -134,71 +124,91 @@ export function createAssistantPanel(
     const tabButton = button(t[name], () => {
       if (name === "settings") selectCategory("home");
       selectTab(name);
-      if (name === "settings" && token) void perform(refreshSettings);
+      if (name === "settings") {
+        close.focus();
+        if (token) void perform(refreshSettings);
+      }
     });
+    tabButton.dataset.view = name;
     tabs.append(tabButton);
     tabButtons.set(name, tabButton);
-  }
-
-  const usageRoot = el("section");
-  const usageOptions = el("div");
-  usageOptions.className = "usage-providers";
-  usageOptions.setAttribute("role", "group");
-  usageOptions.setAttribute("aria-label", t.usageTitle);
-  const newUsageCard = (provider: UsageProvider) => createUsageCard(provider, async (refresh) => {
-    await connect(true);
-    if (!token) throw new AssistantClientError("assistant_credential_pairing_required");
-    return readUsage(token, provider, refresh);
-  }, usageAlerts?.[provider]);
-  const usageCards = { codex: newUsageCard("codex"), "claude-code": newUsageCard("claude-code") };
-  const usageButtons = {
-    codex: button(observationHostLabel.codex, () => void selectUsage("codex")),
-    "claude-code": button(observationHostLabel["claude-code"], () => void selectUsage("claude-code")),
-  };
-  usageOptions.append(...Object.values(usageButtons));
-  usageRoot.append(usageOptions, ...Object.values(usageCards).map(card => card.root));
-  views.set("usage", usageRoot);
-  content.append(usageRoot);
-  const openUsage = button(t.viewUsage, () => void showUsage());
-  openUsage.className = "session-usage-link";
-  const sessionList = el("div");
-  views.get("sessions")!.append(sessionList, openUsage);
-  const returnFromUsage = button(t.usageBack, () => {
-    selectTab("sessions");
-    openUsage.focus();
-  });
-  usageRoot.append(returnFromUsage);
-
-  function selectUsage(provider: UsageProvider): Promise<void> {
-    usageProvider = provider;
-    for (const source of ["codex", "claude-code"] as const) {
-      const selected = source === provider;
-      usageButtons[source].setAttribute("aria-pressed", String(selected));
-      usageCards[source].root.hidden = !selected;
-      if (!selected) usageCards[source].hide();
+    if (name === "sessions") {
+      openUsage.dataset.view = "usage";
+      tabs.append(openUsage);
+      tabButtons.set("usage", openUsage);
     }
-    return usageCards[provider].show();
   }
 
-  function hideUsage(): void { usageCards[usageProvider].hide(); }
+  const usage = createUsagePanel({
+    read: async (provider, refresh) => {
+      await connect(true);
+      if (!token) throw new AssistantClientError("assistant_credential_pairing_required");
+      return readUsage(token, provider, refresh);
+    },
+    listClients: async () => (await localCall<{ clients: PairedClient[] }>(token!, "/clients")).clients,
+    returnToBoard: () => {
+      selectTab("sessions");
+      openUsage.focus();
+    },
+    resetScroll: () => { content.scrollTop = 0; },
+  }, usageAlerts);
+  views.set("usage", usage.root);
+  content.append(usage.root);
+  const sessionToolbar = el("div");
+  sessionToolbar.className = "session-toolbar";
+  const counts = el("strong");
+  const addHost = button(t.addHost, showConnections);
+  addHost.hidden = !isTauriRuntime();
+  sessionToolbar.append(counts, addHost);
+  sessionToolbar.hidden = true;
+  const emptyBoard = el("div");
+  emptyBoard.className = "session-empty";
+  emptyBoard.hidden = true;
+  const firstHost = button(t.openConnections, showConnections);
+  firstHost.hidden = !isTauriRuntime();
+  emptyBoard.append(el("h2", t.noSessions), el("p", t.startWatching), firstHost, el("small", t.watchSources));
+  const sessionList = el("div");
+  views.get("sessions")!.append(sessionToolbar, sessionList, emptyBoard);
 
-  function showUsage(provider = usageProvider): Promise<void> {
+  function showConnections(): void {
+    selectTab("settings");
+    selectCategory("connections", true);
+    back.focus();
+  }
+  function showUsage(provider: UsageProvider | "overview" = "overview"): Promise<void> {
     focusRequested = undefined;
     selectTab("usage");
     notice.textContent = "";
     reload.focus();
-    return selectUsage(provider);
+    return usage.select(provider);
+  }
+
+  function syncLayout(): void {
+    const compact = tab === "settings" && host.dataset.settingsPage !== "connections";
+    host.dataset.compact = String(compact);
+    for (const key of ["usage", "agenda"] as const) {
+      const control = tabButtons.get(key)!;
+      const full = key === "usage" ? t.viewUsage : t.agenda;
+      control.textContent = compact ? t.shortcutLabels[key] : full;
+      control.setAttribute("aria-label", full);
+    }
+    if (!host.hidden) pet?.onLayout?.(compact);
   }
 
   function selectTab(name: View): void {
-    if (name !== "usage") hideUsage();
+    if (tab !== name) notice.textContent = "";
+    if (name !== "sessions") focusRequested = undefined;
+    if (name !== "settings") pet?.stopPreview();
+    if (name !== "usage") usage.hide();
     tab = name;
     host.dataset.tab = name;
     heading.textContent = name === "usage" ? t.usageTitle : name === "settings" ? t.settingsHome : t.title;
     reload.textContent = name === "usage" ? t.usageRefresh : t.reload;
+    reload.title = reload.textContent;
     content.scrollTop = 0;
     for (const [key, view] of views) view.hidden = key !== name;
-    for (const [key, tabButton] of tabButtons) tabButton.setAttribute("aria-pressed", String(key === (name === "usage" ? "sessions" : name)));
+    for (const [key, tabButton] of tabButtons) tabButton.setAttribute("aria-pressed", String(key === name));
+    syncLayout();
   }
 
   const commandForm = el("form");
@@ -214,27 +224,32 @@ export function createAssistantPanel(
   commandForm.addEventListener("submit", (event) => {
     event.preventDefault();
     if (run.disabled) return;
+    // 冷启动时配对可能稍慢，只执行用户按下提交时的内容。
+    const submitted = command.input.value;
+    const text = submitted.trim();
+    if (!text) return;
     run.disabled = true;
     void perform(async () => {
       await connect(true);
-      const text = command.input.value.trim();
-      if (!text) return;
       if (text === t.companionSay) {
         await companion.say();
       } else {
         if (pendingCommand?.text !== text) pendingCommand = { requestId: crypto.randomUUID(), text };
         const result = await assistantCall<{ reply: { text: string } }>(token!, "/chat", pendingCommand);
         pendingCommand = undefined;
-        notice.textContent = result.reply.text;
+        if (!host.hidden && (tab === "sessions" || tab === "agenda")) notice.textContent = result.reply.text;
         await refresh();
       }
-      command.input.value = "";
+      if (command.input.value === submitted) command.input.value = "";
     }).finally(() => { run.disabled = false; });
   });
 
   const drawer = el("div");
   drawer.className = "assistant-drawer";
-  drawer.append(tabs, header, notice, content, commandForm);
+  const paper = el("div");
+  paper.className = "assistant-paper";
+  paper.append(header, notice, content, commandForm);
+  drawer.append(tabs, paper);
   host.append(drawer);
 
   const setPetAppearance = (packId: string): void => {
@@ -508,12 +523,17 @@ export function createAssistantPanel(
     otherSessions = undefined;
     view.replaceChildren();
     const last = snapshot?.observationReport;
-    if (last && !selectedWait) view.append(el("p", `${t.lastObservation} ${observationHostLabel[last.host]} · ${new Date(last.receivedAt).toLocaleString("zh-CN")}`));
+    if (last && !selectedWait) view.append(el("small", `${t.lastObservation} ${observationHostLabel[last.host]} · ${new Date(last.receivedAt).toLocaleString("zh-CN")}`));
     const sources = snapshot?.observations ?? [];
-    const rows = sources.flatMap((source) => source.sessions.map((session) => ({
-      source, session, host: session.host ?? source.host ?? "dsh",
-    })));
     const selected = selectedWait && findWaitingSession(sources, selectedWait);
+    const { rows, visible, waiting, active: running, partial } = sessionBoard(sources, selected);
+    sessionToolbar.hidden = !rows.length;
+    emptyBoard.hidden = !snapshot || rows.length > 0;
+    counts.textContent = t.sessionCounts(waiting, running, rows.length);
+    if (tab === "sessions" && !host.hidden) {
+      if (active === firstHost && rows.length) addHost.focus();
+      if (active === addHost && !emptyBoard.hidden) firstHost.focus();
+    }
     if (selectedWait && !selected && snapshot) {
       view.append(el("p", t.waitingGone));
     }
@@ -522,21 +542,8 @@ export function createAssistantPanel(
         close.focus();
         focusRequested = undefined;
       }
-      view.append(el("p", snapshot ? t.noSessions : t.loading));
-      if (snapshot && isTauriRuntime()) view.append(button(t.openConnections, () => {
-        selectTab("settings");
-        selectCategory("connections");
-        back.focus();
-      }));
+      if (!snapshot) view.append(el("p", t.loading));
     }
-    rows.sort((a, b) =>
-      Number(b.source.connected && b.session.phase === "waiting_input") -
-      Number(a.source.connected && a.session.phase === "waiting_input") ||
-      b.session.observedAt - a.session.observedAt,
-    );
-    const selectedIndex = rows.findIndex(row => row.session === selected);
-    if (selectedIndex > 0) rows.unshift(rows.splice(selectedIndex, 1)[0]!);
-    const visible = rows.slice(0, 20);
     if (selected && visible.length > 1) {
       otherSessions = el("details");
       otherSessions.open = othersOpen;
@@ -655,15 +662,18 @@ export function createAssistantPanel(
         else current.primary.focus();
       } else if (otherSummaryFocused) (otherSessions?.firstElementChild as HTMLElement | null)?.focus();
     }
-    if (rows.length > 20 || sources.some((source) => source.truncated)) view.append(el("p", t.partialSessions));
+    if (partial) view.append(el("p", t.partialSessions));
   }
 
   const settings = views.get("settings")!;
   const dnd = check(t.dnd, false);
-  const autostart = check(t.autostart, false);
+  const autostart = check(t.preferenceLabels.autostart, false);
+  const autostartHint = el("small", t.autostart);
+  autostart.label.append(autostartHint);
   autostart.input.disabled = true;
   let autostartUpdating = false;
   autostart.input.addEventListener("change", () => {
+    const hadFocus = document.activeElement === autostart.input;
     const enabled = autostart.input.checked;
     autostartUpdating = true;
     autostart.input.disabled = true;
@@ -676,176 +686,129 @@ export function createAssistantPanel(
       } finally {
         autostartUpdating = false;
         autostart.input.disabled = false;
+        restoreSwitchFocus(autostart.input, hadFocus);
       }
     });
   });
-  const murmur = check(t.companionEnabled, false);
+  const murmur = check(t.preferenceLabels.murmur, false);
+  const dance = check(t.preferenceLabels.dance, music?.isEnabled() ?? false);
+  const danceHint = el("small", t.musicHint);
+  dance.label.hidden = !music;
+  dance.label.append(danceHint);
+  dance.input.addEventListener("change", () => {
+    music?.setEnabled(dance.input.checked);
+    renderPreferences();
+  });
   const companionStatus = el("p");
-  const snooze = button(t.companionSnooze, () => void perform(snoozeCompanion));
-  const integrations = el("section");
-  integrations.hidden = !isTauriRuntime();
-  const onboarding = <T>(command: string, args: Record<string, string>): Promise<T> =>
-    invoke<T>(command, args).catch((error: unknown) => {
-      throw new AssistantClientError(typeof error === "string" && Object.hasOwn(t.errors, error) ? error : "runtime_unavailable");
+  const snooze = button(t.companionSnooze, () => {
+    if (snooze.disabled) return;
+    const hadFocus = document.activeElement === snooze;
+    snooze.disabled = true;
+    void perform(snoozeCompanion).finally(() => {
+      snooze.disabled = false;
+      restoreSwitchFocus(murmur.input, hadFocus);
     });
-  const watchdogs = (["codex", "claude-code"] as const).map((host) => {
-    const name = observationHostLabel[host];
-    const card = el("article");
-    const status = el("p", t.checkingHooks);
-    const diagnostic = el("small");
-    const installLabel = host === "codex" ? t.setupCodex : t.setupClaudeCode;
-    const setup = button(installLabel, () => runOnboarding(async () => {
-      await onboarding("setup_watchdog", { host });
-      return host === "codex" ? t.codexSetupDone : t.claudeSetupDone;
-    }));
-    const remove = button(t.removeHooks(name), () => runOnboarding(async () => {
-      await onboarding("uninstall_watchdog", { host });
-      return t.hooksRemoved;
-    }));
-    remove.hidden = true;
-    setup.disabled = true;
-    card.append(el("strong", name), status, diagnostic, setup, remove);
-    return { host, name, card, status, diagnostic, setup, remove, installLabel, readable: false };
   });
-  let watchdogRead = 0;
-  async function refreshWatchdogs(): Promise<void> {
-    if (integrations.hidden) return;
-    const generation = ++watchdogRead;
-    await Promise.all(watchdogs.map(async (row) => {
-      row.readable = false;
-      row.setup.disabled = row.remove.disabled = true;
-      row.status.textContent = t.checkingHooks;
-      row.diagnostic.textContent = "";
-      try {
-        const state = await onboarding<WatchdogStatus>("watchdog_status", { host: row.host });
-        if (generation !== watchdogRead || disposed) return;
-        const managed = state.installedEvents > 0 || state.legacyPreToolUse;
-        row.status.textContent = [
-          managed ? t.hookCount(state.configured, state.installedEvents, state.totalEvents) : t.noHooks,
-          state.mode && (state.mode === "mcp" ? t.mcpMode : t.commandMode),
-          state.legacyPreToolUse && t.legacyHooks,
-        ].filter(Boolean).join(" · ");
-        if (state.lastDrop) {
-          row.diagnostic.textContent = `${t.lastHookDrop} ${new Date(state.lastDrop.at).toLocaleString("zh-CN")} · ${t.dropReasons[state.lastDrop.reason]}`;
-        }
-        row.setup.textContent = managed ? t.updateHooks(row.name) : row.installLabel;
-        row.remove.hidden = !managed;
-        row.readable = true;
-      } catch (error) {
-        if (generation !== watchdogRead || disposed) return;
-        row.status.textContent = (error instanceof AssistantClientError && t.errors[error.code]) || t.errors.watchdog_status_failed!;
-        row.remove.hidden = true;
-      }
-      row.setup.disabled = row.remove.disabled = onboardingPending || !row.readable;
-    }));
-  }
-  const botLabel = el("label", t.botName);
-  const botName = el("input");
-  botName.type = "text";
-  botName.value = "orca-bot";
-  botName.maxLength = 48;
-  botName.spellcheck = false;
-  botName.autocomplete = "off";
-  botLabel.append(botName);
-  const copyBot = button(t.copyBotConfig, () => runOnboarding(async () => {
-    const name = botName.value.trim();
-    if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(name)) throw new AssistantClientError("bot_name_invalid");
-    const config = await onboarding<string>("bot_mcp_config", { name });
-    try {
-      await navigator.clipboard.writeText(config);
-    } catch {
-      throw new AssistantClientError("bot_copy_failed");
-    }
-    return t.botConfigCopied;
-  }));
-  const integrationControls = [botName, copyBot, ...watchdogs.flatMap(({ setup, remove }) => [setup, remove])];
-  let onboardingPending = false;
-  function runOnboarding(action: () => Promise<string>): void {
-    if (onboardingPending) return;
-    onboardingPending = true;
-    for (const control of integrationControls) control.disabled = true;
-    void perform(async () => {
-      notice.textContent = t.integrationPending;
-      try {
-        notice.textContent = await action();
-      } finally {
-        await Promise.all([refreshWatchdogs(), refreshSettings().catch(() => undefined)]);
-      }
-    }).finally(() => {
-      onboardingPending = false;
-      for (const control of integrationControls) control.disabled = false;
-      for (const row of watchdogs) row.setup.disabled = row.remove.disabled = !row.readable;
-    });
-  }
-  integrations.append(el("h2", t.integrations), el("p", t.integrationHint), ...watchdogs.map(({ card }) => card), botLabel, copyBot);
+  const hosts = createHostConnections(notice, perform, refreshSettings);
   const partners = el("div");
   const appearanceBlock = el("section");
   appearanceBlock.className = "assistant-appearance";
   appearanceBlock.append(appearance);
   const preferences = el("section");
   preferences.className = "pet-preferences";
-  const actions = el("div");
-  actions.className = "companion-actions";
-  actions.append(snooze);
+  if (pet) preferences.append(pet.wardrobe);
+  const murmurs = el("div");
+  murmurs.className = "murmur-preference";
+  snooze.hidden = true;
+  snooze.className = "murmur-snooze";
+  snooze.setAttribute("aria-label", t.companionSnooze);
+  snooze.textContent = t.snoozeBrief;
+  murmurs.append(murmur.label, snooze, companionStatus);
+  companionStatus.setAttribute("role", "status");
   const dndHint = el("small", t.dndHint);
   const murmurHint = el("small", t.companionHint);
-  for (const field of [dnd, murmur, autostart]) {
+  for (const [field, name, icon, hint] of [
+    [dnd, t.dnd, "moon", dndHint], [murmur, t.companionEnabled, "message", murmurHint],
+    [dance, t.musicDance, "music", danceHint], [autostart, t.autostart, "sun", autostartHint],
+  ] as const) {
+    field.label.dataset.icon = icon;
+    hint.id = "hint-" + icon;
+    field.input.setAttribute("aria-describedby", hint.id);
     field.input.setAttribute("role", "switch");
+    field.input.setAttribute("aria-label", name);
     field.label.className = "preference-row";
   }
   dnd.label.append(dndHint);
   murmur.label.append(murmurHint);
-  const advanced = button(t.advanced, () => {
-    selectCategory("wardrobe");
-    back.focus();
-  });
-  advanced.className = "settings-forward";
-  const advancedHint = el("small", t.advancedHint);
-  preferences.append(dnd.label, murmur.label, actions, companionStatus, advanced, advancedHint);
+  autostart.label.hidden = !isTauriRuntime();
+  preferences.append(dnd.label, murmurs, dance.label, autostart.label);
   preferences.id = "pet-settings-companion";
-  const startup = el("section");
-  startup.append(autostart.label);
   const connections = el("section");
   connections.className = "pet-connections";
-  connections.append(integrations, el("h2", t.pairedClients), partners);
+  connections.append(hosts.root, el("h2", t.pairedClients), partners);
   if (runtimeInfo) connections.append(runtimeInfo);
-  const back = button(t.settingsBack, () => {
+  function goBack(): void {
+    if (fromBoard) {
+      selectTab("sessions");
+      (emptyBoard.hidden ? addHost : firstHost).focus();
+      return;
+    }
+    const origin = connections.hidden ? 0 : 1;
     selectCategory("home");
     if (token) void perform(refreshSettings);
-    advanced.focus();
-  });
+    categoryButtons[origin]!.focus();
+  }
+  const back = button(t.settingsBack, goBack);
   back.className = "settings-back";
   const categories = el("div");
   categories.className = "settings-categories";
   categories.setAttribute("role", "group");
-  categories.setAttribute("aria-label", t.advanced);
+  categories.setAttribute("aria-label", t.settingsHome);
   const sections = [
     { section: appearanceBlock, label: t.wardrobe, id: "wardrobe" },
-    { section: startup, label: t.system, id: "startup" },
     { section: connections, label: t.connections, id: "connections" },
   ] as const;
-  function selectCategory(id: "home" | typeof sections[number]["id"]): void {
+  let fromBoard = false;
+  function selectCategory(id: "home" | typeof sections[number]["id"], direct = false): void {
+    if (id !== "wardrobe") pet?.stopPreview();
     const home = id === "home";
+    fromBoard = direct;
+    back.textContent = direct ? t.usageBack : t.settingsBack;
+    hosts.heading.hidden = true;
     preferences.hidden = !home;
-    categories.hidden = back.hidden = home;
-    if (tab === "settings") heading.textContent = home ? t.settingsHome : t.advanced;
+    host.dataset.settingsPage = id;
+    back.hidden = id !== "connections";
+    if (tab === "settings") heading.textContent = id === "connections" ? t.integrations : t.settingsHome;
+    const actions = categoryButtons[0]!;
+    actions.textContent = id === "wardrobe" ? t.shortcutLabels.back : t.wardrobe;
+    actions.setAttribute("aria-label", id === "wardrobe" ? t.settingsBack : t.wardrobe);
     sections.forEach((item, index) => {
       item.section.hidden = item.id !== id;
       categoryButtons[index]!.setAttribute("aria-pressed", String(item.id === id));
     });
     content.scrollTop = 0;
-    if (tab === "settings" && id !== "home") {
-      if (id === "connections") void refreshWatchdogs();
+    syncLayout();
+    if (tab === "settings" && id === "connections") {
+      void hosts.refresh();
       if (token) void perform(refreshSettings);
     }
   }
   const categoryButtons = sections.map(({ section, label, id }) => {
-    const choice = button(label, () => selectCategory(id));
+    const choice = button(label, () => {
+      if (id === "wardrobe" && !appearanceBlock.hidden) return goBack();
+      selectCategory(id);
+      if (id === "connections") back.focus();
+      else choice.focus();
+    });
     section.id = "pet-settings-" + id;
     section.setAttribute("aria-label", label);
     choice.setAttribute("aria-controls", section.id);
     return choice;
   });
+  function backOrClose(): void {
+    if (tab === "settings" && preferences.hidden) goBack();
+    else onClose();
+  }
   host.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat) return;
     const target = event.target;
@@ -860,12 +823,11 @@ export function createAssistantPanel(
     if (details) {
       details.open = false;
       details.querySelector("summary")?.focus();
-    } else if (tab === "settings" && preferences.hidden) {
-      back.click();
-    } else onClose();
+    } else backOrClose();
   });
   categories.append(...categoryButtons);
-  settings.append(preferences, back, categories, ...sections.map(({ section }) => section));
+  tabs.append(categories);
+  settings.append(preferences, back, ...sections.map(({ section }) => section));
   selectCategory("home");
   dnd.input.disabled = true;
   murmur.input.disabled = true;
@@ -918,19 +880,28 @@ export function createAssistantPanel(
     snooze.disabled = !prefs;
     dndHint.textContent = dnd.input.checked ? t.dndActive : t.dndHint;
     murmurHint.textContent = dnd.input.checked && murmur.input.checked ? t.murmurQuiet : t.companionHint;
+    if (music) {
+      danceHint.textContent = !dance.input.checked ? t.musicHint
+        : matchMedia("(prefers-reduced-motion: reduce)").matches ? t.musicReduced
+        : dnd.input.checked ? t.musicQuiet
+        : music.unavailable ? t.musicUnavailable : t.musicHint;
+    }
     const until = prefs?.murmurSnoozedUntil;
-    companionStatus.textContent = companionAvailability ??
-      (until && until > Date.now() ? `${t.companionSnoozedUntil} ${new Date(until).toLocaleString("zh-CN")}` : "");
+    const paused = until && until > Date.now() ? new Date(until) : undefined;
+    snooze.hidden = !murmur.input.checked || !!companionAvailability || !!paused;
+    companionStatus.textContent = !murmur.input.checked ? "" : companionAvailability ??
+      (paused ? `${t.companionSnoozedUntil} ${paused.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}` : "");
   }
 
   async function refreshSettings(): Promise<void> {
     if (!token) return;
     const generation = ++clientsGeneration;
-    if (!startup.hidden && !autostartUpdating) {
-      const enabled = await invoke<boolean>("autostart_enabled").catch(() => undefined);
-      if (disposed || generation !== clientsGeneration || autostartUpdating) return;
-      autostart.input.disabled = enabled === undefined;
-      autostart.input.checked = enabled ?? false;
+    if (!preferences.hidden && !autostart.label.hidden && !autostartUpdating) {
+      void invoke<boolean>("autostart_enabled").catch(() => undefined).then(enabled => {
+        if (disposed || generation !== clientsGeneration || autostartUpdating) return;
+        autostart.input.disabled = typeof enabled !== "boolean";
+        autostart.input.checked = enabled ?? false;
+      });
     }
     if (!preferences.hidden) {
       const enabled = await runtime.getDnd(token);
@@ -982,6 +953,7 @@ export function createAssistantPanel(
         const next = await assistantCall<AssistantSnapshot>(credential, "/snapshot");
         if (disposed) return;
         snapshot = next;
+        hosts.updateSources(next.observations ?? []);
         renderSessions();
         renderTodos();
         renderReminders();
@@ -997,6 +969,7 @@ export function createAssistantPanel(
   }
 
   async function connect(create: boolean): Promise<void> {
+    if (create && startup) await startup;
     if (connecting) {
       try { await connecting; }
       catch (error) { if (!create || token) throw error; }
@@ -1018,7 +991,10 @@ export function createAssistantPanel(
         if (!host.hidden && tab === "settings" && event.kind === "dnd.changed") void refreshSettings().catch(showError);
       }, (connected) => {
         if (generation !== eventGeneration) return;
-        if (!connected) companion.onDisconnected();
+        if (!connected) {
+          hosts.updateSources([]);
+          companion.onDisconnected();
+        }
         else if (!host.hidden) void refreshVisible().catch(showError);
       }, (ready) => {
         if (generation === eventGeneration) companion.onReady(ready);
@@ -1045,6 +1021,7 @@ export function createAssistantPanel(
   selectTab("sessions");
   return {
     setPetAppearance,
+    backOrClose,
     snoozeCompanion,
     setCompanionEnabled,
     setCompanionAvailability(reason: string | null): void {
@@ -1064,11 +1041,11 @@ export function createAssistantPanel(
         await connect(false);
       })().catch(() => undefined);
     },
-    async returnIfWaiting(target: WaitingTarget): Promise<boolean> {
+    async returnIfWaiting(target: WaitingTarget, isCurrent = () => true): Promise<boolean> {
       if (!isCodexSession(target.host, target.sessionId)) return false;
       await connect(true);
       const current = await assistantCall<AssistantSnapshot>(token!, "/snapshot");
-      if (!findWaitingSession(current.observations ?? [], target)) return false;
+      if (disposed || !isCurrent() || !findWaitingSession(current.observations ?? [], target)) return false;
       await returnToCodex(target.sessionId);
       return true;
     },
@@ -1077,6 +1054,8 @@ export function createAssistantPanel(
       otherSessions = undefined;
       focusRequested = undefined;
       host.hidden = false;
+      // 先展示本机设置，配对和数据读取仍等后台启动结束。
+      if (isTauriRuntime()) startup = runtime.ensureRuntime().catch(() => false);
       void canReturnToCodex().then((available) => {
         if (disposed || codexReturnAvailable === available) return;
         codexReturnAvailable = available;
@@ -1085,7 +1064,7 @@ export function createAssistantPanel(
       appearance.hidden = false;
       if (target === "usage" || target === "codex-usage" || target === "claude-usage") {
         // 快捷菜单可能是首次打开助手，接上会话和提醒的实时更新。
-        const provider = target === "usage" ? usageProvider : target === "codex-usage" ? "codex" : "claude-code";
+        const provider = target === "usage" ? "overview" : target === "codex-usage" ? "codex" : "claude-code";
         const reading = showUsage(provider);
         void perform(async () => {
           await connect(true);
@@ -1104,7 +1083,7 @@ export function createAssistantPanel(
           focusRequested = message ? "copy" : "primary";
         }
         await refreshVisible();
-        if (message && !host.hidden && selectedWait === waiting) notice.textContent = message;
+        if (message && !host.hidden && tab === "sessions" && selectedWait === waiting) notice.textContent = message;
       });
     },
     async reuse(): Promise<void> {
@@ -1112,14 +1091,17 @@ export function createAssistantPanel(
       await connect(false).catch(() => undefined);
     },
     close(): void {
-      hideUsage();
+      pet?.stopPreview();
+      usage.hide();
       selectedWait = undefined;
       focusRequested = undefined;
       host.hidden = true;
       appearance.hidden = true;
     },
     dispose(): void {
-      hideUsage();
+      pet?.stopPreview();
+      hosts.dispose();
+      usage.hide();
       disposed = true;
       eventGeneration++;
       stopEvents?.();

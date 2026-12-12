@@ -4,8 +4,6 @@ import {
   observationHosts,
   type ObservationHost,
   petStates,
-  validatePetPack,
-  type PetPack,
   type PetState,
   type ValidatedPetPack,
 } from "@maneki-pet/core";
@@ -13,26 +11,25 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { createAssistantPanel, type AssistantTarget } from "./assistant-panel.js";
-import { createPetWardrobe, petVariantForPack } from "./pet-wardrobe.js";
+import { createLayoutController } from "./assistant-layout.js";
+import { createMotionPicker } from "./pet-motion.js";
+import { createPetWardrobe, petPortrait, petVariantForPack, preferredPackOrder } from "./pet-wardrobe.js";
 import { assistantText } from "./assistant-text.js";
 import { AssistantClientError, assistantToken, readUsage } from "./assistant-client.js";
 import { UsageAlerts, type UsageProvider } from "./usage-alerts.js";
-import { usageAlertText } from "./usage-card.js";
 import { PetPlayer } from "./player.js";
+import { MusicDance } from "./music-dance.js";
 import { CompanionClient } from "./companion-client.js";
-import { bindCompanionInputFocus, CompanionPresence } from "./companion-presence.js";
+import { bindCompanionInputFocus, canAnimateBubble, companionDisplayState, CompanionPresence } from "./companion-presence.js";
 import { canReturnToCodex, isCodexSession, waitingTarget, type WaitingTarget } from "./session-return.js";
 import { WaitingNotices } from "./waiting-notices.js";
 import { CompanionBubble } from "./companion-bubble.js";
-import { BoundedReadError, MEDIA_READ_TIMEOUT_MS, readBounded, readMedia } from "./bounded-fetch.js";
-import { imageDimensions, MediaBudgetError, withinPixelBudget } from "./media-budget.js";
+import { loadPack } from "./pack-assets.js";
 import { attachWindowDrag, isTauriRuntime } from "./window-drag.js";
 import { attachPetInteraction } from "./pet-interaction.js";
 import * as runtimeClient from "./runtime-client.js";
 import { uiText } from "./ui-text.js";
 import "./style.css";
-import packIds from "../config/builtin-packs.json" with { type: "json" };
-import optionalPackIds from "../config/optional-packs.json" with { type: "json" };
 
 const app = document.querySelector<HTMLDivElement>("#app");
 if (!app) throw new Error("App root missing");
@@ -45,9 +42,12 @@ petButton.setAttribute("aria-keyshortcuts", "Shift+F10");
 petButton.setAttribute("aria-label", uiText.petAction);
 const playerRoot = document.createElement("div");
 playerRoot.className = "player-root";
+let savedPack: string | null = null;
+try { savedPack = localStorage.getItem("maneki.selectedPack"); } catch { /* 使用默认形象。 */ }
+const packOrder = preferredPackOrder(savedPack);
 const placeholder = document.createElement("img");
 placeholder.className = "pet-media";
-placeholder.src = "/fallback.png";
+placeholder.src = petPortrait(packOrder[0]!);
 placeholder.alt = "";
 placeholder.draggable = false;
 playerRoot.append(placeholder);
@@ -65,31 +65,15 @@ panel.setAttribute("aria-label", assistantText.appearanceTitle);
 panel.hidden = true;
 let selectedPack: string | undefined;
 const wardrobe = createPetWardrobe((id) => {
-  if (id === selectedPack) return;
-  applyPack(id);
-  localStorage.setItem("maneki.selectedPack", id);
+  if (id !== selectedPack) applyPack(id);
+  if (!reducedMotion.matches) player.respondToTap();
+  try { localStorage.setItem("maneki.selectedPack", id); } catch { /* 仅在本次生效。 */ }
 });
-const stateLabel = document.createElement("label");
-stateLabel.textContent = uiText.stateLabel;
-const stateSelect = document.createElement("select");
-stateSelect.setAttribute("aria-label", uiText.stateLabel);
-for (const state of petStates) {
-  const option = document.createElement("option");
-  option.value = state;
-  option.textContent = uiText.states[state];
-  stateSelect.append(option);
-}
-stateLabel.append(stateSelect);
-const actionLabel = document.createElement("label");
-actionLabel.textContent = uiText.actionLabel;
-const actionSelect = document.createElement("select");
-actionSelect.setAttribute("aria-label", uiText.actionLabel);
-actionSelect.disabled = true;
-actionLabel.append(actionSelect);
-const playActionButton = document.createElement("button");
-playActionButton.type = "button";
-playActionButton.textContent = uiText.playAction;
-playActionButton.disabled = true;
+const motion = createMotionPicker(
+  state => player.setState(state),
+  () => player.setState(latestExpression),
+  id => player.playAction(id),
+);
 const runtimeInfo = document.createElement("details");
 const runtimeSectionLabel = document.createElement("summary");
 runtimeSectionLabel.textContent = uiText.runtimeSection;
@@ -102,12 +86,7 @@ const runtimeDndLine = document.createElement("div");
 runtimeDndLine.className = "runtime-line";
 runtimeInfo.append(runtimeSectionLabel, runtimeStateLine, runtimeLimitsLine, runtimeDndLine);
 runtimeInfo.hidden = !isTauriRuntime();
-const motion = document.createElement("fieldset");
-motion.className = "wardrobe-motion";
-const motionTitle = document.createElement("legend");
-motionTitle.textContent = uiText.tryMotion;
-motion.append(motionTitle, stateLabel, actionLabel, playActionButton);
-panel.append(wardrobe.root, motion);
+panel.append(motion.root);
 app.append(status, petButton, panel);
 const assistantHost=document.createElement("section");
 assistantHost.className="assistant-panel";
@@ -148,38 +127,61 @@ let nativeVisible=false;
 let visibilityGeneration=0;
 let usageDnd: boolean | undefined;
 let usageExpressionReady = false;
+let companionIdle = false;
 function createUsageAlerts(provider: UsageProvider): UsageAlerts {
-  let shownId: string | undefined;
   return new UsageAlerts(provider, {
     storage: localStorage,
     read: async () => readUsage(await assistantToken(false), provider, true),
-    show: (usage) => {
+    show: notice => {
       const id = crypto.randomUUID();
-      const shown = companionBubble?.showUsage(id, usageAlertText(provider, usage), () => {
+      return companionBubble?.showUsage(id, notice, target => {
         companionBubble?.dismiss(id);
-        void openAssistant(provider === "codex" ? "codex-usage" : "claude-usage").catch(() => showBubble(uiText.runtimeUnavailable));
+        const view = target === "overview" ? "usage" : target === "codex" ? "codex-usage" : "claude-usage";
+        void openAssistant(view).catch(() => showBubble(uiText.runtimeUnavailable));
       }) ?? false;
-      if (shown) shownId = id;
-      return shown;
     },
-    hide: () => { if (shownId) companionBubble?.dropUsage(shownId); },
+    hide: () => companionBubble?.dropUsage(provider),
   });
 }
 const usageAlerts = isTauriRuntime() ? {
   codex: createUsageAlerts("codex"),
   "claude-code": createUsageAlerts("claude-code"),
 } : undefined;
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const music = isTauriRuntime() ? new MusicDance({
+  storage: localStorage,
+  playing: () => invoke<boolean>("music_playing"),
+  canDance: () => status.dataset.visible !== "true" && player.canDance(),
+  dance: () => player.dance(),
+  stop: () => player.stopDance(),
+}) : undefined;
 
 function setUsageAlertAvailability(available: boolean): void {
   if (!usageAlerts) return;
   for (const alerts of Object.values(usageAlerts)) alerts.setAvailable(available);
 }
 
-function syncUsageAlertAvailability(): void {
+function syncProactiveAvailability(): void {
   const presence = companionPresence?.snapshot();
-  setUsageAlertAvailability(Boolean(presence?.visible && !presence.busyReasons.length &&
-    usageExpressionReady && usageDnd === false && !runtimeDnd && latestExpression !== "waiting_input"));
+  const synchronized = usageExpressionReady && usageDnd === false && !runtimeDnd;
+  const ready = Boolean(presence?.visible && !presence.busyReasons.length && synchronized);
+  // 额度气泡只暂停轻陪伴，避免把正在显示的告急提示一起撤下。
+  const idle = synchronized && latestExpression === "idle" && !companionBubble?.showingUsage;
+  if (companionIdle !== idle) {
+    companionIdle = idle;
+    if (presence) companionClient?.setDisplayState(companionDisplayState(presence, idle));
+  }
+  if (!canAnimateBubble(presence, idle, reducedMotion.matches)) player.stopBubbleAction();
+  setUsageAlertAvailability(ready && latestExpression !== "waiting_input");
+  const mayMove = ready && idle && !reducedMotion.matches && status.dataset.visible !== "true";
+  player.setIdleAvailable(mayMove);
+  music?.setAvailable(mayMove);
 }
+function syncMotionPreference(): void {
+  player.setReducedMotion(reducedMotion.matches);
+  syncProactiveAvailability();
+}
+reducedMotion.addEventListener("change", syncMotionPreference);
 
 const companionPower = new CompanionPowerGuard(
   () => invoke<number>("companion_power_generation"),
@@ -187,26 +189,51 @@ const companionPower = new CompanionPowerGuard(
 );
 async function refreshCompanionVisibility():Promise<boolean> {
   const generation=++visibilityGeneration;
-  let visible=false;
-  try { visible=!document.hidden && (isTauriRuntime()?await companionPower.checkVisible(()=>invoke<boolean>("companion_window_visible"),()=>!document.hidden):true); } catch { visible=false; }
-  if(generation===visibilityGeneration){nativeVisible=visible;companionPresence?.setVisible(visible);}
-  return generation===visibilityGeneration&&visible;
+  let windowVisible: boolean | undefined;
+  let visible = false;
+  try {
+    visible = !document.hidden && (!isTauriRuntime() || await companionPower.checkVisible(async () => {
+      windowVisible = await invoke<boolean>("companion_window_visible");
+      return windowVisible;
+    }, () => !document.hidden));
+  } catch { /* 原生探测失败时暂停主动打扰，但不让桌宠消失。 */ }
+  if (generation !== visibilityGeneration) return false;
+  // 电源代数只控制主动打扰。探测异常时仍允许可见页面恢复渲染。
+  player.setVisible(!document.hidden && windowVisible !== false);
+  nativeVisible = visible;
+  companionPresence?.setVisible(visible);
+  return visible;
+}
+let openingPanels = 0;
+function syncPanelBusy(): void {
+  companionPresence?.setBusy("panel", openingPanels > 0 || !quickMenu.hidden || !assistantHost.hidden);
 }
 const setQuickOpen = (open: boolean): void => {
   quickMenu.hidden = !open;
-  companionPresence?.setBusy("panel", open || !assistantHost.hidden);
+  syncPanelBusy();
   petButton.setAttribute("aria-expanded", String(open));
   if (open) quickCommand.focus();
 };
-const assistantPanel=createAssistantPanel(assistantHost,()=>{
+let navigation = 0;
+const layout = createLayoutController(
+  async target => {
+    if (isTauriRuntime()) await invoke("assistant_view", { open: target !== "closed", compact: target === "compact" });
+  },
+  target => {
+    if (target !== "closed") closeAssistant();
+    showBubble(uiText.interactionUnavailable);
+  },
+);
+function closeAssistant(): void {
+  navigation++;
   assistantPanel.close();
-  companionPresence?.setBusy("panel",false);
   setQuickOpen(false);
-  app.dataset.assistantOpen="false";
+  app!.dataset.assistantOpen="false";
   for(const node of [status,petButton,panel])node.inert=false;
   petButton.focus();
-  if(isTauriRuntime())void invoke("assistant_view",{open:false}).catch(()=>showBubble(uiText.interactionUnavailable));
-},showBubble,panel,{
+  layout.request("closed");
+}
+const assistantPanel = createAssistantPanel(assistantHost, closeAssistant, showBubble, panel, {
   say: sayCompanion,
   onReady:(ready)=>void companionClient?.connected(ready),
   onDisconnected:()=>companionClient?.disconnected(),
@@ -214,18 +241,27 @@ const assistantPanel=createAssistantPanel(assistantHost,()=>{
     if(event.kind==="assistant.companion")void refreshCompanionVisibility().then(visible=>{if(visible)companionClient?.onEvent(event);});
     else companionClient?.onEvent(event);
   },
-}, runtimeInfo, usageAlerts);
+}, runtimeInfo, usageAlerts, music, {
+  wardrobe: wardrobe.root,
+  stopPreview: motion.stop,
+  onLayout: compact => layout.request(compact ? "compact" : "panel"),
+});
 async function openAssistant(target: AssistantTarget = "sessions", waiting?: WaitingTarget, message?: string): Promise<void> {
+  // 切换窗口期间维持占用，否则会在菜单收起与面板出现之间消耗待答通知。
+  navigation++;
+  openingPanels++;
   setQuickOpen(false);
-  if (isTauriRuntime()) {
-    await runtimeClient.ensureRuntime().catch(() => false);
-    await invoke("assistant_view", { open: true });
+  try {
+    app!.dataset.assistantOpen = "true";
+    // 面板会抑制主动气泡，用户点播的手动气泡仍可关闭。
+    status.inert = status.dataset.interactive !== "true";
+    if (runtimeToken) void refreshRuntimePanel(runtimeToken);
+    // open 同步显示面板，数据加载慢时也允许用户随时收起。
+    return assistantPanel.open(target, waiting, message);
+  } finally {
+    openingPanels--;
+    syncPanelBusy();
   }
-  companionPresence?.setBusy("panel", true);
-  app!.dataset.assistantOpen = "true";
-  status.inert = true;
-  if (runtimeToken) void refreshRuntimePanel(runtimeToken);
-  await assistantPanel.open(target, waiting, message);
 }
 quickDnd.addEventListener("change",()=>{
   const enabled=quickDnd.checked;
@@ -258,32 +294,57 @@ if(isTauriRuntime()){
   void invoke<boolean>("assistant_entry").then(open=>{if(open)void openAssistant().catch(()=>showBubble(uiText.runtimeUnavailable));});
 }
 
-const player = new PetPlayer(playerRoot, () => {
-  delete status.dataset.playbackRestricted;
-  status.textContent = uiText.playbackFallback;
+// 媒体提示与真实会话共用一个位置。通知接管后，旧的加载回调和计时器均不得清空它。
+let mediaTimer: number | undefined;
+function clearMediaStatus(): void {
+  window.clearTimeout(mediaTimer);
+  delete status.dataset.mediaStatus;
+}
+function showMediaStatus(text: string, transient = false): void {
+  if (status.dataset.visible === "true" && !status.dataset.mediaStatus) return;
+  clearMediaStatus();
+  status.dataset.mediaStatus = transient ? "temporary" : "unavailable";
+  status.textContent = text;
   status.dataset.visible = "true";
-}, () => {
-  status.dataset.playbackRestricted = "true";
-  status.textContent = uiText.playbackRestricted;
-  status.dataset.visible = "true";
-}, () => {
-  if (status.dataset.playbackRestricted !== "true") return;
-  delete status.dataset.playbackRestricted;
-  if (status.textContent !== uiText.playbackRestricted) return;
-  status.textContent = uiText.playbackRecovered;
-  window.setTimeout(() => {
-    if (status.textContent === uiText.playbackRecovered) status.dataset.visible = "false";
+  if (transient) mediaTimer = window.setTimeout(() => {
+    if (status.dataset.mediaStatus !== "temporary") return;
+    clearMediaStatus();
+    status.dataset.visible = "false";
+    syncProactiveAvailability();
   }, 4000);
-});
-window.addEventListener("pagehide", () => player.dispose(), { once: true });
+  syncProactiveAvailability();
+}
+const player = new PetPlayer(playerRoot,
+  () => showMediaStatus(uiText.playbackFallback),
+  () => showMediaStatus(uiText.playbackRestricted),
+  () => {
+    if (status.dataset.mediaStatus === "unavailable") showMediaStatus(uiText.playbackRecovered, true);
+  },
+);
+player.setReducedMotion(reducedMotion.matches);
+if (document.hidden) player.setVisible(false);
+window.addEventListener("pagehide", () => { motion.stop(false); clearMediaStatus(); player.dispose(); }, { once: true });
 companionBubble=new CompanionBubble({
   render:(value)=>{
+    clearMediaStatus();
+    // 第二个来源加入时保留当前按钮，键盘焦点和按下中的点击都能进入总览。
+    if (value?.openUsage) {
+      const action = status.querySelector<HTMLButtonElement>(".usage-action");
+      const message = status.querySelector("span");
+      if (action && message) {
+        message.textContent = value.text;
+        action.onclick = value.openUsage;
+        return;
+      }
+    }
     const actionHadFocus = status.contains(document.activeElement) && !!status.querySelector(".waiting-action, .usage-action");
     status.replaceChildren();
     if (actionHadFocus && assistantHost.hidden) petButton.focus({ preventScroll: true });
     queueMicrotask(syncWaitingReading);
     status.dataset.visible=value?"true":"false";status.inert=!assistantHost.hidden&&!value?.utterance;
     companionPresence?.setBusy("important",value?.mode==="important" || value?.mode==="external");
+    syncProactiveAvailability();
+    if (!value) queueMicrotask(() => waitingNotices.resumePending());
     if(!value){delete status.dataset.interactive;return;}
     const text=document.createElement("span");text.textContent=value.text;status.append(text);
     if (value.waiting) {
@@ -315,14 +376,24 @@ companionBubble=new CompanionBubble({
       action.type = "button";
       action.className = "usage-action";
       action.textContent = assistantText.viewUsage;
-      action.addEventListener("click", value.openUsage);
+      action.onclick = value.openUsage;
       status.append(action);
     } else if(value.utterance){
       status.dataset.interactive="true";
-      const close=document.createElement("button");close.type="button";close.textContent=assistantText.companionClose;close.addEventListener("click",()=>companionBubble?.dismiss(value.utteranceId));status.append(close);
+      const close = document.createElement("button");
+      close.type = "button";
+      close.className = "bubble-close";
+      close.setAttribute("aria-label", assistantText.companionClose);
+      close.addEventListener("click", () => companionBubble?.dismiss(value.utteranceId));
+      status.append(close);
     } else delete status.dataset.interactive;
   },
-  playAction:(id)=>player.playAction(id),restoreLatest:()=>player.setState(latestExpression),
+  playAction: (...choices) => {
+    if (canAnimateBubble(companionPresence?.snapshot(), companionIdle, reducedMotion.matches)) {
+      player.playBubbleAction(...choices);
+    }
+  },
+  restoreLatest: () => player.stopBubbleAction(),
 });
 companionClient=new CompanionClient({
   call:(path,body)=>assistantPanel.companionCall(path,body),
@@ -334,14 +405,43 @@ companionClient=new CompanionClient({
   onUnavailable:()=>assistantPanel.setCompanionAvailability(assistantText.companionUnavailable),
 });
 companionPresence=new CompanionPresence(state=>{
-  companionClient?.setDisplayState(state);
+  companionClient?.setDisplayState(companionDisplayState(state, companionIdle));
   companionBubble?.setUserBusy(state.busyReasons.some(reason=>reason!=="important"));
-  syncUsageAlertAvailability();
+  syncProactiveAvailability();
+  if (state.visible && !state.busyReasons.length) queueMicrotask(() => waitingNotices.resumePending());
 },()=>companionClient?.invalidate());
-const visibilityTimer=setInterval(()=>{companionClient?.checkClock();void refreshCompanionVisibility();},2000);
-document.addEventListener("visibilitychange",()=>{if(document.hidden){nativeVisible=false;companionPresence?.setVisible(false);companionPresence?.resume();}else{companionPresence?.resume();void refreshCompanionVisibility();}});
+const visibilityTimer = setInterval(() => {
+  companionClient?.checkClock();
+  void refreshCompanionVisibility().then(visible => {
+    if (visible && music) {
+      syncProactiveAvailability();
+      void music.check();
+    }
+  });
+}, 2000);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    visibilityGeneration++;
+    nativeVisible = false;
+    player.setVisible(false);
+    companionPresence?.setVisible(false);
+  }
+  companionPresence?.resume();
+  if (!document.hidden) void refreshCompanionVisibility();
+});
 window.addEventListener("pageshow",()=>{companionPresence?.resume();void refreshCompanionVisibility();});
-window.addEventListener("pagehide",()=>{clearInterval(visibilityTimer);setUsageAlertAvailability(false);companionPresence?.dispose();companionClient?.dispose();companionBubble?.dispose();},{once:true});
+window.addEventListener("pagehide", () => {
+  visibilityGeneration++;
+  layout.dispose();
+  clearInterval(visibilityTimer);
+  reducedMotion.removeEventListener("change", syncMotionPreference);
+  companionPresence?.setVisible(false);
+  setUsageAlertAvailability(false);
+  music?.setAvailable(false);
+  companionPresence?.dispose();
+  companionClient?.dispose();
+  companionBubble?.dispose();
+}, { once: true });
 void refreshCompanionVisibility();
 app.addEventListener("pointerdown",()=>companionPresence?.noteInteraction());
 app.addEventListener("keydown",()=>companionPresence?.noteInteraction());
@@ -365,7 +465,7 @@ const packs = new Map<string, ValidatedPetPack>();
 const dragHandle = isTauriRuntime() ? attachWindowDrag(petButton) : undefined;
 
 const showQuickMenu = (): void => {
-  if (assistantHost.hidden) setQuickOpen(true);
+  if (assistantHost.hidden && !openingPanels) setQuickOpen(true);
 };
 window.addEventListener("blur", () => setQuickOpen(false));
 petButton.addEventListener("keydown", (event) => {
@@ -374,9 +474,12 @@ petButton.addEventListener("keydown", (event) => {
     showQuickMenu();
   }
 });
-app.addEventListener("keydown", (event) => {
+window.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing && !event.repeat) {
-    if (!assistantHost.hidden) return;
+    if (!assistantHost.hidden) {
+      if (!(event.target instanceof Node) || !assistantHost.contains(event.target)) assistantPanel.backOrClose();
+      return;
+    }
     if (!quickMenu.hidden) {
       setQuickOpen(false);
       petButton.focus();
@@ -398,16 +501,22 @@ if (isTauriRuntime()) {
     dragHandle?.detach();
   }, { once: true });
   void attachPetInteraction(petButton, () => {
-    if (!assistantHost.hidden) {
-      const regions: HTMLElement[] = [];
-      const drawer = assistantHost.querySelector<HTMLElement>(".assistant-drawer");
-      if (drawer) regions.push(drawer);
-      if (status.dataset.interactive === "true") regions.push(status);
-      return regions;
-    }
     const regions: HTMLElement[] = [];
-    if (!quickMenu.hidden) regions.push(quickMenu);
-    if(status.dataset.interactive === "true") regions.push(status);
+    if (!assistantHost.hidden) {
+      const compact = assistantHost.dataset.compact === "true";
+      // 只登记可见的实体控件，圆形头像之间、开关与桌宠之间保留穿透。
+      const selector = compact
+        ? ".assistant-drawer > nav, .panel-close, .panel-reload, .assistant-notice:not(:empty), " +
+          ".wardrobe-choices button, .preference-row, .murmur-snooze, .murmur-preference p:not(:empty), " +
+          ".motion-tabs, .motion-choices:not([hidden]) button"
+        : ".assistant-drawer > nav, .assistant-paper";
+      for (const region of assistantHost.querySelectorAll<HTMLElement>(selector)) {
+        if (region.getClientRects().length) regions.push(region);
+      }
+    } else if (!quickMenu.hidden) {
+      regions.push(...quickMenu.querySelectorAll<HTMLElement>(":scope > button, :scope > label"));
+    }
+    if (!status.inert && status.dataset.visible === "true" && status.dataset.interactive === "true") regions.push(status);
     return regions;
   }, showQuickMenu, () => showBubble(uiText.interactionUnavailable))
     .then((stop) => { if (pageClosed) stop(); else stopInteraction = stop; })
@@ -417,171 +526,42 @@ if (isTauriRuntime()) {
 petButton.addEventListener("contextmenu", (event) => {
   event.preventDefault();
   if (assistantHost.hidden) setQuickOpen(quickMenu.hidden);
+  else if (assistantHost.dataset.compact === "true") assistantPanel.backOrClose();
   else void openAssistant("settings").catch(() => showBubble(uiText.runtimeUnavailable));
 });
 petButton.addEventListener("click", () => {
   if (dragHandle?.consumeRecentDrag()) return;
   setQuickOpen(false);
-  player.playAction("wave");
-});
-stateSelect.addEventListener("change", () => {
-  player.setState(stateSelect.value as PetState);
-});
-playActionButton.addEventListener("click", () => {
-  if (!actionSelect.disabled) player.playAction(actionSelect.value);
-});
-
-function updateActions(pack: PetPack): void {
-  actionSelect.replaceChildren();
-  for (const action of pack.actions) {
-    const option = document.createElement("option");
-    option.value = action.id;
-    option.textContent = Object.hasOwn(uiText.actions, action.id) ? uiText.actions[action.id]! : action.id;
-    actionSelect.append(option);
+  if (motion.active) motion.stop();
+  if (["thinking", "working", "waiting_input"].includes(latestExpression)) {
+    void openAssistant().catch(() => showBubble(uiText.runtimeUnavailable));
+  } else {
+    player.respondToTap();
   }
-  const empty = pack.actions.length === 0;
-  if (empty) {
-    const option = document.createElement("option");
-    option.textContent = uiText.noActions;
-    actionSelect.append(option);
-  }
-  actionSelect.disabled = empty;
-  playActionButton.disabled = empty;
-}
-
+});
 function applyPack(id: string): void {
   const pack = packs.get(id);
   if (!pack) return;
   selectedPack = id;
   document.documentElement.dataset.petTheme = petVariantForPack(id);
-  player.loadPack(pack.pack, id);
+  player.loadPack(pack.pack, id, pack.manifest);
   assistantPanel.setPetAppearance(id);
   wardrobe.select(id, pack.pack.name);
-  updateActions(pack.pack);
-}
-
-function boundedMessage(error: unknown): string {
-  return error instanceof BoundedReadError && error.reason === "limit"
-    ? uiText.integrityFailure
-    : uiText.loadFailure;
-}
-
-async function fetchJson(url: string): Promise<unknown> {
-  try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(MEDIA_READ_TIMEOUT_MS) });
-    const bytes = await readBounded(response, 1024 * 1024);
-    return JSON.parse(new TextDecoder().decode(bytes));
-  } catch (error) {
-    throw new Error(boundedMessage(error));
-  }
-}
-
-async function sha256(bytes: ArrayBuffer): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-async function validateMedia(pack: PetPack, path: string, bytes: ArrayBuffer): Promise<void> {
-  const source = Object.values(pack.clips)
-    .flatMap((clip) => clip.sources)
-    .find((item) => item.path === path);
-  if (!source) throw new Error(uiText.mediaFailure);
-  const blob = new Blob([bytes], { type: source.mimeType });
-  if (source.renderer === "spritesheet") {
-    const dimensions = imageDimensions(bytes, source.mimeType);
-    if (!dimensions || dimensions.width < 1 || dimensions.height < 1) throw new Error(uiText.mediaFailure);
-    if (!withinPixelBudget(dimensions.width, dimensions.height)) throw new MediaBudgetError();
-    const bitmap = await createImageBitmap(blob);
-    const valid =
-      bitmap.width === source.frameWidth * source.frameCount &&
-      bitmap.height === source.frameHeight;
-    bitmap.close();
-    if (!valid) throw new Error(uiText.mediaFailure);
-    return;
-  }
-  const probe = document.createElement("video");
-  if (probe.canPlayType(source.mimeType) === "") return;
-  const url = URL.createObjectURL(blob);
-  try {
-    await new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const finish = (failed: boolean, overBudget = false) => {
-        if (settled) return;
-        settled = true;
-        window.clearTimeout(timeout);
-        probe.onloadedmetadata = null;
-        probe.onerror = null;
-        if (failed) reject(overBudget ? new MediaBudgetError() : new Error(uiText.mediaFailure));
-        else resolve();
-      };
-      const timeout = window.setTimeout(() => finish(true), 5000);
-      probe.preload = "metadata";
-      probe.muted = true;
-      probe.onloadedmetadata = () => {
-        if (probe.videoWidth > 0 && probe.videoHeight > 0 && !withinPixelBudget(probe.videoWidth, probe.videoHeight)) {
-          finish(true, true);
-          return;
-        }
-        finish(
-          !(
-            withinPixelBudget(probe.videoWidth, probe.videoHeight) &&
-            Number.isFinite(probe.duration) &&
-            probe.duration > 0
-          ),
-        );
-      };
-      probe.onerror = () => finish(true);
-      probe.src = url;
-    });
-  } finally {
-    probe.removeAttribute("src");
-    probe.load();
-    URL.revokeObjectURL(url);
-  }
-}
-
-async function verifyAssets({ pack, manifest }: ValidatedPetPack, packId: string): Promise<void> {
-  for (const entry of manifest.files) {
-    let bytes: ArrayBuffer;
-    try {
-      bytes = await readMedia(`/packs/${packId}/${entry.path}`, entry.bytes);
-    } catch (error) {
-      throw new Error(boundedMessage(error));
-    }
-    if (bytes.byteLength !== entry.bytes || (await sha256(bytes)) !== entry.sha256) {
-      throw new Error(uiText.integrityFailure);
-    }
-    await validateMedia(pack, entry.path, bytes).catch((error: unknown) => {
-      throw new Error(error instanceof MediaBudgetError ? uiText.mediaBudget : uiText.mediaFailure);
-    });
-  }
-}
-
-async function loadPack(packId: string): Promise<ValidatedPetPack> {
-  const [pack, manifest] = await Promise.all([
-    fetchJson(`/packs/${packId}/pet-pack.json`),
-    fetchJson(`/packs/${packId}/assets.manifest.json`),
-  ]);
-  const result = validatePetPack(pack, manifest);
-  if (!result.success) throw new Error(uiText.invalidPack);
-  await verifyAssets(result.value, packId);
-  return result.value;
+  motion.update(pack.pack);
 }
 
 async function start(): Promise<void> {
   try {
     const errors: unknown[] = [];
-    const saved = localStorage.getItem("maneki.selectedPack");
-    const ordered = saved && packIds.includes(saved) ? [saved, ...packIds.filter((id) => id !== saved)] : packIds;
-    for (const id of ordered) {
+    for (const id of packOrder) {
       let pack: ValidatedPetPack;
       try { pack = await loadPack(id); }
-      catch (error) { if (optionalPackIds.includes(id)) continue; errors.push(error); continue; }
+      catch (error) { wardrobe.showError(id); errors.push(error); continue; }
       packs.set(id, pack);
       wardrobe.add(id, pack.pack.name);
       if (packs.size === 1) {
         applyPack(id);
-        status.dataset.visible = "false";
+        if (status.textContent === uiText.loading) status.dataset.visible = "false";
       }
     }
     if (packs.size === 0) {
@@ -590,12 +570,10 @@ async function start(): Promise<void> {
     }
     if (errors.length > 0) {
       const error = errors[0];
-      status.textContent = error instanceof Error ? error.message : uiText.loadFailure;
-      status.dataset.visible = "true";
+      showMediaStatus(error instanceof Error ? error.message : uiText.loadFailure, true);
     }
   } catch (error) {
-    status.textContent = error instanceof Error ? error.message : uiText.loadFailure;
-    status.dataset.visible = "true";
+    showMediaStatus(error instanceof Error ? error.message : uiText.loadFailure);
   }
 }
 
@@ -607,7 +585,7 @@ let codexLinksAvailable = false;
 if (isTauriRuntime()) void canReturnToCodex().then(available => { codexLinksAvailable = available; });
 
 const waitingNotices = new WaitingNotices((event, count) => {
-  if (runtimeDnd || count < 1) return false;
+  if (runtimeDnd || !nativeVisible || count < 1) return false;
   const { host, projectName, summary } = event.payload;
   if (!observationHosts.includes(host as ObservationHost) || typeof projectName !== "string") return false;
   const target = waitingTarget(event.payload);
@@ -622,10 +600,12 @@ const waitingNotices = new WaitingNotices((event, count) => {
     activate: async () => {
       companionBubble?.dismiss(event.eventId);
       if (direct) {
+        const origin = navigation;
         try {
-          if (await assistantPanel.returnIfWaiting(target)) return;
+          const isCurrent = () => origin === navigation;
+          if (await assistantPanel.returnIfWaiting(target, isCurrent) || !isCurrent()) return;
         } catch {
-          await openBoard(target, assistantText.errors.session_return_failed);
+          if (origin === navigation) await openBoard(target, assistantText.errors.session_return_failed);
           return;
         }
       }
@@ -639,7 +619,7 @@ const waitingNotices = new WaitingNotices((event, count) => {
       },
     } : undefined,
   });
-  if (shown) player.playAction("wave");
+  if (shown && !reducedMotion.matches && latestExpression === "waiting_input") player.playAction("wave");
   return Boolean(shown);
 }, (eventId) => companionBubble?.dismiss(eventId));
 
@@ -663,7 +643,7 @@ function setRuntimeDnd(enabled: boolean): void {
     companionBubble?.dropAutomatic();
     companionBubble?.dropExternal();
   }
-  syncUsageAlertAvailability();
+  syncProactiveAvailability();
 }
 
 function showBubble(text: string): void {
@@ -733,9 +713,9 @@ async function connectRuntime(): Promise<void> {
     if (typeof state !== "string" || !petStates.includes(state as PetState)) return false;
     latestExpression = state as PetState;
     usageExpressionReady = true;
+    motion.stop(false);
     player.setState(latestExpression);
-    stateSelect.value = state;
-    syncUsageAlertAvailability();
+    syncProactiveAvailability();
     return true;
   };
   const stopEvents = await runtimeClient.connectEvents(
@@ -746,18 +726,20 @@ async function connectRuntime(): Promise<void> {
         return;
       }
       if (event.kind === "observations.waiting" || event.kind === "observations.waiting_cleared") {
+        // 第二个会话进入待答时，聚合状态可能不变，也要立刻让出预览。
+        if (event.kind === "observations.waiting") motion.stop();
         if (!runtimeDnd) waitingNotices.receive(event);
         return;
       }
       if (event.kind === "expression.say") {
         const { text, ttlMs } = event.payload;
         if (!runtimeDnd && typeof text === "string" && typeof ttlMs === "number" && ttlMs >= 2000 && ttlMs <= 15000) {
-          companionBubble?.showExternal(event.eventId, text, ttlMs);
+          companionBubble?.showExternal(event.eventId, text, ttlMs, event.payload.reason);
         }
         return;
       }
       if (event.kind === "expression.play") {
-        if (!runtimeDnd && typeof event.payload.action === "string") player.playAction(event.payload.action);
+        if (!motion.active && !runtimeDnd && !reducedMotion.matches && typeof event.payload.action === "string") player.playExternalAction(event.payload.action);
         return;
       }
       if (event.kind === "notification.sent") {
@@ -789,7 +771,7 @@ async function connectRuntime(): Promise<void> {
       dndRevision += 1;
       usageExpressionReady = false;
       usageDnd = undefined;
-      syncUsageAlertAvailability();
+      syncProactiveAvailability();
       if (!connected) waitingNotices.clear();
       if (connected) {
         const revision = stateRevision;

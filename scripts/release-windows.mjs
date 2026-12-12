@@ -18,9 +18,8 @@ const read = (path) => JSON.parse(readFileSync(join(root, path), "utf8"));
 const hash = (path) =>
   createHash("sha256").update(readFileSync(path)).digest("hex");
 export async function releaseInputs() {
-  const { validatePetPack } = await import("../packages/core/dist/index.js");
-  const { verifyPackOnDisk } = await import(
-    "../apps/desktop/scripts/lib/pack-fs.mjs"
+  const { verifyBuiltinPacks } = await import(
+    "../apps/desktop/scripts/lib/builtin-packs.mjs"
   );
   const tauri = read("apps/desktop/src-tauri/tauri.conf.json"),
     desktop = read("apps/desktop/package.json"),
@@ -48,35 +47,7 @@ export async function releaseInputs() {
     throw new Error(
       "Review the pinned NSIS template before changing Tauri CLI",
     );
-  const packRoot = join(root, "apps/desktop/public/packs/xiaozhao-default");
-  const descriptorHash = hash(join(packRoot, "pet-pack.json"));
-  const manifestHash = hash(join(packRoot, "assets.manifest.json"));
-  const fallbackHash = hash(join(root, "apps/desktop/public/fallback.png"));
-  const approved = ["1.1.0", "2.0.0"].some((assetVersion) => {
-    const delivery = read(`apps/desktop/recipes/orange-catgirl-delivery-v${assetVersion}.json`);
-    return descriptorHash === delivery.packDescriptorSha256 &&
-      manifestHash === delivery.assetsManifestSha256 && fallbackHash === delivery.fallbackSha256;
-  });
-  if (!approved)
-    throw new Error(
-      "Approved default pack is required; development placeholders cannot ship",
-    );
-  for (const id of read("apps/desktop/config/builtin-packs.json")) {
-    const path = join(root, "apps/desktop/public/packs", id),
-      pack = JSON.parse(readFileSync(join(path, "pet-pack.json"), "utf8")),
-      manifest = JSON.parse(
-        readFileSync(join(path, "assets.manifest.json"), "utf8"),
-      );
-    const checked = validatePetPack(pack, manifest);
-    if (!checked.success) throw new Error(`Invalid built-in pack: ${id}`);
-    const errors = verifyPackOnDisk(
-      path,
-      checked.value.pack,
-      checked.value.manifest,
-    );
-    if (errors.length)
-      throw new Error(`Invalid built-in media ${id}: ${errors.join("; ")}`);
-  }
+  verifyBuiltinPacks(join(root, "apps/desktop/public/packs"));
   return { version, pluginVersion: plugin.version };
 }
 async function main() {
@@ -118,6 +89,8 @@ async function main() {
     "--bundles",
     "nsis",
   ]);
+  const { verifyDesktopDistribution } = await import("../apps/desktop/scripts/lib/builtin-packs.mjs");
+  verifyDesktopDistribution(join(root, "apps/desktop/dist"));
   if (getSourceCommit() !== sourceCommit) throw new Error("Source commit changed during build");
   mkdirSync(dirname(destination), { recursive: true });
   mkdirSync(destination);

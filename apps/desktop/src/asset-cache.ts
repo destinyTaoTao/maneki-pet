@@ -4,13 +4,13 @@ interface Entry {
   controller: AbortController;
 }
 
-export class AssetCache {
-  private entries = new Map<string, Entry>();
+export class AssetCache<Key = string> {
+  private entries = new Map<Key, Entry>();
   private releaseBarrier: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly maxEntries: number,
-    private readonly load: (key: string, signal: AbortSignal) => Promise<string>,
+    private readonly load: (key: Key, signal: AbortSignal) => Promise<string>,
     private readonly release: (value: string) => void,
   ) {
     if (!Number.isInteger(maxEntries) || maxEntries < 1) {
@@ -20,7 +20,7 @@ export class AssetCache {
 
   get size(): number { return this.entries.size; }
 
-  get(key: string): Promise<string> {
+  get(key: Key): Promise<string> {
     const cached = this.entries.get(key);
     if (cached) {
       this.entries.delete(key);

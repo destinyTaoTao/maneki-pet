@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentUsageView } from "@maneki-pet/core";
+import { CompanionBubble } from "./companion-bubble.js";
 import { UsageAlerts } from "./usage-alerts.js";
 
 const interval = 600_000;
@@ -148,4 +149,93 @@ it("Claude 与 Codex 的开关和窗口去重独立，Claude 每 30 秒读取一
   await vi.advanceTimersByTimeAsync(1);
   expect(fixture.read).toHaveBeenCalledTimes(3);
   expect(fixture.show).toHaveBeenCalledTimes(2);
+});
+
+it("同一来源的告急窗口合并并分别去重，已展示窗口不掩盖随后到来的新窗口", async () => {
+  const first = { durationMinutes: 300, usedPercent: 93, resetsAt: now + interval * 3 };
+  const second = { durationMinutes: 10080, usedPercent: 98, resetsAt: now + interval * 5 };
+  const windows = [first, second];
+  const { alerts, read, show } = setup(vi.fn(async () => ({
+    status: "ready" as const, snapshot: { observedAt: Date.now(), windows },
+  })));
+  alerts.setEnabled(true);
+  alerts.setAvailable(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(show).toHaveBeenCalledOnce();
+  expect(show).toHaveBeenCalledWith({ provider: "codex", windows: [second, first], expiresAt: now + 120_000 });
+  await vi.advanceTimersByTimeAsync(interval);
+  expect(show).toHaveBeenCalledOnce();
+  windows[0] = { ...first, resetsAt: now + interval * 4 };
+  await vi.advanceTimersByTimeAsync(interval);
+  expect(show).toHaveBeenCalledTimes(2);
+  expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ windows: [windows[0]] }));
+  expect(read).toHaveBeenCalledTimes(3);
+});
+
+it.each(["重置", "过期"])("额度气泡到达最近%s时间即撤下，已无展示时间的窗口不入去重", async reason => {
+  const render = vi.fn();
+  const bubble = new CompanionBubble({ render, playAction: vi.fn(), restoreLatest: vi.fn() });
+  const expiresAt = now + 1_000;
+  const current = view(96, reason === "重置" ? expiresAt : now + interval);
+  if (reason === "过期") current.snapshot!.observedAt = expiresAt - 120_000;
+  const options = setup(vi.fn(async () => current));
+  const alerts = new UsageAlerts("codex", {
+    ...options,
+    show: notice => bubble.showUsage("active", notice, vi.fn()),
+  });
+  alerts.setEnabled(true);
+  alerts.setAvailable(true);
+  await vi.advanceTimersByTimeAsync(999);
+  expect(render.mock.lastCall?.[0]?.mode).toBe("usage");
+  await vi.advanceTimersByTimeAsync(1);
+  expect(render.mock.lastCall?.[0]).toBeNull();
+  const expired = setup(vi.fn(async () => current));
+  expired.alerts.setEnabled(true);
+  expired.alerts.setAvailable(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(expired.show).not.toHaveBeenCalled();
+  expect(expired.storage.getItem("maneki.codexUsageAlerts.shown")).toBeNull();
+  bubble.dispose();
+});
+
+it("两个来源近同时到达共用一条气泡，不延长时限、不额外读取，点击打开总览", async () => {
+  const render = vi.fn(), open = vi.fn();
+  const bubble = new CompanionBubble({ render, playAction: vi.fn(), restoreLatest: vi.fn() });
+  const options = setup(vi.fn(async () => view(95)));
+  const codex = new UsageAlerts("codex", {
+    ...options,
+    show: notice => bubble.showUsage("codex", notice, open),
+    hide: () => bubble.dropUsage("codex"),
+  });
+  const claude = new UsageAlerts("claude-code", {
+    ...options,
+    show: notice => bubble.showUsage("claude", notice, open),
+    hide: () => bubble.dropUsage("claude-code"),
+  });
+  codex.setEnabled(true);
+  codex.setAvailable(true);
+  await vi.advanceTimersByTimeAsync(750);
+  const original = render.mock.lastCall?.[0];
+  expect(original?.text).toContain("Codex");
+  claude.setEnabled(true);
+  claude.setAvailable(true);
+  await vi.advanceTimersByTimeAsync(0);
+  const combined = render.mock.lastCall?.[0];
+  expect(combined?.text).toContain("Codex");
+  expect(combined?.text).toContain("Claude Code");
+  expect(render.mock.calls.some(([value]) => value === null)).toBe(false);
+  original?.openUsage();
+  expect(open).not.toHaveBeenCalled();
+  combined?.openUsage();
+  expect(open).toHaveBeenCalledWith("overview");
+  await vi.advanceTimersByTimeAsync(5249);
+  expect(bubble.showingUsage).toBe(true);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(bubble.showingUsage).toBe(false);
+  expect(render.mock.lastCall?.[0]).toBeNull();
+  await vi.advanceTimersByTimeAsync(7000);
+  expect(options.read).toHaveBeenCalledTimes(2);
+  expect(options.storage.getItem("maneki.codexUsageAlerts.shown")).toBeTruthy();
+  expect(options.storage.getItem("maneki.claudeCodeUsageAlerts.shown")).toBeTruthy();
+  bubble.dispose();
 });

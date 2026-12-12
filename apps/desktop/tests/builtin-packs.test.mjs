@@ -1,0 +1,66 @@
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { build } from "vite";
+import { verifyDesktopDistribution } from "../scripts/lib/builtin-packs.mjs";
+
+const desktop = dirname(dirname(fileURLToPath(import.meta.url)));
+const ids = ["mikan-cat", "momo-monkey", "taro-dragon"];
+const readJson = path => JSON.parse(readFileSync(path, "utf8"));
+let root, dist;
+
+beforeAll(async () => {
+  root = mkdtempSync(join(tmpdir(), "maneki-builtin-"));
+  dist = join(root, "dist");
+  writeFileSync(join(root, "index.html"), "<!doctype html><title>Fixture</title>");
+  // 使用实际构建配置和 public，入口与产物仅放在测试目录。
+  await build({
+    root,
+    configFile: join(desktop, "vite.config.ts"),
+    publicDir: join(desktop, "public"),
+    logLevel: "error",
+    build: { outDir: dist, emptyOutDir: false },
+  });
+}, 30_000);
+
+afterAll(() => {
+  if (root) rmSync(root, { recursive: true, force: true });
+});
+
+it("只打包三套必需角色和对应头像，旧角色、旧 fallback 和生成器暂存文件不进入产物", () => {
+  expect(readJson(join(desktop, "config/builtin-packs.json"))).toEqual(ids);
+  expect(readJson(join(desktop, "config/optional-packs.json"))).toEqual([]);
+  expect(readdirSync(join(dist, "packs")).sort()).toEqual(ids);
+  expect(readdirSync(join(dist, "variants")).sort()).toEqual(["cat.png", "dragon.png", "monkey.png"]);
+  expect(() => verifyDesktopDistribution(dist)).not.toThrow();
+});
+
+it.each(["fallback.png", "packs/xiaozhao-default/pet-pack.json", "variants/cloud-kitten.png"])(
+  "拒绝发行时混入的旧文件 %s", name => {
+    const path = join(dist, name);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "unexpected");
+    try {
+      expect(() => verifyDesktopDistribution(dist)).toThrow(/Unexpected desktop distribution file/);
+    } finally { unlinkSync(path); }
+  },
+);
+
+it.each([
+  "packs/mikan-cat/pet-pack.json", "packs/momo-monkey/assets.manifest.json",
+  "packs/taro-dragon/assets/working.webm", "packs/mikan-cat/assets/wave.webp",
+  "variants/cat.png", "variants/monkey.png", "variants/dragon.png",
+])("拒绝缺失或等长替换的 %s", name => {
+  const path = join(dist, name);
+  const before = readFileSync(path);
+  try {
+    unlinkSync(path);
+    expect(() => verifyDesktopDistribution(dist)).toThrow(/ENOENT/);
+    const damaged = Buffer.from(before);
+    damaged[0] ^= 1;
+    writeFileSync(path, damaged);
+    expect(() => verifyDesktopDistribution(dist)).toThrow(/Unapproved built-in asset/);
+  } finally { writeFileSync(path, before); }
+});

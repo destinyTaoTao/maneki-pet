@@ -4,23 +4,33 @@ import {
   type PetPack,
   type PetState,
   type Playback,
+  type ValidatedPetPack,
 } from "@maneki-pet/core";
 
+import { petPortrait } from "./pet-wardrobe.js";
 import { AssetCache } from "./asset-cache.js";
-import { readMedia } from "./bounded-fetch.js";
-import { imageWithinPixelBudget, withinPixelBudget } from "./media-budget.js";
+import { withinPixelBudget } from "./media-budget.js";
+import { verifiedMediaUrl } from "./pack-assets.js";
 
-// 与动作包 v1 单文件上限保持一致。
-const MAX_ASSET_BYTES = 64 * 1024 * 1024;
 const VIDEO_START_TIMEOUT_MS = 5_000;
 
 export class PetPlayer {
   private chain: AnimationChain | undefined;
   private pack: PetPack | undefined;
   private packId = "";
+  private manifest: ValidatedPetPack["manifest"] | undefined;
+  private visible = true;
+  private disposed = false;
+  private reducedMotion = false;
   private latestState: PetState = "idle";
+  private automaticAction: "music" | "bubble" | "idle" | undefined;
+  private idleAvailable = false;
+  private idleSince = 0;
+  private idleIndex = 0;
+  private tapIndex = 0;
+  private musicVariation = false;
   private cancelCurrent: () => void = () => {};
-  private readonly cache: AssetCache;
+  private readonly cache: AssetCache<ClipSource>;
   private readonly video = document.createElement("video");
   private videoPath = "";
 
@@ -34,23 +44,60 @@ export class PetPlayer {
     this.video.muted = true;
     this.video.playsInline = true;
     this.video.preload = "metadata";
-    this.cache = new AssetCache(
+    this.cache = new AssetCache<ClipSource>(
       1,
-      (key, signal) => this.loadAssetUrl(key, signal),
+      (source, signal) => {
+        if (!this.manifest) throw new Error("asset manifest missing");
+        return verifiedMediaUrl(this.packId, this.manifest, source, signal);
+      },
       (url) => URL.revokeObjectURL(url),
     );
   }
 
-  dispose(): void {
+  private releaseMedia(): void {
     this.cancelCurrent();
+    this.cancelCurrent = () => {};
     this.releaseVideo();
     this.cache.clear();
     this.container.replaceChildren();
+  }
+
+  setReducedMotion(enabled: boolean): void {
+    if (this.reducedMotion === enabled) return;
+    this.reducedMotion = enabled;
+    if (enabled) this.setIdleAvailable(false);
+    if (this.visible && this.chain) this.setState(this.latestState);
+  }
+
+  setVisible(visible: boolean): void {
+    if (this.disposed || this.visible === visible) return;
+    this.visible = visible;
+    if (!visible) {
+      this.setIdleAvailable(false);
+      this.automaticAction = undefined;
+      this.releaseMedia();
+    } else if (this.chain) {
+      this.setState(this.latestState);
+    } else {
+      this.showPlaceholder();
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.visible = false;
+    this.releaseMedia();
+    this.manifest = undefined;
     this.chain = undefined;
     this.pack = undefined;
   }
 
-  loadPack(pack: PetPack, packId: string): void {
+  loadPack(pack: PetPack, packId: string, manifest: ValidatedPetPack["manifest"]): void {
+    if (this.disposed) return;
+    this.resetIdle();
+    this.manifest = manifest;
+    this.automaticAction = undefined;
+    this.musicVariation = false;
     this.cancelCurrent();
     this.holdVideoFrame();
     this.releaseVideo();
@@ -58,45 +105,126 @@ export class PetPlayer {
     this.pack = pack;
     this.packId = packId;
     this.chain = new AnimationChain(pack, Math.random);
-    this.render(this.latestState === "idle" ? this.chain.current : this.chain.setState(this.latestState));
+    if (this.visible) this.render(this.latestState === "idle" ? this.chain.current : this.chain.setState(this.latestState));
   }
 
   setState(state: PetState): void {
+    this.automaticAction = undefined;
     this.latestState = state;
-    if (this.chain) {
+    this.idleSince = performance.now();
+    if (this.visible && this.chain) {
       this.render(this.chain.setState(state));
     }
   }
 
+  resetIdle(): void {
+    this.idleSince = performance.now();
+    this.idleIndex = 0;
+    this.tapIndex = 0;
+  }
+
+  setIdleAvailable(available: boolean): void {
+    const enabled = this.visible && !this.reducedMotion && available;
+    if (this.idleAvailable === enabled) return;
+    this.idleAvailable = enabled;
+    this.idleSince = performance.now();
+    if (!enabled && this.automaticAction === "idle") this.setState(this.latestState);
+  }
+
+  private rotation(choices: string[], index: number): string | undefined {
+    const available = choices.filter(id => this.hasAction(id));
+    return available.length ? available[index % available.length] : undefined;
+  }
+
+  respondToTap(): void {
+    if (!this.visible || !this.chain || this.latestState !== "idle") return;
+    const action = this.rotation(["click-response", "nose-boop", "wave"], this.tapIndex);
+    if (!action) return;
+    this.playAction(action);
+    if (this.chain.current.actionId === action) this.tapIndex++;
+  }
+
+  playExternalAction(actionId: string): void {
+    if (this.latestState === "working" || this.latestState === "thinking" || this.latestState === "waiting_input") return;
+    this.playAction(actionId);
+  }
+
   playAction(actionId: string): void {
-    if (!this.chain) return;
+    if (!this.visible || !this.chain) return;
+    // 主动点播不应被动作包的自动动作优先级或不可打断标记挡住。
+    if (this.automaticAction && this.hasAction(actionId)) this.chain.setState(this.latestState);
     const playback = this.chain.play(actionId);
-    if (playback) this.render(playback);
+    if (playback) {
+      this.automaticAction = undefined;
+      this.render(playback);
+    }
   }
 
-  private async loadAssetUrl(key: string, signal: AbortSignal): Promise<string> {
-    const prefix = `${this.packId}/`;
-    if (!key.startsWith(prefix)) throw new Error("asset pack changed");
-    const path = key.slice(prefix.length);
-    const source = Object.values(this.pack?.clips ?? {}).flatMap((clip) => clip.sources).find((item) => item.path === path);
-    if (!source) throw new Error("asset source missing");
-    const bytes = await readMedia(`/packs/${key}`, MAX_ASSET_BYTES, signal);
-    signal.throwIfAborted();
-    if (source.renderer === "spritesheet" && !imageWithinPixelBudget(bytes, source.mimeType)) throw new Error("image exceeds resource budget");
-    return URL.createObjectURL(new Blob([bytes], { type: source.mimeType }));
+  private hasAction(id: string): boolean {
+    return this.pack?.actions.some(action => action.id === id) ?? false;
   }
 
-  private resolveAssetUrl(path: string): Promise<string> {
-    return this.cache.get(`${this.packId}/${path}`);
+  private canPlayWhenIdle(): boolean {
+    return this.visible && !!this.chain && this.latestState === "idle" &&
+      (!this.chain.current.actionId || this.automaticAction === "idle");
+  }
+
+  private playWhenIdle(owner: "music" | "bubble" | "idle", action?: string): boolean {
+    if (this.reducedMotion || !action || !this.chain || !this.canPlayWhenIdle()) return false;
+    if (this.automaticAction === "idle") this.chain.setState(this.latestState);
+    const playback = this.chain.play(action);
+    if (!playback) return false;
+    this.automaticAction = owner;
+    this.render(playback);
+    return true;
+  }
+
+  playBubbleAction(...choices: string[]): void {
+    this.playWhenIdle("bubble", choices.find(id => this.hasAction(id)));
+  }
+
+  stopBubbleAction(): void {
+    if (this.automaticAction === "bubble") this.setState(this.latestState);
+  }
+
+  private musicAction(): string | undefined {
+    if (this.hasAction("dance")) return this.musicVariation && this.hasAction("spin") ? "spin" : "dance";
+    if (this.hasAction("paw-tap")) return this.musicVariation && this.hasAction("tail-swish") ? "tail-swish" : "paw-tap";
+    return undefined;
+  }
+
+  canDance(): boolean {
+    return !this.reducedMotion && this.canPlayWhenIdle() && this.musicAction() !== undefined;
+  }
+
+  dance(): void {
+    if (this.playWhenIdle("music", this.musicAction())) this.musicVariation = !this.musicVariation;
+  }
+
+  stopDance(): void {
+    if (this.automaticAction === "music") this.setState(this.latestState);
   }
 
   private complete(playbackId: number): void {
-    if (!this.chain || this.chain.current.id !== playbackId) return;
+    if (!this.visible || !this.chain || this.chain.current.id !== playbackId) return;
+    // 借用自然片段边界，避免额外计时器，也不在其他动作刚结束时接着打扰。
+    if (this.chain.current.actionId) {
+      this.idleSince = performance.now();
+    } else if (this.idleAvailable && this.latestState === "idle" && performance.now() - this.idleSince >= 90_000) {
+      this.idleSince = performance.now();
+      const action = this.rotation(["stretch", "knead", "rub-face", "scratch-ear"], this.idleIndex);
+      if (this.playWhenIdle("idle", action)) {
+        this.idleIndex++;
+        return;
+      }
+    }
     const playback = this.chain.complete(playbackId);
+    if (!playback.actionId) this.automaticAction = undefined;
     if (playback.id !== playbackId) this.render(playback);
   }
 
   private render(playback: Playback): void {
+    if (!this.visible) return;
     this.cancelCurrent();
     this.cancelCurrent = () => {};
     const clip = this.pack?.clips[playback.clipId];
@@ -117,10 +245,14 @@ export class PetPlayer {
     this.cancelCurrent = () => {};
     const source = sources[index];
     if (!source) {
+      // 单个动作损坏不能锁死在 actionId 上。回到当前状态，其本身也不可用时仅显示安全图。
+      if (playback.actionId) {
+        this.setState(this.latestState);
+        return;
+      }
       this.renderFallback();
       return;
     }
-    const path = source.path;
     const retry = () => {
       if (this.chain?.current.id === playback.id) {
         this.onRestricted();
@@ -128,15 +260,16 @@ export class PetPlayer {
       }
     };
     if (source.renderer === "video-alpha") {
-      this.renderVideo(playback, path, retry);
+      this.renderVideo(playback, source, retry);
     } else {
       this.holdVideoFrame();
       this.releaseVideo();
-      this.renderSpritesheet(playback, path, source, retry);
+      this.renderSpritesheet(playback, source, retry);
     }
   }
 
-  private renderVideo(playback: Playback, path: string, retry: () => void): void {
+  private renderVideo(playback: Playback, source: ClipSource, retry: () => void): void {
+    const path = source.path;
     const video = this.video;
     if (this.videoPath !== path) {
       this.holdVideoFrame();
@@ -166,7 +299,7 @@ export class PetPlayer {
       video.onloadedmetadata = null;
       video.pause();
     };
-    void this.resolveAssetUrl(path).then(
+    void this.cache.get(source).then(
       (url) => {
         if (settled) return;
         // 媒体读取有独立超时。这里限制从交给解码器到开始播放的等待。
@@ -175,11 +308,14 @@ export class PetPlayer {
         video.onerror = () => { if (video.error) fail(); };
         const start = () => {
           if (settled || video.currentSrc !== url || video.readyState < 1) return;
-          if (!withinPixelBudget(video.videoWidth, video.videoHeight)) { fail(); return; }
+          if (!withinPixelBudget(video.videoWidth, video.videoHeight) ||
+              !Number.isFinite(video.duration) || video.duration <= 0) { fail(); return; }
           video.currentTime = 0;
           void video.play().then(() => {
             if (settled) return;
             window.clearTimeout(startTimer);
+            // 获得第一帧再暂停。手动点播仍完整播放，结束后回到当前状态静帧。
+            if (this.reducedMotion && !playback.actionId) video.pause();
             if (video.parentElement !== this.container) this.container.replaceChildren(video);
             this.onRecovered();
           }).catch(fail);
@@ -195,7 +331,6 @@ export class PetPlayer {
 
   private renderSpritesheet(
     playback: Playback,
-    path: string,
     source: Extract<ClipSource, { renderer: "spritesheet" }>,
     retry: () => void,
   ): void {
@@ -223,8 +358,11 @@ export class PetPlayer {
     let interval: number | undefined;
     strip.onload = () => {
       if (settled) return;
+      if (strip.naturalWidth !== source.frameCount * source.frameWidth ||
+          strip.naturalHeight !== source.frameHeight) { fail(); return; }
       this.container.replaceChildren(frameWindow);
       this.onRecovered();
+      if (this.reducedMotion && !playback.actionId) return;
       interval = window.setInterval(() => {
         frame += 1;
         if (frame >= source.frameCount) {
@@ -243,7 +381,7 @@ export class PetPlayer {
       // 已显示的帧保留到新媒体就绪；替换 DOM 后随旧节点一起释放。
       if (frameWindow.parentElement !== this.container) strip.removeAttribute("src");
     };
-    void this.resolveAssetUrl(path).then(
+    void this.cache.get(source).then(
       (url) => {
         if (settled) return;
         strip.src = url;
@@ -253,6 +391,7 @@ export class PetPlayer {
   }
 
   private renderFallback(): void {
+    this.cache.clear();
     this.cancelCurrent();
     this.cancelCurrent = () => {};
     this.releaseVideo();
@@ -292,7 +431,7 @@ export class PetPlayer {
   private showPlaceholder(): void {
     const image = document.createElement("img");
     image.className = "pet-media";
-    image.src = "/fallback.png";
+    image.src = petPortrait(this.packId);
     image.alt = "";
     image.draggable = false;
     this.container.replaceChildren(image);

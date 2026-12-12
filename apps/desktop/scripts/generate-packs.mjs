@@ -15,7 +15,6 @@ if (args.length !== 0 && (args.length !== 2 || args[0] !== "--public-dir" || !ar
   throw new Error("Usage: node scripts/generate-packs.mjs [--public-dir <dir>]");
 }
 const publicRoot = args.length ? resolve(args[1]) : join(root, "public");
-const scratch = mkdtempSync(join(tmpdir(), "maneki-placeholder-"));
 const size = 128;
 const frameCount = 2;
 const framesPerSecond = 2;
@@ -110,7 +109,7 @@ function manifestEntry(path) {
   };
 }
 
-function writePack({ id, name, palette, clips, withVideo, fullStateSet }) {
+function writePack(scratch, { id, name, palette, clips, withVideo, fullStateSet }) {
   const target = join(publicRoot, "packs", id);
   if (existsSync(target)) {
     const packRoot = target;
@@ -194,41 +193,46 @@ function writePack({ id, name, palette, clips, withVideo, fullStateSet }) {
   console.log(`Created development placeholder ${id}; official catgirl assets are not prepared by this command.`);
 }
 
-try {
-writePack({
-  id: "xiaozhao-default",
-  name: "开发 · 中性占位",
-  palette: palettes.default,
-  clips: ["breathe", "look", "thinking", "working", "waiting", "celebrating", "error", "sleeping", "wave"],
-  withVideo: true,
-  fullStateSet: true,
-});
-writePack({
-  id: "mint-test",
-  name: "薄荷 · 中性占位",
-  palette: palettes.mint,
-  clips: ["breathe", "wave"],
-  withVideo: false,
-  fullStateSet: false,
-});
-const fallbackPath = join(publicRoot, "fallback.png");
-const fallback = existsSync(fallbackPath) ? readFileSync(fallbackPath) : undefined;
-const isRetiredFallback = fallback?.length === retiredFallback.bytes
-  && createHash("sha256").update(fallback).digest("hex") === retiredFallback.sha256;
-if (fallback && !isRetiredFallback) {
-  console.log("Kept prepared fallback.png");
-} else {
-  writeFileSync(fallbackPath, encodePng(size, size, drawPlaceholder(0, palettes.default)));
-  console.log("Created neutral development fallback; prepare the matching fallback when promoting official assets.");
-}
 if (args.length === 0) {
-  mkdirSync(join(root, "src-tauri", "icons"), { recursive: true });
-  writeFileSync(join(root, "src-tauri", "icons", "icon-source.png"), readFileSync(join(publicRoot, "fallback.png")));
-}
-writeFileSync(
-  join(publicRoot, "packs", "ASSET-LICENSE.txt"),
-  "仅由 scripts/generate-packs.mjs 生成的程序占位素材采用 MIT 许可证。\n显式导入的正式或第三方动作包不受本声明授权，须查阅对应素材发行说明。\n",
-);
-} finally {
-rmSync(scratch, { recursive: true, force: true });
+  // 当前角色随仓库提供，预构建只验证，绝不生成替代形象或改写旧资产。
+  const { verifyBuiltinPacks } = await import("./lib/builtin-packs.mjs");
+  verifyBuiltinPacks(join(publicRoot, "packs"));
+  console.log("Verified the three built-in animals and their portraits");
+} else {
+  // 旧占位生成器仅供显式指定目录的迁移和隔离测试使用。
+  const scratch = mkdtempSync(join(tmpdir(), "maneki-placeholder-"));
+  try {
+    writePack(scratch, {
+      id: "xiaozhao-default",
+      name: "开发 · 中性占位",
+      palette: palettes.default,
+      clips: ["breathe", "look", "thinking", "working", "waiting", "celebrating", "error", "sleeping", "wave"],
+      withVideo: true,
+      fullStateSet: true,
+    });
+    writePack(scratch, {
+      id: "mint-test",
+      name: "薄荷 · 中性占位",
+      palette: palettes.mint,
+      clips: ["breathe", "wave"],
+      withVideo: false,
+      fullStateSet: false,
+    });
+    const fallbackPath = join(publicRoot, "fallback.png");
+    const fallback = existsSync(fallbackPath) ? readFileSync(fallbackPath) : undefined;
+    const isRetiredFallback = fallback?.length === retiredFallback.bytes
+      && createHash("sha256").update(fallback).digest("hex") === retiredFallback.sha256;
+    if (fallback && !isRetiredFallback) {
+      console.log("Kept prepared fallback.png");
+    } else {
+      writeFileSync(fallbackPath, encodePng(size, size, drawPlaceholder(0, palettes.default)));
+      console.log("Created neutral development fallback; prepare the matching fallback when promoting official assets.");
+    }
+    const licensePath = join(publicRoot, "packs", "ASSET-LICENSE.txt");
+    if (!existsSync(licensePath)) {
+      writeFileSync(licensePath, "仅由 scripts/generate-packs.mjs 生成的程序占位素材采用 MIT 许可证。\n显式导入的正式或第三方动作包不受本声明授权，须查阅对应素材发行说明。\n", { flag: "wx" });
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 }

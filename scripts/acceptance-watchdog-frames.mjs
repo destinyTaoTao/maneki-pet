@@ -121,6 +121,20 @@ function installFrameProbe() {
     return url;
   };
   URL.revokeObjectURL = (url) => { blobs.delete(url); revoke(url); };
+  async function digest(blob) {
+    const bytes = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+    return [...new Uint8Array(bytes)].map((value) => value.toString(16).padStart(2, "0")).join("");
+  }
+  window.showingClip = async (expectedHash) => {
+    const video = document.querySelector(".player-root video");
+    const url = video?.currentSrc;
+    const blob = blobs.get(url);
+    const visible = () => video?.isConnected && video.currentSrc === url && video.readyState >= 2 &&
+      video.checkVisibility() && document.visibilityState === "visible";
+    if (!blob || !visible()) return false;
+    // 散列期间可能已换源、撤销 URL 或隐藏窗口。
+    return await digest(blob) === expectedHash && blobs.get(url) === blob && visible();
+  };
   window.armFrame = (expectedHash) => {
     const video = document.querySelector(".player-root video");
     if (!video?.currentSrc || document.visibilityState !== "visible") throw new Error("Visible baseline video required");
@@ -150,8 +164,7 @@ function installFrameProbe() {
           const receivedAt = Date.now();
           const expectedDisplayAt = receivedAt + Math.max(0, metadata.expectedDisplayTime - performance.now());
           const stamp = { receivedAt, expectedDisplayAt, mediaTime: metadata.mediaTime, presentedFrames: metadata.presentedFrames };
-          void blob.arrayBuffer().then((bytes) => crypto.subtle.digest("SHA-256", bytes)).then((bytes) => {
-            const hash = [...new Uint8Array(bytes)].map((value) => value.toString(16).padStart(2, "0")).join("");
+          void digest(blob).then((hash) => {
             if (hash !== expectedHash) return;
             clearTimeout(timer);
             stop();
@@ -244,7 +257,8 @@ async function measure(cdp, clips, path, cycles, report) {
 let app, cdp, env;
 try {
   await clearSetupSessions();
-  await observer.reportSession({ ...session, phase: "thinking" });
+  // 清除同一隔离夹具上次可能残留的状态，避免在探针装好前就创建 thinking 的 Blob。
+  await observer.reportSession({ ...session, phase: "cancelled" });
   const port = await debugPort();
   env = {
     ...process.env, APPDATA: appdata, LOCALAPPDATA: evidence,
@@ -254,11 +268,15 @@ try {
   app = spawn(executable, [], { stdio: "ignore", windowsHide: true, env });
   await once(app, "spawn");
   cdp = await connect(port);
-  await until(() => cdp.evaluate('document.querySelector(".player-root video")?.readyState >= 2 && document.querySelector("#pet-settings label select")?.value === "thinking"'), "baseline video and subscribed thinking state");
-  const manifest = await cdp.evaluate('fetch("/packs/xiaozhao-default/assets.manifest.json").then((response) => response.json())');
-  const clips = Object.fromEntries(["wave", "working"].map((id) =>
+  await until(() => cdp.evaluate('!!document.querySelector(".player-root")'), "desktop player");
+  const defaultPack = read(new URL("../apps/desktop/config/builtin-packs.json", import.meta.url))[0];
+  const manifest = await cdp.evaluate(`fetch(${JSON.stringify("/packs/" + defaultPack + "/assets.manifest.json")}).then((response) => response.json())`);
+  const clips = Object.fromEntries(["thinking", "wave", "working"].map((id) =>
     [id, manifest.files.find((asset) => asset.path === "assets/" + id + ".webm").sha256]));
   await cdp.evaluate("(" + installFrameProbe.toString() + ")()");
+  const showingThinking = () => cdp.evaluate("window.showingClip(" + JSON.stringify(clips.thinking) + ")");
+  await observer.reportSession({ ...session, phase: "thinking" });
+  await until(showingThinking, "visible thinking video matching the installed manifest");
   if (dshMode) {
     const options = { meta, lab, appdata, evidence, cdp, until, wave: clips.wave, codexObserver: observer,
       briefing: () => clientFor("acceptance-installed-bot").getBriefing() };
@@ -273,7 +291,7 @@ try {
     });
     await clientFor("claude-code-watchdog").reportSession({ ...session, host: "claude-code", phase: "thinking" });
     await observer.reportSession({ ...session, phase: "cancelled" });
-    await until(() => cdp.evaluate('document.querySelector(".player-root video")?.readyState >= 2 && document.querySelector("#pet-settings label select")?.value === "thinking"'), "Claude Hook baseline");
+    await until(showingThinking, "Claude Hook thinking video matching the installed manifest");
     result.timing.claudeHook = await measure(cdp, clips, "claudeHook", hookCycles, await configureHook(env));
     console.log(JSON.stringify(result.timing, null, 2));
     assert.ok(Object.values(result.timing.sdk).every((group) => group.p95Ms < 300), "Event to frame p95 must be below 300 ms");
