@@ -2,10 +2,10 @@ import { afterEach, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { packCli } from "./pack-cli.mjs";
 
-const desktop = join(dirname(fileURLToPath(import.meta.url)), "..");
+const cli = packCli(90_000);
 const workspaces = [];
 afterEach(() => {
   for (const root of workspaces.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -14,11 +14,6 @@ function workspace() {
   const root = mkdtempSync(join(tmpdir(), "maneki-catgirl-"));
   workspaces.push(root);
   return root;
-}
-function cli(script, args) {
-  return spawnSync(process.execPath, [join(desktop, "scripts", script), ...args], {
-    cwd: desktop, encoding: "utf8", timeout: 90_000,
-  });
 }
 function trialRecipe() {
   return {
@@ -30,7 +25,7 @@ function trialRecipe() {
   };
 }
 
-it("builds 384px silent transparent trial clips with independent 256px fallback into an installable v1 pack", () => {
+it("builds 384px silent transparent trial clips with independent 256px fallback into an installable v1 pack", async () => {
   const root = workspace();
   // 有声绿幕合成探针仅测试媒体管线，不冒充角色动画或视觉验收。
   const fixture = spawnSync("ffmpeg", ["-y", "-v", "error", "-f", "lavfi", "-i",
@@ -42,11 +37,11 @@ it("builds 384px silent transparent trial clips with independent 256px fallback 
   writeFileSync(recipe, JSON.stringify(trialRecipe()));
   const packs = join(root, "packs");
 
-  const built = cli("build-catgirl-pack.mjs", [recipe, "--packs-dir", packs]);
+  const built = await cli("build-catgirl-pack.mjs", [recipe, "--packs-dir", packs]);
 
   expect(built.status, built.stderr).toBe(0);
   const packRoot = join(packs, "xiaozhao-catgirl-trial");
-  const installed = cli("install-pack.mjs", [packRoot, "--packs-dir", join(root, "installed")]);
+  const installed = await cli("install-pack.mjs", [packRoot, "--packs-dir", join(root, "installed")]);
   expect(installed.status, installed.stderr).toBe(0);
   const pack = JSON.parse(readFileSync(join(packRoot, "pet-pack.json"), "utf8"));
   expect(Object.keys(pack.states)).toEqual(["idle", "working"]);
@@ -79,11 +74,11 @@ it("builds 384px silent transparent trial clips with independent 256px fallback 
   const missingSource = trialRecipe();
   missingSource.clips.working.input = "not-delivered.mp4";
   writeFileSync(recipe, JSON.stringify(missingSource));
-  const failed = cli("build-catgirl-pack.mjs", [recipe, "--packs-dir", packs]);
+  const failed = await cli("build-catgirl-pack.mjs", [recipe, "--packs-dir", packs]);
   expect(failed.status).not.toBe(0);
   expect(failed.stderr).toContain("Missing source media");
   expect(readFileSync(join(packRoot, "assets.manifest.json"))).toEqual(manifest);
-  expect(cli("install-pack.mjs", [packRoot, "--packs-dir", join(root, "recovered")]).status).toBe(0);
+  expect((await cli("install-pack.mjs", [packRoot, "--packs-dir", join(root, "recovered")])).status).toBe(0);
 
   // 损坏发生在循环选段之后，前 60 帧可读也不能冒充原片已完整解码。
   const sourceBytes = readFileSync(join(root, "source.mp4"));
@@ -91,12 +86,12 @@ it("builds 384px silent transparent trial clips with independent 256px fallback 
   const corruptSource = trialRecipe();
   corruptSource.clips.idle.input = "truncated.mp4";
   writeFileSync(recipe, JSON.stringify(corruptSource));
-  const corrupted = cli("build-catgirl-pack.mjs", [recipe, "--packs-dir", packs]);
+  const corrupted = await cli("build-catgirl-pack.mjs", [recipe, "--packs-dir", packs]);
   expect(corrupted.status).not.toBe(0);
   expect(readFileSync(join(packRoot, "assets.manifest.json"))).toEqual(manifest);
 }, 90_000);
 
-it("rejects an incomplete trial recipe using the reserved default identity before writing output", () => {
+it("rejects an incomplete trial recipe using the reserved default identity before writing output", async () => {
   const root = workspace();
   const recipe = trialRecipe();
   recipe.id = "xiaozhao-default";
@@ -104,7 +99,7 @@ it("rejects an incomplete trial recipe using the reserved default identity befor
   writeFileSync(recipePath, JSON.stringify(recipe));
   const packs = join(root, "packs");
 
-  const result = cli("build-catgirl-pack.mjs", [recipePath, "--packs-dir", packs]);
+  const result = await cli("build-catgirl-pack.mjs", [recipePath, "--packs-dir", packs]);
 
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain("reserved");
@@ -112,7 +107,7 @@ it("rejects an incomplete trial recipe using the reserved default identity befor
 });
 
 
-it("keeps the installed candidate and blocked build record when replacement publication fails", () => {
+it("keeps the installed candidate and blocked build record when replacement publication fails", async () => {
   const root = workspace();
   const fixture = spawnSync("ffmpeg", ["-y", "-v", "error", "-f", "lavfi", "-i",
     "color=c=0x00ff00:s=64x64:r=24:d=5,drawbox=x=16:y=16:w=32:h=40:color=red:t=fill",
@@ -123,7 +118,7 @@ it("keeps the installed candidate and blocked build record when replacement publ
   const recipePath = join(root, "recipe.json");
   const packs = join(root, "packs");
   writeFileSync(recipePath, JSON.stringify(recipe));
-  const built = cli("build-catgirl-pack.mjs", [recipePath, "--packs-dir", packs]);
+  const built = await cli("build-catgirl-pack.mjs", [recipePath, "--packs-dir", packs]);
   expect(built.status, built.stderr).toBe(0);
   const candidate = join(packs, recipe.id);
   const before = readFileSync(join(candidate, "pet-pack.json"));
@@ -134,14 +129,14 @@ it("keeps the installed candidate and blocked build record when replacement publ
   recipe.version = "0.2.0";
   writeFileSync(recipePath, JSON.stringify(recipe));
 
-  const failed = cli("build-catgirl-pack.mjs", [recipePath, "--packs-dir", packs]);
+  const failed = await cli("build-catgirl-pack.mjs", [recipePath, "--packs-dir", packs]);
 
   expect(failed.status).not.toBe(0);
   expect(readFileSync(join(candidate, "pet-pack.json"))).toEqual(before);
   expect(readFileSync(join(report, "existing-record"), "utf8")).toBe("preserve this blocked record");
-  expect(cli("install-pack.mjs", [candidate, "--packs-dir", join(root, "recovered")]).status).toBe(0);
+  expect((await cli("install-pack.mjs", [candidate, "--packs-dir", join(root, "recovered")])).status).toBe(0);
   rmSync(report, { recursive: true });
-  const recovered = cli("build-catgirl-pack.mjs", [recipePath, "--packs-dir", packs]);
+  const recovered = await cli("build-catgirl-pack.mjs", [recipePath, "--packs-dir", packs]);
   expect(recovered.status, recovered.stderr).toBe(0);
   expect(JSON.parse(readFileSync(join(candidate, "pet-pack.json"), "utf8")).version).toBe("0.2.0");
   expect(JSON.parse(readFileSync(report, "utf8")).recipe.version).toBe("0.2.0");

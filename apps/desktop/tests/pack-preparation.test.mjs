@@ -1,15 +1,14 @@
 import { afterEach, expect, it } from "vitest";
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { desktop, packCli } from "./pack-cli.mjs";
 
 // 冻结旧生成器的 128×128 fallback，仅用于迁移回归，不作为发布素材。
 const retiredFallback = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAADXUlEQVR42u2dMU4DMRBFcx4QEl0OQMH5uA0VB0HcgIqWJmgLpAji9dge2+s/70vTRYk9/3m867WzpxNCCCGEEEIIIYQQQgghhBBCCCGEEEIIDdHHy9OF/gAA/YkMgErSlPoyPGmrJ06lH1MTt2ryFPpwmOT1SODz+fGycvtDmV+axM1cr5jRfgAoTKKn4S1A1LQdFSbxOpEjjc+BUNJu1AjArbhl0vfXe3WUwGBtI+52BGCLFsM9gACAyQCMACEHAwBMNn8UBLUg4LIQADkQAGCS+TMgsIKA08IAWCDAaXEAchDg9CDzZ0OQAgG3E8u4auYDAQAkIcD1G2v5kQAAgsSDHEXzgcAIwJYkZQCYCjKj/zdJquZTBTKj/28oGU8VMI7+FghWMJ8qYBz9e7GS2VSBDgAoRFgAMD84BAAAAAAAAHUAPNzd/4vRpnm2AQAAAAAAIBAArQc31AEICQEAMAUAAAAAAACwDgAAAAAAAAAEfePtfL4ZmA8AADBrMWgkBEcAIOyOoL2z9Mz9gcxPjYIRCff4HKO/AYC9ZEQEIKz5o6sAu4EPZn40CLz+hVQOgJFTwREBkAbBaqh6FUj1Tx6CEjNVIbD0SxaCUhOV1ghK+wIAQhDU9kEKghbjVoagte1SAHiv13vH1sYRv1MDEAB0MjwXswGQqQJHAuDa4M/XczJ6gVA7jQCAo/l7xqdAmAWARBU4AgA15veAAAAmArBX5nNTw2wAloWg9bat5+gvBcADgnAAtFaAXGKsn8td6FkuDq0LOL36CgAAAAAAAABFybbM6yUAWPYzAAAVAAAAAADcbgX3SvuRAOj5pJJbwYaR5rkOQAVYEIC9KlCyHNyjXaEA8EpOzXd5PAsAgIUBqIWgZhcPAHSEoPU7avYD9JyaAGAwANbDGS17GAGg8wbRmWsKM9oot0285SJulZ3AAGAAoOak0CrbwSn/ThCseCAEACog6HFBpjANhDg6rvh/QZ4AnCJJ7UAoo98BgqhVgPcJB64CvFA68FTA6+QFq0DNmscJ6UGQ6gOvkReFoGStA/PFrgcwPjAEFoMx3WnFkH8BBQLMB4R5IGB80IdIXNAFBQHjF4PAY6Mnt3FiIHgGWQ8IA9kNCANZFAeELCCEEEIIIYQQQgghhLT1A2C3JCcGo1sMAAAAAElFTkSuQmCC", "base64");
 
-const desktop = join(dirname(fileURLToPath(import.meta.url)), "..");
+const cli = packCli(60_000);
 const workspaces = [];
 function workspace() {
   const root = mkdtempSync(join(tmpdir(), "maneki-prepare-"));
@@ -19,11 +18,6 @@ function workspace() {
 afterEach(() => {
   for (const root of workspaces.splice(0)) rmSync(root, { recursive: true, force: true });
 });
-function cli(script, args, env = process.env) {
-  return spawnSync(process.execPath, [join(desktop, "scripts", script), ...args], {
-    cwd: desktop, encoding: "utf8", timeout: 60_000, env,
-  });
-}
 function writeApprovedPack(root, identity = {}) {
   const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/Qr7XacAAAAASUVORK5CYII=", "base64");
   mkdirSync(join(root, "assets"), { recursive: true });
@@ -40,12 +34,12 @@ function writeApprovedPack(root, identity = {}) {
   }));
 }
 
-it("prepares neutral development placeholders without writing application icons in an isolated public directory", () => {
+it("prepares neutral development placeholders without writing application icons in an isolated public directory", async () => {
   const publicDir = join(workspace(), "public");
   const icon = join(desktop, "src-tauri", "icons", "icon-source.png");
   const before = existsSync(icon) ? { bytes: readFileSync(icon), modified: statSync(icon).mtimeMs } : undefined;
 
-  const result = cli("generate-packs.mjs", ["--public-dir", publicDir]);
+  const result = await cli("generate-packs.mjs", ["--public-dir", publicDir]);
 
   expect(result.status, result.stderr).toBe(0);
   for (const [id, name] of [["xiaozhao-default", "开发 · 中性占位"], ["mint-test", "薄荷 · 中性占位"]]) {
@@ -60,13 +54,13 @@ it("prepares neutral development placeholders without writing application icons 
   );
 }, 30_000);
 
-it("rejects only the retired built-in default during preparation and preserves its files for explicit migration", () => {
+it("rejects only the retired built-in default during preparation and preserves its files for explicit migration", async () => {
   const root = workspace();
   const source = join(root, "retired");
   const publicDir = join(root, "public");
   const packs = join(publicDir, "packs");
   writeApprovedPack(source, { name: "小招 · 招财猫", version: "1.0.0" });
-  expect(cli("install-pack.mjs", [source, "--packs-dir", packs]).status).toBe(0);
+  expect((await cli("install-pack.mjs", [source, "--packs-dir", packs])).status).toBe(0);
   const descriptor = readFileSync(join(packs, "xiaozhao-default", "pet-pack.json"));
   const media = readFileSync(join(packs, "xiaozhao-default", "assets", "approved.png"));
 
@@ -74,7 +68,7 @@ it("rejects only the retired built-in default during preparation and preserves i
     ["generate-packs.mjs", ["--public-dir", publicDir]],
     ["validate-packs.mjs", ["--legacy", "--packs-dir", packs]],
   ]) {
-    const result = cli(script, args);
+    const result = await cli(script, args);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("Retired built-in default");
     expect(result.stderr).toContain("preserved without overwrite");
@@ -89,20 +83,20 @@ it.each([
   ["preserves a prepared custom fallback", false, true],
   ["preserves a prepared fallback before the default exists", false, false],
   ["preserves a different fallback with the retired byte count", false, true, true],
-])("%s using the frozen retired fingerprint", (_label, retired, installed, sameByteCount = false) => {
+])("%s using the frozen retired fingerprint", async (_label, retired, installed, sameByteCount = false) => {
   const root = workspace();
   const source = join(root, "approved");
   const publicDir = join(root, "public");
   writeApprovedPack(source);
   mkdirSync(publicDir, { recursive: true });
-  if (installed) expect(cli("install-pack.mjs", [source, "--packs-dir", join(publicDir, "packs")]).status).toBe(0);
+  if (installed) expect((await cli("install-pack.mjs", [source, "--packs-dir", join(publicDir, "packs")])).status).toBe(0);
   const customFallback = readFileSync(join(source, "assets", "approved.png"));
   const fallback = retired ? retiredFallback : sameByteCount
     ? Buffer.concat([customFallback, Buffer.alloc(retiredFallback.length - customFallback.length)])
     : customFallback;
   writeFileSync(join(publicDir, "fallback.png"), fallback);
 
-  const result = cli("generate-packs.mjs", ["--public-dir", publicDir]);
+  const result = await cli("generate-packs.mjs", ["--public-dir", publicDir]);
 
   expect(result.status, result.stderr).toBe(0);
   const prepared = readFileSync(join(publicDir, "fallback.png"));
@@ -117,20 +111,20 @@ it.each([
 it.each([
   ["custom", { name: "自定义形象", version: "1.0.0" }],
   ["later", { name: "小招 · 招财猫", version: "1.1.0" }],
-])("keeps an explicitly installed %s default pack when preparing missing placeholders", (_label, identity) => {
+])("keeps an explicitly installed %s default pack when preparing missing placeholders", async (_label, identity) => {
   const root = workspace();
   const source = join(root, "approved");
   const publicDir = join(root, "public");
   const packs = join(publicDir, "packs");
   writeApprovedPack(source, identity);
-  expect(cli("install-pack.mjs", [source, "--packs-dir", packs]).status).toBe(0);
+  expect((await cli("install-pack.mjs", [source, "--packs-dir", packs])).status).toBe(0);
   const before = readFileSync(join(packs, "xiaozhao-default", "pet-pack.json"));
   const fallback = readFileSync(join(source, "assets", "approved.png"));
   writeFileSync(join(publicDir, "fallback.png"), fallback);
   const license = join(packs, "ASSET-LICENSE.txt");
   writeFileSync(license, "现有许可原文");
 
-  const result = cli("generate-packs.mjs", ["--public-dir", publicDir]);
+  const result = await cli("generate-packs.mjs", ["--public-dir", publicDir]);
 
   expect(result.status, result.stderr).toBe(0);
   expect(readFileSync(join(publicDir, "fallback.png"))).toEqual(fallback);
@@ -139,12 +133,12 @@ it.each([
   expect(readFileSync(join(packs, "xiaozhao-default", "pet-pack.json"))).toEqual(before);
   expect(readFileSync(join(packs, "xiaozhao-default", "assets", "approved.png")))
     .toEqual(readFileSync(join(source, "assets", "approved.png")));
-  expect(cli("validate-packs.mjs", ["--legacy", "--packs-dir", packs]).status).toBe(0);
+  expect((await cli("validate-packs.mjs", ["--legacy", "--packs-dir", packs])).status).toBe(0);
 }, 30_000);
 
-it("reports missing prepared assets with an explicit import step and creates no placeholder", () => {
+it("reports missing prepared assets with an explicit import step and creates no placeholder", async () => {
   const packs = join(workspace(), "missing-packs");
-  const result = cli("validate-packs.mjs", ["--legacy", "--packs-dir", packs]);
+  const result = await cli("validate-packs.mjs", ["--legacy", "--packs-dir", packs]);
 
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain("Missing prepared pack xiaozhao-default");
@@ -152,7 +146,7 @@ it("reports missing prepared assets with an explicit import step and creates no 
   expect(existsSync(packs)).toBe(false);
 });
 
-it("reports a corrupted installed default without replacing it with the placeholder", () => {
+it("reports a corrupted installed default without replacing it with the placeholder", async () => {
   const root = workspace();
   const publicDir = join(root, "public");
   const installed = join(publicDir, "packs", "xiaozhao-default");
@@ -161,7 +155,7 @@ it("reports a corrupted installed default without replacing it with the placehol
   writeFileSync(join(installed, "assets", "approved.png"), damaged);
   const descriptor = readFileSync(join(installed, "pet-pack.json"));
 
-  const result = cli("generate-packs.mjs", ["--public-dir", publicDir]);
+  const result = await cli("generate-packs.mjs", ["--public-dir", publicDir]);
 
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain("Integrity mismatch");
@@ -171,19 +165,19 @@ it("reports a corrupted installed default without replacing it with the placehol
 });
 
 
-it("can prepare missing placeholders after a first run without FFmpeg", () => {
+it("can prepare missing placeholders after a first run without FFmpeg", async () => {
   const root = workspace();
   const publicDir = join(root, "public");
   const packs = join(publicDir, "packs");
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "path"));
   env.PATH = root;
 
-  const failed = cli("generate-packs.mjs", ["--public-dir", publicDir], env);
+  const failed = await cli("generate-packs.mjs", ["--public-dir", publicDir], env);
 
   expect(failed.status).not.toBe(0);
   expect(failed.stderr).toContain("ffmpeg");
   expect(existsSync(join(packs, "xiaozhao-default"))).toBe(false);
-  const recovered = cli("generate-packs.mjs", ["--public-dir", publicDir]);
+  const recovered = await cli("generate-packs.mjs", ["--public-dir", publicDir]);
   expect(recovered.status, recovered.stderr).toBe(0);
-  expect(cli("install-pack.mjs", [join(packs, "xiaozhao-default"), "--packs-dir", join(root, "installed")]).status).toBe(0);
+  expect((await cli("install-pack.mjs", [join(packs, "xiaozhao-default"), "--packs-dir", join(root, "installed")])).status).toBe(0);
 }, 30_000);
