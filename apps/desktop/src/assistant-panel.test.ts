@@ -1538,6 +1538,46 @@ it("已取消的概览不触发配对，定位期间离开也不再读取会话"
   } finally { pairing.resolve("local-token"); panel.dispose(); }
 });
 
+it("待答结束后撤下切窗提示，不跟随旧卡片滚动，也不把旧气泡定位到同会话下一轮", async () => {
+  const target = { host: "dsh", clientId: "first", sourceId: "source", sessionId: "one" };
+  const current = { sessionId: "one", selectionId: "first", phase: "waiting_input", projectName: "repo", observedAt: 1 };
+  const next = { sessionId: "two", selectionId: "second", phase: "waiting_input", projectName: "repo", observedAt: 2 };
+  invokeNative.mockImplementation(async command => command === "can_focus_host_window");
+  call.mockImplementation(async () => structuredClone({ ...snapshot, observations: [{
+    ...target, connected: true, sessions: [current, next],
+  }] }));
+  const { host, panel } = setup();
+  const cards = () => host.all().filter(node => node.dataset.phase);
+  const failure = t.errors.host_focus_failed;
+  try {
+    await panel.open("sessions", target, failure);
+    expect(cards()[0]?.dataset.selected).toBe("true");
+    expect(cards()[0]!.all().find(node => node.textContent === t.copyLocation)).toBe(document.activeElement);
+    expect(host.all().some(node => node.textContent === failure)).toBe(true);
+    Object.assign(current, { phase: "completed", selectionId: "finished" });
+    pushChange();
+    await vi.waitFor(() => expect(cards().map(card => card.dataset.phase)).toEqual(["waiting_input", "completed"]));
+    expect(host.all().some(node => node.textContent === failure)).toBe(false);
+    expect(host.all().find(node => node.textContent === t.sessionCounts(1, 0, 2))).toBe(document.activeElement);
+    Object.assign(current, { phase: "waiting_input", selectionId: "again" });
+    pushChange();
+    await vi.waitFor(() => expect(cards()[1]?.dataset.phase).toBe("waiting_input"));
+    expect(cards().some(node => node.dataset.selected)).toBe(false);
+    expect(target).not.toHaveProperty("selectionId");
+  } finally { panel.dispose(); }
+});
+
+it("过时的气泡打开时只提示待答已结束，不再显示旧切窗错误", async () => {
+  invokeNative.mockImplementation(async command => command === "can_focus_host_window");
+  const { host, panel } = setup();
+  try {
+    call.mockResolvedValue(sessionData("completed"));
+    await panel.open("sessions", { ...codexTarget, phase: "waiting_input" }, t.errors.host_focus_failed);
+    expect(host.all().some(node => node.textContent === t.waitingGone)).toBe(true);
+    expect(host.all().some(node => node.textContent === t.errors.host_focus_failed)).toBe(false);
+  } finally { panel.dispose(); }
+});
+
 it.each([false, true])("看板的其他会话更新不中断待答操作，换轮次后使用新选择标识（定位 %s）", async selected => {
   const target = { ...codexTarget, phase: "waiting_input" } as const;
   const data = sessionData("waiting_input");

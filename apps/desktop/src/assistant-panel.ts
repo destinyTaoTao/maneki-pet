@@ -44,6 +44,7 @@ interface SessionControls {
   signature: string;
   updateLocation(location: ReturnType<typeof sessionLocation>): void;
   primary: HTMLButtonElement;
+  returnHint: HTMLElement;
   ack: HTMLButtonElement | undefined;
   more: HTMLDetailsElement;
   copy: HTMLButtonElement;
@@ -93,6 +94,7 @@ export function createAssistantPanel(
   let hostFocusAvailable = false;
   let cardNavigation = 0;
   let selectedWait: SessionTarget | undefined;
+  let selectionEnded = false;
   let focusRequested: "primary" | "copy" | undefined;
   let otherSessions: HTMLDetailsElement | undefined;
   let sessionControls = new Map<string, SessionControls>();
@@ -190,6 +192,7 @@ export function createAssistantPanel(
   const sessionToolbar = el("div");
   sessionToolbar.className = "session-toolbar";
   const counts = el("strong");
+  counts.tabIndex = -1;
   const addHost = button(t.addHost, showConnections);
   addHost.hidden = !isTauriRuntime();
   let grouping: SessionGrouping = "phase";
@@ -604,12 +607,12 @@ export function createAssistantPanel(
     const otherSummaryFocused = active && active === otherSessions?.firstElementChild;
     const prior = sessionControls;
     sessionControls = new Map();
-    const content: HTMLElement[] = [];
+    const items: HTMLElement[] = [];
     const others: HTMLElement[] = [];
     const last = !unavailable && snapshot?.observationReport;
-    if (last && !selectedWait) content.push(el("small", `${t.lastObservation} ${observationHostLabel[last.host]} · ${new Date(last.receivedAt).toLocaleString("zh-CN")}`));
+    if (last && !selectedWait) items.push(el("small", `${t.lastObservation} ${observationHostLabel[last.host]} · ${new Date(last.receivedAt).toLocaleString("zh-CN")}`));
     const sources = unavailable ? [] : snapshot?.observations ?? [];
-    const selected = selectedWait && findCurrentSession(sources, selectedWait);
+    const selected = !selectionEnded && selectedWait ? findCurrentSession(sources, selectedWait) : undefined;
     const { rows, visible, waiting, active: running, partial } = sessionBoard(sources, selected);
     sessionToolbar.hidden = !rows.length;
     if (!rows.length && (active === byPhase || active === byHost)) {
@@ -629,14 +632,14 @@ export function createAssistantPanel(
       return;
     }
     if (selectedWait && !selected && snapshot) {
-      content.push(el("p", selectedWait.phase && selectedWait.phase !== "waiting_input" ? t.sessionChanged : t.waitingGone));
+      items.push(el("p", selectedWait.phase && selectedWait.phase !== "waiting_input" ? t.sessionChanged : t.waitingGone));
     }
     if (!rows.length) {
       if (focusRequested && snapshot) {
         close.focus();
         focusRequested = undefined;
       }
-      if (!snapshot) content.push(el("p", t.loading));
+      if (!snapshot) items.push(el("p", t.loading));
     }
     if (selected && visible.length > 1) {
       otherSessions ??= el("details");
@@ -651,7 +654,7 @@ export function createAssistantPanel(
       const { clientId, sourceId } = source;
       const key = JSON.stringify([clientId, sourceId, host, session.sessionId]);
       const old = prior.get(key);
-      const dest = otherSessions && session !== selected ? others : content;
+      const dest = otherSessions && session !== selected ? others : items;
       if (heading) {
         const title = el("h3", heading);
         title.className = "session-group";
@@ -705,7 +708,11 @@ export function createAssistantPanel(
       context.append(state);
       const meta = el("small", new Date(session.observedAt).toLocaleString("zh-CN"));
       meta.title = session.sessionId;
+      const returnHint = el("small");
+      returnHint.className = "session-return-hint";
+      returnHint.setAttribute("role", "status");
       const copy = button(t.copyLocation, () => void perform(async () => {
+        returnHint.textContent = "";
         await navigator.clipboard.writeText(copyText)
           .catch(() => { throw new AssistantClientError("observation_copy_failed"); });
         notice.textContent = t.locationCopied;
@@ -727,6 +734,7 @@ export function createAssistantPanel(
         return control;
       }
       const primary = canReturn || canFocus ? button(canReturn ? t.returnToCodex : t.focusHostWindow, () => void perform(async () => {
+        returnHint.textContent = "";
         const request = ++cardNavigation;
         const current = () => boardVisible() && request === cardNavigation && sessionControls.get(key)?.card === card;
         try {
@@ -744,7 +752,7 @@ export function createAssistantPanel(
         }
         more.open = true;
         copy.focus();
-        throw new AssistantClientError(canReturn ? "session_return_failed" : "host_focus_failed");
+        returnHint.textContent = t.errors[canReturn ? "session_return_failed" : "host_focus_failed"] ?? t.unknown;
       })) : copy;
       primary.className = "session-primary";
       const actions = el("div");
@@ -755,24 +763,24 @@ export function createAssistantPanel(
       if (ack) actions.append(ack);
       if (session.acknowledged && card.dataset.phase === "waiting_input") actions.append(el("small", t.acknowledgedWait));
       const more = el("details");
-      more.open = old?.more.open ?? false;
+      more.open = old?.card.dataset.phase === card.dataset.phase && old?.more.open === true;
       more.append(el("summary", t.moreActions));
       if (canReturn || canFocus) more.append(copy);
       const dismiss = observationButton(t.dismissObservation, "dismiss");
       more.append(dismiss);
       actions.append(more);
       context.append(meta);
-      card.append(context, actions);
-      sessionControls.set(key, { card, signature, updateLocation, primary, ack, more, copy, dismiss });
+      card.append(context, returnHint, actions);
+      sessionControls.set(key, { card, signature, updateLocation, primary, ack, more, copy, dismiss, returnHint });
       dest.push(card);
       if (selected === session) card.dataset.selected = "true";
     }
     if (otherSessions) {
       syncChildren(otherSessions, others);
-      content.push(otherSessions);
+      items.push(otherSessions);
     }
-    if (partial) content.push(el("p", t.partialSessions));
-    syncChildren(view, content);
+    if (partial) items.push(el("p", t.partialSessions));
+    syncChildren(view, items);
     if (tab === "sessions" && !host.hidden) {
       const first = sessionControls.values().next().value;
       if (focusRequested && snapshot) {
@@ -784,7 +792,11 @@ export function createAssistantPanel(
       } else if (previous) {
         const [key, old] = previous;
         const current = sessionControls.get(key);
-        if (!current) close.focus();
+        // 定位轮次结束时，焦点回到概览，避免跟着旧卡片滚到末尾或直接落在另一条会话的操作上。
+        if (old.card.dataset.selected === "true" && !selected && rows.length) {
+          counts.focus();
+          content.scrollTop = 0;
+        } else if (!current) close.focus();
         else if (active === old.ack) (current.ack ?? current.primary).focus();
         else if (active === old.dismiss) current.dismiss.focus();
         else if (active === old.copy) current.copy.focus();
@@ -1137,6 +1149,12 @@ export function createAssistantPanel(
         if (request.again) continue;
         unavailable = false;
         snapshot = next;
+        // 气泡有时只带会话 ID，在首次有效快照锁定轮次。之后同一会话再次提问也不沿用旧定位。
+        if (selectedWait && !selectionEnded) {
+          const current = findCurrentSession(next.observations ?? [], selectedWait);
+          if (!current) selectionEnded = true;
+          else if (current.selectionId) selectedWait.selectionId = current.selectionId;
+        }
         hosts.updateSources(next.observations ?? []);
         renderSessions();
         if (request.full) {
@@ -1218,7 +1236,9 @@ export function createAssistantPanel(
         unavailable = false;
         renderSessions();
       }
-      selectedWait = waiting;
+      const selection = waiting && { ...waiting };
+      selectedWait = selection;
+      selectionEnded = false;
       otherSessions = undefined;
       focusRequested = undefined;
       host.hidden = false;
@@ -1253,11 +1273,14 @@ export function createAssistantPanel(
       else close.focus();
       await perform(async () => {
         await connect(true);
-        if (waiting && selectedWait === waiting && !host.hidden && tab === "sessions") {
+        if (selection && selectedWait === selection && !host.hidden && tab === "sessions") {
           focusRequested = message ? "copy" : "primary";
         }
         await refreshVisible();
-        if (message && !host.hidden && tab === "sessions" && selectedWait === waiting) notice.textContent = message;
+        if (message && !host.hidden && tab === "sessions" && selectedWait === selection) {
+          const first = sessionControls.values().next().value;
+          if (first?.card.dataset.selected === "true") first.returnHint.textContent = message;
+        }
       });
     },
     reuse: assistantSession.reuse,
@@ -1269,6 +1292,7 @@ export function createAssistantPanel(
       pet?.stopPreview();
       usage.hide();
       selectedWait = undefined;
+      selectionEnded = false;
       focusRequested = undefined;
       host.hidden = true;
       appearance.hidden = true;

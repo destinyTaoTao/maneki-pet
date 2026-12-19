@@ -286,6 +286,7 @@
   border-radius: 0;
   background: transparent;
 }
+.session-return-hint:empty { display: none; }
 .session-actions { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .session-actions button { margin: 0; }
 .session-toolbar {
