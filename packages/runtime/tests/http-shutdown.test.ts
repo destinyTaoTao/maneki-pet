@@ -2,7 +2,7 @@ import { request, type ClientRequest } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { hashToken } from "../src/auth.js";
 import { startRuntime, type StartedRuntime } from "../src/runtime.js";
 
@@ -24,9 +24,23 @@ async function incompleteSettingsRequest(runtime: StartedRuntime): Promise<{ req
   return { request: req, response };
 }
 
-it("未传完的鉴权 HTTP 请求不能使 Runtime 退出长期等待", async () => {
+// 独立计算 Windows 冷启动（含原生锁、数据库与本机凭证）的时间。退出仍须在 2 秒内完成。
+let runtime: StartedRuntime;
+beforeEach(async () => {
   const directory = mkdtempSync(join(tmpdir(), "maneki-http-shutdown-"));
-  const runtime = await startRuntime({ configDir: directory });
+  try {
+    runtime = await startRuntime({ configDir: directory });
+  } catch (error) {
+    rmSync(directory, { recursive: true, force: true });
+    throw error;
+  }
+  return async () => {
+    await runtime.stop();
+    rmSync(directory, { recursive: true, force: true });
+  };
+}, 15_000);
+
+it("未传完的鉴权 HTTP 请求不能使 Runtime 退出长期等待", async () => {
   let req: ClientRequest | undefined;
   let stopping: Promise<void> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -43,14 +57,10 @@ it("未传完的鉴权 HTTP 请求不能使 Runtime 退出长期等待", async (
     clearTimeout(timer);
     req?.destroy();
     await stopping;
-    await runtime.stop();
-    rmSync(directory, { recursive: true, force: true });
   }
 });
 
 it("退出开始后补齐的请求体不能再修改共享设置或返回成功", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "maneki-http-shutdown-late-"));
-  const runtime = await startRuntime({ configDir: directory });
   const writes = vi.spyOn(runtime.store, "kvSet");
   let req: ClientRequest | undefined;
   let stopping: Promise<void> | undefined;
@@ -65,8 +75,6 @@ it("退出开始后补齐的请求体不能再修改共享设置或返回成功"
   } finally {
     req?.destroy();
     await stopping;
-    await runtime.stop();
     writes.mockRestore();
-    rmSync(directory, { recursive: true, force: true });
   }
 });
