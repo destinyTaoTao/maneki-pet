@@ -212,10 +212,12 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
       }
       const other = entry.hooks.filter((handler) => !owned.has(handler));
       const matcherChanged = matcher !== undefined && entry.matcher !== matcher;
-      if (matcherChanged) legacyPreToolUse = true;
+      const constrainedBatch = event === "PostToolBatch" && Object.hasOwn(entry, "matcher");
+      if (constrainedBatch) staleManaged = true;
+      else if (matcherChanged) legacyPreToolUse = true;
       else if (!inactive) configured = true;
-      // 混合组保留原匹配规则，Maneki 会单独添加带专用匹配规则的组。
-      if (!eventReplacement || replaced || (matcherChanged && other.length)) {
+      // 保留第三方匹配规则。批次事件必须独立于任何 matcher。
+      if (!eventReplacement || replaced || constrainedBatch || (matcherChanged && other.length)) {
         return other.length ? [{ ...entry, hooks: other }] : [];
       }
       const handlers = entry.hooks.flatMap((handler) => {

@@ -426,7 +426,15 @@ it("Claude 批次接入保留第三方配置、更新幂等并可修复重复项
   expect((await run("--check")).stdout).toContain("PostToolBatch");
   await run();
   expect(read()).toEqual(saved);
+  const constrained = read();
+  constrained.hooks.PostToolBatch[1].matcher = "^Bash$";
+  writeFileSync(settings, JSON.stringify(constrained));
+  await expect(run("--check")).rejects.toMatchObject({ code: 1 });
+  expect(await status()).toMatchObject({ configured: false, staleManaged: true, installedEvents: 7, legacyPreToolUse: false });
+  await run();
+  expect(read()).toEqual(saved);
   const mixed = read();
+  mixed.hooks.PostToolBatch[0].matcher = "^Read$";
   mixed.hooks.PostToolUse.push(single.hooks.PostToolUse[1]);
   mixed.hooks.PostToolBatch[0].hooks.push(single.hooks.PostToolUse[1].hooks[0]);
   writeFileSync(settings, JSON.stringify(mixed));
@@ -434,15 +442,17 @@ it("Claude 批次接入保留第三方配置、更新幂等并可修复重复项
   await run();
   const repaired = read();
   expect(repaired.hooks.PostToolUse).toEqual([external]);
+  expect(repaired.hooks.PostToolBatch).toEqual([{ ...external, matcher: "^Read$" }, single.hooks.PostToolUse[1]]);
   expect(repaired.hooks.PostToolBatch.flatMap((g: typeof external) => g.hooks))
     .toEqual([...external.hooks, ...single.hooks.PostToolUse[1].hooks]);
   expect((await status()).configured).toBe(true);
   await run("--post-tool-use", "command");
+  single.hooks.PostToolBatch[0].matcher = "^Read$";
   expect(read()).toEqual(single);
   expect(await status()).not.toHaveProperty("postToolEvent");
   await run("--post-tool-use", "batch");
   await run("--uninstall");
-  expect(read()).toEqual(original);
+  expect(read()).toEqual({ hooks: { ...original.hooks, PostToolBatch: [{ ...external, matcher: "^Read$" }] } });
 }, 20_000);
 
 it.each([
