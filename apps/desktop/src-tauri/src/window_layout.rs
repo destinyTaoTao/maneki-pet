@@ -76,22 +76,6 @@ struct Placement {
     bounds: Bounds,
 }
 
-impl Placement {
-    // 副窗靠边夹取后，按实际显示的中心摆放透明主窗。只夹取一次，否则两层控件会错位。
-    // 保留最初的锚点，收起时还原。用户拖动后由 pet_anchor 改用实际位置。
-    fn pet_behind(self, scale: f64) -> Self {
-        let center = self.view.center(self.bounds.size, scale);
-        let visible = Point::new(
-            self.bounds.position.x.saturating_add(center.x),
-            self.bounds.position.y.saturating_add(center.y),
-        );
-        Self {
-            anchor: self.anchor,
-            ..View::Pet.place(visible, scale, None)
-        }
-    }
-}
-
 // 让位时保存未夹取的宠物中心。窗口被拖动或系统改变尺寸后以实际位置为准。
 fn pet_anchor(previous: Option<Placement>, actual: Bounds, scale: f64) -> Point {
     let view = match previous {
@@ -131,6 +115,119 @@ fn work_area(monitor: &Monitor) -> Option<Bounds> {
         .find(|rect| rect.size.width > 0 && rect.size.height > 0)
 }
 
+pub(super) const ASSISTANT_WIDTH: f64 = 520.0;
+pub(super) const ASSISTANT_HEIGHT: f64 = 648.0;
+const ASSISTANT_GAP: f64 = 12.0;
+
+fn place_assistant_rect(pet: Bounds, scale: f64, work: Option<Bounds>, border: Size) -> Bounds {
+    let mut size = Size::new(
+        ((ASSISTANT_WIDTH * scale).round() as u32).saturating_add(border.width),
+        ((ASSISTANT_HEIGHT * scale).round() as u32).saturating_add(border.height),
+    );
+    if let Some(area) = work {
+        size.width = size.width.min(area.size.width);
+        size.height = size.height.min(area.size.height);
+    }
+    let gap = (ASSISTANT_GAP * scale).round() as i32;
+    let right_x = pet
+        .position
+        .x
+        .saturating_add_unsigned(pet.size.width)
+        .saturating_add(gap);
+    let left_x = pet
+        .position
+        .x
+        .saturating_sub(gap)
+        .saturating_sub_unsigned(size.width);
+    let bottom_y = pet
+        .position
+        .y
+        .saturating_add_unsigned(pet.size.height)
+        .saturating_sub_unsigned(size.height);
+
+    let mut position = Point::new(right_x, bottom_y);
+    if let Some(area) = work {
+        let min = area.position;
+        let max_x = min.x.saturating_add_unsigned(area.size.width - size.width);
+        let max_y = min
+            .y
+            .saturating_add_unsigned(area.size.height - size.height);
+        // 优先摆在桌宠右侧；右侧放不下时翻到左侧，最后再夹回工作区。
+        let candidate_x = if right_x <= max_x {
+            right_x
+        } else if left_x >= min.x {
+            left_x
+        } else {
+            right_x
+        };
+        position.x = candidate_x.clamp(min.x, max_x);
+        position.y = bottom_y.clamp(min.y, max_y);
+    }
+    Bounds { position, size }
+}
+
+fn assistant_work_area(pet_window: &WebviewWindow) -> Option<(Bounds, f64, Option<Bounds>)> {
+    let pet = Bounds {
+        position: pet_window.outer_position().ok()?,
+        size: pet_window.outer_size().ok()?,
+    };
+    let scale = pet_window
+        .scale_factor()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0)?;
+    let center = Point::new(
+        pet.position.x.saturating_add_unsigned(pet.size.width / 2),
+        pet.position.y.saturating_add_unsigned(pet.size.height / 2),
+    );
+    let monitor = pet_window
+        .available_monitors()
+        .ok()
+        .and_then(|monitors| monitors.into_iter().find(|m| contains(screen(m), center)))
+        .or_else(|| pet_window.current_monitor().ok().flatten())
+        .or_else(|| pet_window.primary_monitor().ok().flatten());
+    let target_scale = monitor
+        .as_ref()
+        .map(Monitor::scale_factor)
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(scale);
+    let work = monitor.as_ref().and_then(work_area);
+    Some((pet, target_scale, work))
+}
+
+// 窗口边框和标题栏也占工作区。按副窗原始缩放换算至目标屏幕，不调整桌宠位置或大小。
+pub(super) fn place_assistant(main: &WebviewWindow, panel: &WebviewWindow) -> Result<(), String> {
+    let Some((pet, scale, work)) = assistant_work_area(main) else {
+        return panel.center().map_err(|e| e.to_string());
+    };
+    let outer = panel.outer_size().map_err(|e| e.to_string())?;
+    let inner = panel.inner_size().map_err(|e| e.to_string())?;
+    let ratio = scale
+        / panel
+            .scale_factor()
+            .ok()
+            .filter(|s| s.is_finite() && *s > 0.0)
+            .unwrap_or(scale);
+    let border = Size::new(
+        (f64::from(outer.width.saturating_sub(inner.width)) * ratio).round() as u32,
+        (f64::from(outer.height.saturating_sub(inner.height)) * ratio).round() as u32,
+    );
+    let target = place_assistant_rect(pet, scale, work, border);
+    let client = Size::new(
+        target.size.width.saturating_sub(border.width).max(1),
+        target.size.height.saturating_sub(border.height).max(1),
+    );
+    panel
+        .set_position(target.position)
+        .map_err(|e| e.to_string())?;
+    panel
+        .set_min_size(Some(Size::new(
+            client.width.min((420.0 * scale).round() as u32),
+            client.height.min((480.0 * scale).round() as u32),
+        )))
+        .map_err(|e| e.to_string())?;
+    panel.set_size(client).map_err(|e| e.to_string())
+}
+
 #[derive(Default)]
 pub(super) struct WindowLayout(Mutex<Option<Placement>>);
 
@@ -141,24 +238,7 @@ impl WindowLayout {
         open: bool,
         compact: Option<bool>,
     ) -> Result<(), String> {
-        self.place_windows(window, None, View::requested(open, compact))
-    }
-
-    pub(super) fn show_panel(
-        &self,
-        main: &WebviewWindow,
-        panel: &WebviewWindow,
-        compact: bool,
-    ) -> Result<(), String> {
-        self.place_windows(main, Some(panel), View::requested(true, Some(compact)))
-    }
-
-    fn place_windows(
-        &self,
-        window: &WebviewWindow,
-        panel: Option<&WebviewWindow>,
-        view: View,
-    ) -> Result<(), String> {
+        let view = View::requested(open, compact);
         let mut previous = self.0.lock().map_err(|_| "window layout unavailable")?;
         let actual = Bounds {
             position: window.outer_position().map_err(|e| e.to_string())?,
@@ -186,15 +266,6 @@ impl WindowLayout {
         if work.is_none() {
             // 屏幕信息暂不可用时只调整大小，避免把关闭按钮移到屏幕上方。
             next.bounds.position = actual.position;
-        }
-        if let Some(panel) = panel {
-            panel
-                .set_position(next.bounds.position)
-                .map_err(|e| e.to_string())?;
-            panel
-                .set_size(next.bounds.size)
-                .map_err(|e| e.to_string())?;
-            next = next.pet_behind(target_scale);
         }
         if next.bounds.position != actual.position {
             window
@@ -226,27 +297,48 @@ mod tests {
     }
 
     #[test]
-    fn panel_keeps_the_pet_small_aligned_and_restores_its_original_position() {
+    fn assistant_window_prefers_right_side_and_flips_left_near_screen_edge() {
+        let work = Some(rect(0, 0, 1920, 1040));
+        let pet_left = rect(100, 600, 300, 360);
+        let right = place_assistant_rect(pet_left, 1.0, work, Size::new(0, 0));
+        assert_eq!(right.size, Size::new(520, 648));
+        assert_eq!(right.position, Point::new(412, 312));
+
+        let pet_right = rect(1580, 600, 300, 360);
+        let flipped = place_assistant_rect(pet_right, 1.0, work, Size::new(0, 0));
+        assert_eq!(flipped.size, Size::new(520, 648));
+        assert_eq!(flipped.position, Point::new(1048, 312));
+    }
+
+    #[test]
+    fn assistant_window_clamps_to_small_work_area_and_scales_with_dpi() {
+        let work = Some(rect(40, 20, 900, 700));
+        let pet = rect(200, 300, 450, 540);
+        let placed = place_assistant_rect(pet, 1.5, work, Size::new(0, 0));
+        assert_eq!(placed.size, Size::new(780, 700));
+        assert_eq!(placed.position, Point::new(160, 20));
+    }
+
+    #[test]
+    fn framed_panel_keeps_the_pet_stationary_and_respects_negative_monitor_origins() {
         for scale in [1.0, 1.25, 1.5, 2.0] {
-            let work = Some(rect(-1920, -270, 1920, 1040));
-            let initial = View::Pet.place(Point::new(-340, 100), scale, work);
+            let work = rect(-1920, -270, 1920, 1040);
+            let initial = View::Pet.place(Point::new(-340, 100), scale, Some(work));
             let anchor = pet_anchor(None, initial.bounds, scale);
-            for view in [View::Board, View::Compact] {
-                let panel = view.place(anchor, scale, work);
-                let main = panel.pet_behind(scale);
-                assert_eq!(main.bounds.size, initial.bounds.size);
-                let offset = view.center(panel.bounds.size, scale);
-                let actual = pet_anchor(None, main.bounds, scale);
-                assert_eq!(actual.x, panel.bounds.position.x + offset.x);
-                assert_eq!(actual.y, panel.bounds.position.y + offset.y);
-                let original = pet_anchor(Some(main), main.bounds, scale);
-                assert_eq!(original, anchor);
-                let restored = View::Pet.place(original, scale, work);
-                assert_eq!(restored.bounds.position, initial.bounds.position);
-                let mut dragged = main.bounds;
-                dragged.position.x -= 50;
-                assert_eq!(pet_anchor(Some(main), dragged, scale).x, actual.x - 50);
-            }
+            let panel = place_assistant_rect(initial.bounds, scale, Some(work), Size::new(16, 43));
+            assert!(panel.position.x >= -1920 && panel.position.y >= -270);
+            assert!(panel.position.x + panel.size.width as i32 <= initial.bounds.position.x);
+            assert!(panel.position.y + panel.size.height as i32 <= 770);
+            assert_eq!(
+                panel.size.height,
+                ((648.0 * scale).round() as u32 + 43).min(1040)
+            );
+            let restored = View::Pet.place(anchor, scale, Some(work)).bounds;
+            assert_eq!(restored.position, initial.bounds.position);
+            assert_eq!(restored.size, initial.bounds.size);
+            let mut dragged = initial.bounds;
+            dragged.position.x -= 50;
+            assert_eq!(pet_anchor(Some(initial), dragged, scale).x, anchor.x - 50);
         }
     }
 

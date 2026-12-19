@@ -1,5 +1,5 @@
 //! 看板专用的点对点通道。标识由当次打开绑定，页面不能指定收件人、网址或待执行命令。
-use crate::{interaction, ui_text, window_layout::WindowLayout, with_settings};
+use crate::{ui_text, window_layout, ISOLATED_WEBVIEW_ROOT};
 use serde_json::{json, Value};
 use std::sync::Mutex;
 use tauri::{
@@ -12,7 +12,6 @@ struct Panel {
     label: String,
     main: Channel<Value>,
     child: Option<Channel<Value>>,
-    regions: interaction::InteractionState,
 }
 
 #[derive(Default)]
@@ -46,38 +45,34 @@ fn finish(app: &AppHandle, label: &str) {
     let state = app.state::<AssistantWindow>();
     let panel = state.active(label).ok().and_then(|mut slot| slot.take());
     if let Some(panel) = panel {
-        if let Some(main) = app.get_webview_window("main") {
-            let _ = app.state::<WindowLayout>().apply(&main, false, None);
-        }
         let _ = panel.main.send(json!({ "kind": "destroyed" }));
     }
 }
 
 fn build(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
-    let directory = app.path().app_local_data_dir()?.join("assistant-webview");
-    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
-        .title(ui_text::ASSISTANT)
+    let directory = match ISOLATED_WEBVIEW_ROOT.get() {
+        Some(root) => root.join("assistant"),
+        None => app.path().app_local_data_dir()?.join("assistant-webview"),
+    };
+    std::fs::create_dir_all(&directory)?;
+    WebviewWindowBuilder::new(app, label, WebviewUrl::App("assistant.html".into()))
+        .title(ui_text::ASSISTANT_WINDOW_TITLE)
         .on_navigation(|url| {
             let local = url.origin().ascii_serialization();
             (local == "http://tauri.localhost"
                 || (cfg!(debug_assertions) && local == "http://localhost:1420"))
-                && matches!(url.path(), "/" | "/index.html")
+                && url.path() == "/assistant.html"
         })
-        .inner_size(760.0, 640.0)
-        .always_on_top(with_settings(app, |s| s.always_on_top))
-        .skip_taskbar(true)
-        .decorations(false)
-        .shadow(false)
-        .resizable(false)
-        .minimizable(false)
-        .maximizable(false)
+        .inner_size(
+            window_layout::ASSISTANT_WIDTH,
+            window_layout::ASSISTANT_HEIGHT,
+        )
+        .min_inner_size(420.0, 480.0)
         .disable_drag_drop_handler()
         .visible(false)
         .focused(false)
-        .data_directory(directory);
-    #[cfg(windows)]
-    let builder = builder.transparent(true);
-    builder.build()
+        .data_directory(directory)
+        .build()
 }
 
 #[tauri::command]
@@ -93,7 +88,6 @@ pub(super) async fn create_panel(
     let app = window.app_handle().clone();
     let label = format!("assistant-{id}");
     let state = app.state::<AssistantWindow>();
-    let regions = interaction::InteractionState::default();
     {
         let mut slot = state.0.lock().map_err(|_| UNAVAILABLE)?;
         if slot.is_some() {
@@ -103,7 +97,6 @@ pub(super) async fn create_panel(
             label: label.clone(),
             main: messages,
             child: None,
-            regions: regions.clone(),
         });
     }
     // WebView2 创建必须走异步命令，且不能在创建期间持有状态锁。
@@ -118,7 +111,6 @@ pub(super) async fn create_panel(
         let _ = panel.destroy();
         return Err(UNAVAILABLE.into());
     }
-    interaction::track_window(&panel, regions);
     let handle = app.clone();
     panel.on_window_event(move |event| match event {
         WindowEvent::CloseRequested { api, .. } => {
@@ -204,38 +196,20 @@ pub(super) fn panel_message(window: WebviewWindow, id: u32, message: Value) -> R
 }
 
 #[tauri::command]
-pub(super) fn panel_controls(
-    window: WebviewWindow,
-    controls: Vec<interaction::Rect>,
-    pressed: bool,
-) -> Result<(), String> {
-    let state = window.state::<AssistantWindow>();
-    let regions = state
-        .active(window.label())?
-        .as_ref()
-        .ok_or(UNAVAILABLE)?
-        .regions
-        .clone();
-    regions.update_controls(controls, pressed)
-}
-
-#[tauri::command]
-pub(super) fn present_panel(
-    window: WebviewWindow,
-    compact: bool,
-    activate: bool,
-) -> Result<(), String> {
+pub(super) fn present_panel(window: WebviewWindow) -> Result<(), String> {
     let app = window.app_handle();
     let state = app.state::<AssistantWindow>();
     drop(state.active(window.label())?);
-    let main = app.get_webview_window("main").ok_or(UNAVAILABLE)?;
-    app.state::<WindowLayout>()
-        .show_panel(&main, &window, compact)?;
-    if activate {
-        crate::restore_pointer(app);
+    if !window.is_visible().map_err(|_| UNAVAILABLE)? {
+        let main = app.get_webview_window("main").ok_or(UNAVAILABLE)?;
+        window_layout::place_assistant(&main, &window)?;
         window.show().map_err(|_| UNAVAILABLE)?;
-        window.set_focus().map_err(|_| UNAVAILABLE)?;
     }
+    if window.is_minimized().unwrap_or(false) {
+        window.unminimize().map_err(|_| UNAVAILABLE)?;
+    }
+    // 系统可拒绝后台进程抢焦点。保留已经显示的副窗和表单，不因此回退到单窗。
+    let _ = window.set_focus();
     Ok(())
 }
 
@@ -266,7 +240,6 @@ mod tests {
             label: "assistant-2".into(),
             main: Channel::new(|_| Ok(())),
             child: None,
-            regions: interaction::InteractionState::default(),
         });
         assert!(state.active("assistant-1").is_err());
         assert!(state.active("main").is_err());

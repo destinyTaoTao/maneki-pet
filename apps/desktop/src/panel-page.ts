@@ -2,12 +2,12 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { AssistantClientError } from "./assistant-client.js";
 import { createLayoutController } from "./assistant-layout.js";
 import { createAssistantPanel } from "./assistant-panel.js";
-import { assistantRegions, createPanelElements } from "./panel-shell.js";
+import { createPanelElements } from "./panel-shell.js";
 import type { FromPanel, PanelRequest, PanelSettings, Preview, ToPanel } from "./panel-protocol.js";
-import { attachPetInteraction } from "./pet-interaction.js";
 import { createMotionPicker } from "./pet-motion.js";
 import { createPetWardrobe, petVariantForPack } from "./pet-wardrobe.js";
 import "./style.css";
+import "./assistant-window.css";
 
 /** 独立看板没有播放器、事件订阅或本地偏好存储。所有数据读取仍由助手客户端鉴权。 */
 export async function startPanel(id: number) {
@@ -38,15 +38,12 @@ export async function startPanel(id: number) {
     });
   }
 
-  const interaction = await attachPetInteraction(null, () => assistantRegions(assistantHost), () => {}, failed);
-  const layout = createLayoutController(async target => {
-    const compact = target === "compact";
-    const focus = activate;
+  // 先在隐藏页安装导航、草稿和主题，再通知原生显示。副窗始终不透明，无需上报轮廓。
+  const layout = createLayoutController(async () => {
+    if (!activate || closing) return;
     activate = false;
-    await invoke("present_panel", { compact, activate: focus });
-    if (closing) return;
-    interaction.refresh();
-    await send({ kind: "shown", compact });
+    await invoke("present_panel");
+    if (!closing) await send({ kind: "shown", compact: false });
   }, failed);
 
   let settings: PanelSettings;
@@ -96,7 +93,6 @@ export async function startPanel(id: number) {
     closing = true;
     post({ kind: "closing", revision });
     layout.dispose();
-    interaction.dispose();
     assistant.close();
     void assistant.collectDraft().then(draft => send({ kind: "closed", draft })).catch(failed);
   }
@@ -126,7 +122,8 @@ export async function startPanel(id: number) {
         }, {
           wardrobe: wardrobe.root,
           stopPreview: motion.stop,
-          onLayout: compact => layout.request(compact ? "compact" : "panel", activate),
+          standalone: true,
+          onLayout: () => layout.request("panel", activate),
         }, { requestAccess: () => request("access") });
         if (message.draft) assistant.restoreDraft(message.draft);
         sync(message.settings);
@@ -147,7 +144,6 @@ export async function startPanel(id: number) {
   });
   window.addEventListener("pagehide", () => {
     layout.dispose();
-    interaction.dispose();
     motion.stop(false);
     assistant?.dispose();
     for (const done of calls.values()) done("runtime_unavailable");

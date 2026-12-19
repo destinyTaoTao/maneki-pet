@@ -10,7 +10,7 @@ import { sessionBoard, sessionLocation } from "./session-board.js";
 import * as runtime from "./runtime-client.js";
 import { isTauriRuntime } from "./window-drag.js";
 import {
-  canFocusHostWindow, canReturnToCodex, createSessionActions, findCurrentSession,
+  canFocusHostWindow, canReturnToCodex, findCurrentSession,
   isCodexSession, sessionTarget, type SessionTarget,
 } from "./session-return.js";
 import { observationHostLabel, sessionPhaseText } from "@maneki-pet/core";
@@ -19,7 +19,8 @@ import { createHostConnections } from "./host-connections.js";
 import { createUsagePanel } from "./usage-panel.js";
 import type { UsageAlertSettings } from "./usage-card.js";
 import type { UsageProvider } from "./usage-alerts.js";
-import { createAssistantConnection, type AssistantFeed, type PanelChange } from "./assistant-connection.js";
+import { createAssistantSession, type CompanionDisplay } from "./assistant-session.js";
+import type { AssistantFeed, PanelChange } from "./assistant-connection.js";
 import "./assistant.css";
 import "./pet-settings.css";
 
@@ -43,12 +44,6 @@ interface SessionControls {
   more: HTMLDetailsElement;
   copy: HTMLButtonElement;
   dismiss: HTMLButtonElement;
-}
-interface CompanionDisplay {
-  onEvent(event: runtime.RuntimeEvent): void;
-  onReady(ready: runtime.WsReady): void;
-  onDisconnected(): void;
-  say(): Promise<void>;
 }
 function input(
   label: string,
@@ -78,16 +73,16 @@ export function createAssistantPanel(
   runtimeInfo?: HTMLElement,
   usageAlerts?: Record<UsageProvider, UsageAlertSettings>,
   music?: Pick<MusicDance, "isEnabled" | "setEnabled" | "unavailable">,
-  pet?: { wardrobe: HTMLElement; stopPreview(): void; onLayout?(compact: boolean): void },
+  pet?: { wardrobe: HTMLElement; stopPreview(): void; onLayout?(compact: boolean): void; standalone?: boolean },
   events?: AssistantFeed,
 ) {
+  const standalone = pet?.standalone === true;
   let snapshot: AssistantSnapshot | undefined;
   let pendingCommand: AssistantDraft["pendingCommand"];
   const running = new Set<Promise<void>>();
   let tab: View = "sessions";
   let disposed = false;
   let refreshing: { controller: AbortController; full: boolean; again: boolean; done: Promise<void> } | undefined;
-  let snapshotRevision = 0;
   let unavailable = false;
   let clientsGeneration = 0;
   let codexReturnAvailable = false;
@@ -101,7 +96,6 @@ export function createAssistantPanel(
 
   function notify(change: PanelChange): void {
     if (disposed) return;
-    if (change === "assistant.observations_changed") snapshotRevision++;
     if (change === "disconnected") {
       invalidateSessions();
       focusRequested = undefined;
@@ -114,30 +108,9 @@ export function createAssistantPanel(
     } else void refresh(change === "assistant.observations_changed" ? "sessions" : "all").catch(showError);
   }
 
-  const connection = createAssistantConnection(events, {
-    onEvent(event) {
-      companion.onEvent(event);
-      if (event.kind === "assistant.reminder" && typeof event.payload.body === "string") onReminder(event.payload.body);
-      if (event.kind === "assistant.changed" || event.kind === "assistant.observations_changed" || event.kind === "dnd.changed")
-        notify(event.kind);
-    },
-    onStateChange(connected) {
-      notify(connected ? "connected" : "disconnected");
-      if (!connected) companion.onDisconnected();
-    },
-    onReady: ready => companion.onReady(ready),
-  });
+  const assistantSession = createAssistantSession(events, companion, onReminder, notify);
+  const { connection } = assistantSession;
   const { connect } = connection;
-  const sessionActions = createSessionActions(async (signal, valid) => {
-    signal?.throwIfAborted();
-    await connect(true);
-    signal?.throwIfAborted();
-    if (valid && !valid()) return [];
-    const current = await assistantCall<AssistantSnapshot>(
-      connection.token!, "/snapshot", undefined, "GET", signal ? { signal } : {},
-    );
-    return current.observations ?? [];
-  }, () => snapshotRevision, () => disposed);
 
   const header = el("header");
   const heading = el("strong", t.title);
@@ -239,7 +212,7 @@ export function createAssistantPanel(
   }
 
   function syncLayout(): void {
-    const compact = tab === "settings" && host.dataset.settingsPage !== "connections";
+    const compact = !standalone && tab === "settings" && host.dataset.settingsPage !== "connections";
     host.dataset.compact = String(compact);
     for (const key of ["usage", "agenda"] as const) {
       const control = tabButtons.get(key)!;
@@ -310,6 +283,7 @@ export function createAssistantPanel(
 
   const setPetAppearance = (packId: string): void => {
     const variant = petVariantForPack(packId);
+    heading.dataset.themeName = variant === "custom" ? "" : t.themeNames[variant];
     if (variant === "custom") {
       railMark.textContent = t.railMark;
       return;
@@ -705,7 +679,7 @@ export function createAssistantPanel(
         const request = ++cardNavigation;
         const current = () => boardVisible() && request === cardNavigation && sessionControls.get(key)?.card === card;
         try {
-          const ok = await sessionActions.returnIfCurrent(sessionTarget(row), current, {
+          const ok = await assistantSession.returnIfCurrent(sessionTarget(row), current, {
             codexAvailable: canReturn, hostFocusAvailable: canFocus,
           });
           if (ok || !current()) return;
@@ -882,11 +856,12 @@ export function createAssistantPanel(
     hosts.heading.hidden = true;
     preferences.hidden = !home;
     host.dataset.settingsPage = id;
-    back.hidden = id !== "connections";
-    if (tab === "settings") heading.textContent = id === "connections" ? t.integrations : t.settingsHome;
+    back.hidden = standalone ? home : id !== "connections";
+    if (tab === "settings") heading.textContent = id === "connections" ? t.integrations :
+      standalone && id === "wardrobe" ? t.appearanceTitle : t.settingsHome;
     const actions = categoryButtons[0]!;
-    actions.textContent = id === "wardrobe" ? t.shortcutLabels.back : t.wardrobe;
-    actions.setAttribute("aria-label", id === "wardrobe" ? t.settingsBack : t.wardrobe);
+    actions.textContent = !standalone && id === "wardrobe" ? t.shortcutLabels.back : t.wardrobe;
+    actions.setAttribute("aria-label", !standalone && id === "wardrobe" ? t.settingsBack : t.wardrobe);
     sections.forEach((item, index) => {
       item.section.hidden = item.id !== id;
       categoryButtons[index]!.setAttribute("aria-pressed", String(item.id === id));
@@ -900,9 +875,9 @@ export function createAssistantPanel(
   }
   const categoryButtons = sections.map(({ section, label, id }) => {
     const choice = button(label, () => {
-      if (id === "wardrobe" && !appearanceBlock.hidden) return goBack();
+      if (!standalone && id === "wardrobe" && !appearanceBlock.hidden) return goBack();
       selectCategory(id);
-      if (id === "connections") back.focus();
+      if (standalone || id === "connections") back.focus();
       else choice.focus();
     });
     section.id = "pet-settings-" + id;
@@ -931,7 +906,8 @@ export function createAssistantPanel(
     } else backOrClose();
   });
   categories.append(...categoryButtons);
-  tabs.append(categories);
+  if (standalone) preferences.insertBefore(categories, preferences.children[1] ?? null);
+  else tabs.append(categories);
   settings.append(preferences, back, ...sections.map(({ section }) => section));
   selectCategory("home");
   dnd.input.disabled = true;
@@ -1046,7 +1022,7 @@ export function createAssistantPanel(
   }
 
   function cancelRefresh(): void {
-    snapshotRevision++;
+    assistantSession.invalidate();
     refreshing?.controller.abort();
     refreshing = undefined;
   }
@@ -1158,17 +1134,13 @@ export function createAssistantPanel(
       companionAvailability = reason;
       renderPreferences();
     },
-    async companionCall(path: string, body?: unknown): Promise<unknown> {
-      if (!connection.token) throw new AssistantClientError("assistant_credential_pairing_required");
-      return assistantCall(connection.token, path, body);
-    },
-    reconnectCompanion(): void { void connection.reconnect().catch(() => undefined); },
-    async ensureConnected(): Promise<void> {
-      connection.prepare();
-      await connect(true);
-    },
-    notify,
-    ...sessionActions,
+    companionCall: assistantSession.companionCall,
+    reconnectCompanion: assistantSession.reconnectCompanion,
+    ensureConnected: assistantSession.ensureConnected,
+    notify: assistantSession.notify,
+    readSessions: assistantSession.readSessions,
+    returnIfCurrent: assistantSession.returnIfCurrent,
+    focusLatestActionable: assistantSession.focusLatestActionable,
     async open(target: AssistantTarget = "sessions", waiting?: SessionTarget, message?: string): Promise<void> {
       if (host.hidden) {
         snapshot = undefined;
@@ -1216,10 +1188,7 @@ export function createAssistantPanel(
         if (message && !host.hidden && tab === "sessions" && selectedWait === waiting) notice.textContent = message;
       });
     },
-    async reuse(): Promise<void> {
-      // 启动时仅复用现有授权，首次配对由打开面板触发。
-      await connect(false).catch(() => undefined);
-    },
+    reuse: assistantSession.reuse,
     close(): void {
       cancelRefresh();
       clientsGeneration++;
@@ -1245,7 +1214,7 @@ export function createAssistantPanel(
       hosts.dispose();
       usage.hide();
       disposed = true;
-      connection.dispose();
+      assistantSession.dispose();
     },
   };
 }

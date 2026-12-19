@@ -57,6 +57,7 @@ export const assistantText = {
   reminders: "提醒",
   appearanceTitle: "形象与动作",
   railMark: "招",
+  themeNames: { starlight: "星夜手账", monkey: "桃花来信", dragon: "青玉云笺" },
   loading: "正在连接助手…",
   offline: "来源已离线",
   noTodos: "还没有待办",

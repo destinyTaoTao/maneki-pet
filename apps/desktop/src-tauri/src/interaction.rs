@@ -89,7 +89,8 @@ impl InteractionState {
         Ok(())
     }
 
-    pub(super) fn update_controls(&self, controls: Vec<Rect>, pressed: bool) -> Result<(), String> {
+    #[cfg(test)]
+    fn update_controls(&self, controls: Vec<Rect>, pressed: bool) -> Result<(), String> {
         self.update(HitMap {
             pet: Rect::default(),
             mask: vec![0; MASK_BYTES],
@@ -216,7 +217,7 @@ pub fn start(app: AppHandle) {
     track_window(&main, app.state::<InteractionState>().inner().clone());
 }
 
-pub(super) fn track_window(window: &tauri::WebviewWindow, state: InteractionState) {
+fn track_window(window: &tauri::WebviewWindow, state: InteractionState) {
     let app = window.app_handle().clone();
     let label = window.label().to_string();
     let dirty = Arc::new(AtomicBool::new(true));

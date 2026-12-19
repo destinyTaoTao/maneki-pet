@@ -38,15 +38,15 @@ function rectOf(element: HTMLElement): InteractionRect {
 }
 
 export async function attachPetInteraction(
-  pet: HTMLElement | null,
+  pet: HTMLElement,
   controls: () => HTMLElement[],
   onShow: () => void,
   onUnavailable: () => void,
   onNearby?: (nearby: boolean) => void,
 ): Promise<PetInteraction> {
-  const canvas = pet ? document.createElement("canvas") : undefined;
-  if (canvas) canvas.width = canvas.height = MASK_SIZE;
-  const context = canvas?.getContext("2d", { willReadFrequently: true });
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = MASK_SIZE;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
   let closed = false;
   let windowVisible = true;
   const visible = () => !closed && windowVisible && !document.hidden;
@@ -67,7 +67,7 @@ export async function attachPetInteraction(
     last = payload;
     lastSent = performance.now();
     const map = JSON.parse(payload) as Record<string, unknown>;
-    const sent = pet ? invoke("update_hit_map", { map }) : invoke("panel_controls", map);
+    const sent = invoke("update_hit_map", { map });
     void sent.catch(unavailable).finally(() => {
       pending = false;
       if (queued !== undefined && !closed) {
@@ -78,7 +78,7 @@ export async function attachPetInteraction(
     });
   };
   const sampleMask = (): number[] => {
-    if (!pet || !context) throw new Error("alpha sampling unavailable");
+    if (!context) throw new Error("alpha sampling unavailable");
     const video = pet.querySelector("video");
     const strip = pet.querySelector<HTMLImageElement>(".sprite-strip");
     const image = pet.querySelector<HTMLImageElement>("img.pet-media");
@@ -131,7 +131,7 @@ export async function attachPetInteraction(
       // 无法读取 alpha 时清除旧轮廓，控件仍可由托盘“显示”恢复。
       cached = undefined;
       videoMasks.clear();
-      if (canvas) canvas.width = MASK_SIZE;
+      canvas.width = MASK_SIZE;
       unavailable();
       return new Array<number>(MASK_SIZE * MASK_SIZE / 8).fill(0);
     }
@@ -139,13 +139,13 @@ export async function attachPetInteraction(
   const update = (): void => {
     if (!visible()) return;
     const regions = { controls: controls().map(rectOf), pressed: pressedPointer !== undefined };
-    const payload = JSON.stringify(pet ? { pet: { ...rectOf(pet), radius: 0 }, mask: readMask(), ...regions } : regions);
+    const payload = JSON.stringify({ pet: { ...rectOf(pet), radius: 0 }, mask: readMask(), ...regions });
     if (pending) queued = payload;
     else if (payload !== last || performance.now() - lastSent >= 1_000) send(payload);
   };
   const down = (event: PointerEvent): void => {
     if (event.button !== 0 || pressedPointer !== undefined || !(event.target instanceof Node)) return;
-    if (pet?.contains(event.target) || controls().some((element) => element.contains(event.target as Node))) {
+    if (pet.contains(event.target) || controls().some((element) => element.contains(event.target as Node))) {
       pressedPointer = event.pointerId;
       update();
     }
@@ -155,13 +155,13 @@ export async function attachPetInteraction(
     pressedPointer = undefined;
     update();
   };
-  const stopHover = pet && await listen<RegionStatus>("maneki://pointer-region", (event) => {
+  const stopHover = await listen<RegionStatus>("maneki://pointer-region", (event) => {
     if (!visible()) return;
     if (event.payload.unavailable) unavailable();
     onNearby?.(event.payload.overPet && !event.payload.overControls && !event.payload.unavailable && pressedPointer === undefined);
   });
   let stopShow: (() => void) | undefined;
-  try { if (pet) stopShow = await listen("maneki://show-controls", onShow); }
+  try { stopShow = await listen("maneki://show-controls", onShow); }
   catch (error) { stopHover?.(); throw error; }
   let timer: number | undefined;
   const visibility = (): void => {
@@ -196,7 +196,7 @@ export async function attachPetInteraction(
     window.removeEventListener("pointercancel", release);
     document.removeEventListener("lostpointercapture", release, true);
     window.removeEventListener("blur", release);
-    if (canvas) canvas.width = canvas.height = 0;
+    canvas.width = canvas.height = 0;
   }
   return {
     dispose,

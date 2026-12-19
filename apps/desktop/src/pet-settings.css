@@ -136,17 +136,14 @@
   background: var(--field);
   color: var(--ink);
 }
-.wardrobe-choices button:not(:nth-child(2)) { top: 13px; }
-.wardrobe-choices img {
-  /* 复用待机首帧，60px 的换装按钮只显示上半身，点击区域仍是原来的按钮。 */
+.assistant-panel[data-compact="true"] .wardrobe-choices button:not(:nth-child(2)) { top: 13px; }
+.assistant-panel[data-compact="true"] .wardrobe-choices img {
   position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 148%;
-  height: 148%;
-  translate: -50% -34%;
+  inset: 3%;
+  width: 94%;
+  height: 94%;
   object-fit: contain;
-  clip-path: circle(32% at 50% 34%);
+  border-radius: 50%;
   pointer-events: none;
   transform-origin: 50% 34%;
   transition: transform 200ms cubic-bezier(.2,.85,.3,1);
@@ -168,7 +165,7 @@
   border: 2px solid var(--field);
   background: var(--accent) url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20stroke%3D%22white%22%20stroke-width%3D%223%22%20fill%3D%22none%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20d%3D%22M5%2012l5%205L19%207%22%2F%3E%3C%2Fsvg%3E") center / 15px no-repeat;
 }
-.wardrobe-choices span, .assistant-settings .preference-row small, .assistant-settings .motion-hint {
+.assistant-panel[data-compact="true"] :is(.wardrobe-choices span, .assistant-settings .preference-row small, .assistant-settings .motion-hint) {
   display: none;
   position: fixed;
   width: max-content;
@@ -186,13 +183,13 @@
   text-align: center;
   pointer-events: none;
 }
-.wardrobe-choices span { position: absolute; top: -35px; }
-.wardrobe-choices img[hidden] + span, .wardrobe-choices button:disabled span { position: static; transform: none; padding: 0; box-shadow: none; }
-.wardrobe-choices img[hidden] + span, .wardrobe-choices button:is(:hover, :focus-visible) span,
-.preference-row:is(:hover, :has(:focus-visible)) small, .assistant-settings .motion-hint { display: block; }
-.pet-preferences:has(:focus-visible) .preference-row:not(:has(:focus-visible)) small,
-.pet-preferences:has(:focus-visible) .wardrobe-choices button:not(:focus-visible) span,
-.assistant-panel:has(.assistant-notice:not(:empty)) :is(.preference-row small, .motion-hint, .wardrobe-choices span),
+.assistant-panel[data-compact="true"] .wardrobe-choices span { position: absolute; top: -35px; }
+.assistant-panel[data-compact="true"] :is(.wardrobe-choices img[hidden] + span, .wardrobe-choices button:disabled span) { position: static; transform: none; padding: 0; box-shadow: none; }
+.assistant-panel[data-compact="true"] :is(.wardrobe-choices img[hidden] + span, .wardrobe-choices button:is(:hover, :focus-visible) span,
+.preference-row:is(:hover, :has(:focus-visible)) small, .assistant-settings .motion-hint) { display: block; }
+.assistant-panel[data-compact="true"] .pet-preferences:has(:focus-visible) .preference-row:not(:has(:focus-visible)) small,
+.assistant-panel[data-compact="true"] .pet-preferences:has(:focus-visible) .wardrobe-choices button:not(:focus-visible) span,
+.assistant-panel[data-compact="true"]:has(.assistant-notice:not(:empty)) :is(.preference-row small, .motion-hint, .wardrobe-choices span),
 #app:has(.status-bubble[data-visible="true"]) :is(.preference-row small, .motion-hint, .wardrobe-choices span) { display: none; }
 
 .assistant-panel[data-compact="true"] .preference-row {
@@ -364,7 +361,7 @@
   .host-detection, .dsh-status { margin-inline-start: 4px; }
 }
 @media (max-width: 447px) {
-  .preference-row::before { display: none; }
+  .assistant-panel[data-compact="true"] .preference-row::before { display: none; }
   .assistant-panel[data-compact="true"] .preference-row { padding: 0 8px; font-size: 12px; gap: 3px; }
 }
 @media (max-width: 349px) {

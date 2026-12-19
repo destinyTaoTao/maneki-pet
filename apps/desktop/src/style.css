@@ -379,3 +379,122 @@ body,
   outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
+
+.pet-quick-menu {
+  position: absolute;
+  z-index: 8;
+  bottom: 236px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px 6px;
+  width: min(284px, 100% - 14px);
+  pointer-events: none;
+}
+.pet-quick-menu[hidden] { display: none; }
+.pet-quick-menu :is(button, .quick-dnd) {
+  pointer-events: auto;
+  white-space: nowrap;
+  margin: 0;
+  min-height: 36px;
+  border: 1px solid var(--rule);
+  border-radius: 20px;
+  background: var(--paper);
+  box-shadow: 0 3px 9px color-mix(in srgb, var(--ink) 16%, transparent);
+  color: var(--ink);
+  cursor: pointer;
+}
+.pet-quick-menu .quick-all {
+  color: var(--accent);
+  background: var(--tonal);
+  font-weight: 650;
+}
+.quick-dnd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  font-size: 13px;
+}
+.quick-switch {
+  appearance: none;
+  width: 34px;
+  height: 20px;
+  margin: 0;
+  border: 1px solid var(--muted);
+  border-radius: 20px;
+  background: var(--muted);
+}
+.quick-switch::after {
+  content: "";
+  display: block;
+  width: 14px;
+  height: 14px;
+  margin: 2px;
+  border-radius: 50%;
+  background: white;
+  transition: transform 140ms ease;
+}
+.quick-switch:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.quick-switch:checked::after {
+  background: var(--on-accent);
+  transform: translateX(14px);
+}
+.pet-quick-menu button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.pet-quick-menu :is(button:first-child, .quick-all)::after {
+  content: "";
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  margin-block: auto;
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20stroke%3D%22black%22%20stroke-width%3D%222.4%22%20fill%3D%22none%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20d%3D%22M9%205l7%207-7%207%22%2F%3E%3C%2Fsvg%3E") center / contain;
+}
+.pet-quick-menu button:hover, .pet-quick-menu .quick-dnd:hover {
+  border-color: var(--accent);
+  background: var(--tonal);
+}
+.pet-quick-menu :focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .quick-switch, .quick-switch::after { transition: none; }
+}
+
+.bubble-close {
+  display: inline-grid;
+  vertical-align: middle;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  color: var(--accent);
+  background: var(--tonal);
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+.bubble-close:hover { background: var(--accent); color: var(--on-accent); }
+.bubble-close::before {
+  content: "";
+  width: 18px;
+  height: 18px;
+  background: currentColor;
+  mask: var(--icon) center / contain no-repeat;
+}
+.bubble-close { --icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20stroke%3D%22black%22%20stroke-width%3D%222.2%22%20fill%3D%22none%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20d%3D%22M6%206l12%2012M6%2018L18%206%22%2F%3E%3C%2Fsvg%3E"); }

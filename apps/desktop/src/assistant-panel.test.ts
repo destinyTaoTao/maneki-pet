@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createAssistantSession } from "./assistant-session.js";
 import { createAssistantPanel } from "./assistant-panel.js";
 import { assistantText as t } from "./assistant-text.js";
 import { createMotionPicker } from "./pet-motion.js";
@@ -36,6 +37,7 @@ class PanelNode extends EventTarget {
   attributes: Record<string, string> = {};
 
   append(...children: PanelNode[]) { this.children.push(...children); }
+  insertBefore(child: PanelNode, before: PanelNode | null) { this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, child); }
   replaceChildren(...children: PanelNode[]) { this.children = children; }
   replaceChild(child: PanelNode, old: PanelNode) { this.children.splice(this.children.indexOf(old), 1, child); }
   removeChild(child: PanelNode) { this.children.splice(this.children.indexOf(child), 1); }
@@ -902,6 +904,40 @@ it("独立展示宿主的读取错误、部分配置和丢弃原因", async () =
   } finally { panel.dispose(); }
 });
 
+it("独立设置页在配对完成前就能进入动作，首次连接完成不会切回守夜或抢焦点", async () => {
+  const host = new PanelNode();
+  const gate = pendingResult();
+  const requestAccess = vi.fn(async () => { await gate.promise; });
+  const layout = vi.fn();
+  const panel = createAssistantPanel(
+    host as unknown as HTMLElement, vi.fn(), vi.fn(), new PanelNode() as unknown as HTMLElement,
+    companion, undefined, undefined, undefined,
+    { wardrobe: new PanelNode() as unknown as HTMLElement, stopPreview: vi.fn(), onLayout: layout, standalone: true },
+    { requestAccess },
+  );
+  try {
+    const opened = panel.open("settings");
+    expect(host.dataset.compact).toBe("false");
+    expect(layout).toHaveBeenLastCalledWith(false);
+    const preferences = host.all().find(n => n.className === "pet-preferences")!;
+    const actions = preferences.all().find(n => n.textContent === t.wardrobe)!;
+    actions.dispatchEvent(new Event("click"));
+    const back = host.all().find(n => n.className === "settings-back")!;
+    expect(host.dataset.settingsPage).toBe("wardrobe");
+    expect(back.hidden).toBe(false);
+    expect(document.activeElement).toBe(back);
+    gate.resolve(undefined);
+    await opened;
+    expect(document.activeElement).toBe(back);
+    expect(host.dataset.settingsPage).toBe("wardrobe");
+    back.dispatchEvent(new Event("click"));
+    expect(preferences.hidden).toBe(false);
+    expect(document.activeElement).toBe(actions);
+    expect(layout).not.toHaveBeenCalledWith(true);
+    expect(connectEvents).not.toHaveBeenCalled();
+  } finally { panel.dispose(); }
+});
+
 it("副窗只复用授权和变化通知，不另开事件流，不重复触发气泡", async () => {
   const host = new PanelNode();
   const requestAccess = vi.fn(async () => undefined);
@@ -1155,6 +1191,30 @@ const sessionData = (phase = "working") => ({
 });
 const pushChange = () => vi.mocked(connectEvents).mock.calls[0]![1]({
   kind: "assistant.observations_changed", eventId: "change", occurredAt: "", payload: {},
+});
+
+it("主窗不用创建表单即可接收提醒、定位会话，并在断线时撤销正在进行的切窗", async () => {
+  const dom = vi.spyOn(document, "createElement");
+  const reminder = vi.fn(), change = vi.fn();
+  const session = createAssistantSession(undefined, companion, reminder, change);
+  try {
+    await session.reuse();
+    expect(credential).toHaveBeenCalledWith(false);
+    expect(dom).not.toHaveBeenCalled();
+    const [, onEvent, onState] = vi.mocked(connectEvents).mock.calls[0]!;
+    onEvent({ kind: "assistant.reminder", eventId: "reminder", occurredAt: "", payload: { body: "喝水" } });
+    expect(reminder).toHaveBeenCalledWith("喝水");
+    const pending = pendingResult();
+    call.mockReturnValueOnce(pending.promise);
+    const attempt = session.returnIfCurrent(codexTarget);
+    await vi.waitFor(() => expect(call).toHaveBeenCalled());
+    onState?.(false);
+    expect(change).toHaveBeenCalledWith("disconnected");
+    pending.resolve(sessionData());
+    expect(await attempt).toBe(false);
+    expect(invokeNative).not.toHaveBeenCalled();
+    expect(connectEvents).toHaveBeenCalledOnce();
+  } finally { session.dispose(); dom.mockRestore(); }
 });
 
 it("概览按需读取并定位进行中的精确会话，选择已过期或校验途中有新事件不跳转", async () => {

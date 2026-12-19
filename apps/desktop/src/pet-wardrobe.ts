@@ -3,7 +3,7 @@ import packIds from "../config/builtin-packs.json" with { type: "json" };
 import { button, el } from "./panel-elements.js";
 import { uiText } from "./ui-text.js";
 
-const variants = new Map<string, CompanionCharacter>([
+const variants = new Map<string, Exclude<CompanionCharacter, "cat">>([
   ["starlight-neko", "starlight"],
   ["momo-monkey", "monkey"],
   ["taro-dragon", "dragon"],

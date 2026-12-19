@@ -14,7 +14,7 @@ mod window_layout;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem},
@@ -24,6 +24,10 @@ use tauri::{
 
 /// 共享 Runtime 固定端口：Shell 健康发现与 sidecar 启动共用。
 const RUNTIME_PORT: u16 = 18100;
+
+// 仅隔离测试和明确指定 WebView2 数据根目录的进程使用。主窗与看板分别管理渲染资源。
+static ISOLATED_WEBVIEW_ROOT: OnceLock<PathBuf> = OnceLock::new();
+
 /// Windows：隐藏 sidecar 控制台窗口。
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -190,6 +194,7 @@ fn show_desktop(app: &AppHandle, controls: bool) {
     let _ = window.show();
     if let Some(panel) = app.state::<assistant_window::AssistantWindow>().current(app) {
         if panel.is_visible().unwrap_or(false) {
+            let _ = panel.unminimize();
             let _ = panel.set_focus();
             return;
         }
@@ -244,6 +249,14 @@ pub fn run() {
     if assistant_control::dispatch_cli() {
         return;
     }
+    if let Some(folder) = std::env::var_os("WEBVIEW2_USER_DATA_FOLDER") {
+        let path = PathBuf::from(folder);
+        if !path.as_os_str().is_empty() {
+            let _ = ISOLATED_WEBVIEW_ROOT.set(path);
+            // SAFETY: 此处位于进程入口单线程阶段，尚未创建任何后台线程或 WebView2 环境。
+            std::env::remove_var("WEBVIEW2_USER_DATA_FOLDER");
+        }
+    }
     tauri::Builder::default()
         .manage(assistant_entry::AssistantEntry::default())
         .manage(assistant_window::AssistantWindow::default())
@@ -269,6 +282,15 @@ pub fn run() {
             if std::env::args().any(|arg| arg == "--close-view") {
                 app.handle().exit(0);
                 return Ok(());
+            }
+            if let Some(main_cfg) = app.config().app.windows.first() {
+                let mut main_builder = tauri::WebviewWindowBuilder::from_config(app.handle(), main_cfg)?;
+                if let Some(root) = ISOLATED_WEBVIEW_ROOT.get() {
+                    let main_dir = root.join("main");
+                    std::fs::create_dir_all(&main_dir)?;
+                    main_builder = main_builder.data_directory(main_dir);
+                }
+                main_builder.build()?;
             }
             companion_power::initialize();
             let _ = assistant_control::register_installation();
@@ -350,9 +372,6 @@ pub fn run() {
                         if let Some(window) = app.get_webview_window("main") {
                             let _ = window.set_always_on_top(enabled);
                         }
-                        if let Some(panel) = app.state::<assistant_window::AssistantWindow>().current(app) {
-                            let _ = panel.set_always_on_top(enabled);
-                        }
                         let _ = always_on_top_for_event.set_checked(enabled);
                     }
                     "click_through" => {
@@ -394,7 +413,6 @@ pub fn run() {
             assistant_window::create_panel,
             assistant_window::attach_panel,
             assistant_window::panel_message,
-            assistant_window::panel_controls,
             assistant_window::present_panel,
             assistant_window::destroy_panel,
             spawn_runtime,

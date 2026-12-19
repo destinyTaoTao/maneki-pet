@@ -75,7 +75,7 @@ export function emitBuiltinAssets(packsRoot, emit) {
 
 /** 在 Windows 发行前复核实际嵌入的文件集合，拒绝旧包、旧头像和残留占位图。 */
 export function verifyDesktopDistribution(dist) {
-  const expected = new Set(["index.html"]);
+  const expected = new Set(["index.html", "assistant.html"]);
   emitBuiltinAssets(join(dist, "packs"), (name) => expected.add(name));
   function checkDirectory(directory, prefix) {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {

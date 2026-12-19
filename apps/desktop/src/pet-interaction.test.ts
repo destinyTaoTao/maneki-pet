@@ -232,23 +232,22 @@ describe("pet interaction native bridge", () => {
     expect(lastMap().mask[0]).toBe(1);
   });
 
-  it("副窗只上报自己的控件，保留按下状态，不取视频帧或订阅桌宠事件", async () => {
+  it("在单窗降级时控件与主窗共用一份命中图，独立副窗不收取光标和视频帧", async () => {
     controls = [pet as unknown as HTMLElement];
-    interaction = await attachPetInteraction(null, () => controls, vi.fn(), unavailable);
+    interaction = await attach();
     await settle();
-    expect(canvas.getContext).not.toHaveBeenCalled();
-    expect(native.listen).not.toHaveBeenCalled();
-    expect(native.invoke).toHaveBeenCalledWith("panel_controls", {
+    expect(lastMap()).toMatchObject({
       pressed: false,
       controls: [expect.objectContaining({ left: 10, top: 20, width: 224, height: 224 })],
     });
     pointer("pointerdown", 4);
     await settle();
-    expect(native.invoke).toHaveBeenLastCalledWith("panel_controls", expect.objectContaining({ pressed: true }));
+    expect(lastMap().pressed).toBe(true);
     controls = [];
     pointer("lostpointercapture", 4);
     await settle();
-    expect(native.invoke).toHaveBeenLastCalledWith("panel_controls", { controls: [], pressed: false });
+    expect(lastMap()).toMatchObject({ controls: [], pressed: false });
+    expect(native.invoke.mock.calls.every(([name]) => name === "update_hit_map")).toBe(true);
     expect(unavailable).not.toHaveBeenCalled();
   });
 
