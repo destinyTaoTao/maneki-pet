@@ -3,12 +3,11 @@ import { basename } from "node:path";
 import { parseArgs } from "node:util";
 import {
   hookHosts,
-  isFocusHintPid,
+  inferFocusHint,
   observationHosts,
   isHookHost,
   observationProjectParent,
   sessionPhases,
-  type FocusHintApp,
   type ObservationHost,
   type SessionFocusHint,
   type SessionObservationEventInput,
@@ -228,26 +227,7 @@ export function detectFocusHint(
   env: NodeJS.ProcessEnv = process.env,
   ppid: number = process.ppid,
 ): SessionFocusHint | undefined {
-  let app: FocusHintApp | undefined;
-  const termProgram = (env.TERM_PROGRAM ?? "").trim().toLowerCase();
-  if (host === "cursor" || env.CURSOR_TRACE_ID || env.CURSOR_CLI || termProgram === "cursor") {
-    app = "cursor";
-  } else if (env.WINDSURF_PID || termProgram === "windsurf") {
-    app = "windsurf";
-  } else if (termProgram === "vscode" || env.VSCODE_PID || env.VSCODE_IPC_HOOK_CLI) {
-    app = "vscode";
-  } else if (env.WT_SESSION) {
-    app = "windows-terminal";
-  } else if (host === "codex") {
-    app = "codex";
-  } else if (host === "dsh") {
-    app = "dsh";
-  } else if (termProgram || env.COMSPEC || env.PSModulePath || env.SHELL) {
-    app = "terminal";
-  }
-  const pid = isFocusHintPid(ppid) ? ppid : undefined;
-  if (!app && pid === undefined) return undefined;
-  return { ...(pid !== undefined ? { pid } : {}), ...(app ? { app } : {}) };
+  return inferFocusHint(host, env, ppid);
 }
 
 export async function reportHookSession(

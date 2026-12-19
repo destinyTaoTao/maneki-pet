@@ -201,6 +201,7 @@ export class SessionObservations {
         ...(projectParent !== undefined ? { projectParent } : {}),
         ...(summary ? { summary } : {}),
         ...(focusHint ? { focusHint } : {}),
+        ...(focusHint?.pid ? { focusPidAt: Math.min(this.now(), Number(rawRow.observedAt)) } : {}),
       };
       if (
         !/^[A-Za-z0-9_.:-]{1,160}$/.test(value.sessionId) ||
@@ -320,6 +321,7 @@ export class SessionObservations {
     const mergedFocusHint: SessionFocusHint | undefined = focusHint
       ? { ...(existing?.focusHint ?? {}), ...focusHint }
       : existing?.focusHint;
+    const focusPidAt = focusHint?.pid ? Math.min(observedAt, now) : existing?.focusPidAt;
     const updated: ObservedSession = {
       sessionId,
       projectName,
@@ -330,6 +332,7 @@ export class SessionObservations {
       ...(projectParent !== undefined ? { projectParent } : {}),
       ...(summary ? { summary } : {}),
       ...(mergedFocusHint ? { focusHint: mergedFocusHint } : {}),
+      ...(focusPidAt !== undefined ? { focusPidAt } : {}),
     };
 
     if (!isCurrent(updated, now)) {

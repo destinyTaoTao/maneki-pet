@@ -283,3 +283,33 @@ it("非法命令、profile 与已取消请求不能到达管理入口", async ()
   expect((await command!.handler({ rawInput: "pair", signal: AbortSignal.abort() })).kind).toBe("error");
   expect(controlAssistant).toHaveBeenCalledTimes(1);
 });
+
+it.runIf(process.platform === "win32")("仅在 Runtime 声明能力后提供 Windows 宿主线索，回退时保留会话", async () => {
+  const reports: Array<{ phase: string; focusHint?: { pid: number; app: string }; projectParent?: string }> = [];
+  let supported = true;
+  vi.mocked(controlAssistant).mockResolvedValue({ state: "ready", token: "client-test-token-that-is-long-enough" });
+  vi.stubGlobal("fetch", vi.fn().mockImplementation(async (url, options) => {
+    const row = String(url).endsWith("/observations/sessions") ? JSON.parse(options.body).sessions[0] : undefined;
+    if (row) reports.push(row);
+    return new Response(null, {
+      status: row?.focusHint && !supported ? 400 : 202,
+      headers: supported ? { "x-maneki-focus-hint": "1" } : { "x-maneki-project-parent": "1" },
+    });
+  }));
+  await apply(context, { showOnConnect: false });
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining("/observations/sessions"), expect.anything()));
+  const session = { id: "A", header: { cwd: "C:\\workspace\\project-A" } };
+  sessionListener!(session, { seq: 0, type: "turn/start", data: { turn: 1 } });
+  await vi.waitFor(() => expect(reports).toHaveLength(1));
+  expect(reports[0]?.focusHint).toEqual({ pid: process.pid, app: expect.any(String) });
+  supported = false;
+  sessionListener!(session, { seq: 1, type: "step/start", data: { turn: 1 } });
+  await vi.waitFor(() => expect(reports).toHaveLength(3));
+  expect(reports[1]?.focusHint?.pid).toBe(process.pid);
+  expect(reports[2]?.focusHint).toBeUndefined();
+  expect(reports[2]?.phase).toBe(reports[1]?.phase);
+  sessionListener!(session, { seq: 2, type: "tool/call", data: { turn: 1, name: "read" } });
+  await vi.waitFor(() => expect(reports).toHaveLength(4));
+  expect(reports.at(-1)?.focusHint).toBeUndefined();
+  expect(reports.at(-1)?.projectParent).toBe("workspace");
+});

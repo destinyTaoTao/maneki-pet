@@ -516,3 +516,26 @@ it("内存态 focusHint 校验严格、跨事件沿用且不暴露给外部简�
   feed.reportEvent("owner", { ...base, phase: "working", summary: "执行工具中" });
   expect(feed.snapshot()[0]?.sessions[0]?.focusHint).toEqual({ pid: 4321, app: "windows-terminal" });
 });
+
+it("PID 时间不能由上报指定，继承线索时不随新事件漂移，且不进入简报", () => {
+  const { feed, advance } = setup();
+  const base = { ...wait, host: "claude-code", focusHint: { pid: 123 } };
+  expect(() => feed.reportEvent("owner", { ...base, focusPidAt: 1999 })).toThrow("observation_report_invalid");
+  feed.reportEvent("owner", { ...base, observedAt: 950 });
+  expect(feed.snapshot()[0]?.sessions[0]?.focusPidAt).toBe(950);
+  advance(500);
+  feed.reportEvent("owner", { ...base, focusHint: { app: "vscode" } });
+  expect(feed.snapshot()[0]?.sessions[0]?.focusPidAt).toBe(950);
+  expect(feed.briefing().waiting[0]).not.toHaveProperty("focusPidAt");
+  feed.reportEvent("owner", { ...base, observedAt: 1800, focusHint: { pid: 456 } });
+  expect(feed.snapshot()[0]?.sessions[0]?.focusPidAt).toBe(1500);
+});
+
+it("dsh 完整快照也只接受 PID，观测时间由 Runtime 限制", () => {
+  const { feed } = setup();
+  const sessions = [{ ...rows()[0]!, focusHint: { pid: 987 }, observedAt: 1200 }];
+  expect(() => feed.report("owner", { ...report(), sessions: [{ ...sessions[0], focusPidAt: 2000 }] }))
+    .toThrow("observation_report_invalid");
+  feed.report("owner", { ...report(), sessions });
+  expect(feed.snapshot()[0]?.sessions[0]).toMatchObject({ focusHint: { pid: 987 }, focusPidAt: 1000 });
+});

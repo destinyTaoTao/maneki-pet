@@ -219,7 +219,7 @@ export class LocalHttpApi {
       if (body === undefined) return;
       try {
         // 进程线索只留在桌面快照，避免上报响应把 PID 带入 CLI 输出或宿主日志。
-        const { focusHint: _localOnly, ...session } = this.deps.observations.reportEvent(client.clientId, body);
+        const { focusHint: _localOnly, focusPidAt: _localTime, ...session } = this.deps.observations.reportEvent(client.clientId, body);
         this.sendJson(res, 202, { accepted: true, session });
       } catch (error) {
         if (!(error instanceof ObservationReportError)) throw error;
@@ -242,6 +242,7 @@ export class LocalHttpApi {
       try {
         this.deps.observations.report(client.clientId, body);
         res.setHeader("x-maneki-project-parent", "1");
+        res.setHeader("x-maneki-focus-hint", "1");
         this.sendJson(res, 202, { accepted: true });
       } catch (error) {
         if (!(error instanceof ObservationReportError)) throw error;

@@ -3,7 +3,7 @@ import { readFileSync, statSync } from "node:fs";
 import { win32 } from "node:path";
 
 import { DshSessionObserver, type DshSessionEvent } from "@maneki-pet/adapter-dsh";
-import { isObservationProjectName, observationProjectParent, type ObservedSession, type PetState } from "@maneki-pet/core";
+import { inferFocusHint, isObservationProjectName, observationProjectParent, type ObservedSession, type PetState } from "@maneki-pet/core";
 import { controlAssistant, type ControlAction } from "./assistant-control.js";
 
 interface DshLifecycle {
@@ -88,6 +88,7 @@ export async function apply(ctx: DshPluginContext, config: Config = {}): Promise
   let fallbackStatus: 403 | 404 | undefined;
   let expressionActive = false;
   let projectParentsSupported = true;
+  let focusSupported = false;
   let pulse: PetState = "idle";
   let pulseTimer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
@@ -120,18 +121,23 @@ export async function apply(ctx: DshPluginContext, config: Config = {}): Promise
     });
     const withoutParents = () => rows.map(({ projectParent: _, ...row }) => row);
     const includeParents = projectParentsSupported && rows.some((row) => row.projectParent !== undefined);
-    const response = await sendSnapshot(projectParentsSupported ? rows : withoutParents());
+    const baseRows = projectParentsSupported ? rows : withoutParents();
+    // 仅声明支持此字段的本机 Runtime 可以接收。旧 Runtime 不会因首条快照携带新字段而丢帧。
+    const hint = focusSupported && process.platform === "win32" && rows.length
+      ? inferFocusHint("dsh", process.env, process.pid) : undefined;
+    let response = await sendSnapshot(hint ? baseRows.map(row => ({ ...row, focusHint: hint })) : baseRows);
     await response.body?.cancel();
     signal.throwIfAborted();
-    let status = response.status;
-    if (status === 202 && response.headers.get("x-maneki-project-parent") === "1") projectParentsSupported = true;
-    if (status === 400 && includeParents) {
-      const fallback = await sendSnapshot(withoutParents());
-      await fallback.body?.cancel();
+    if (response.status === 400 && (includeParents || hint)) {
+      focusSupported = false;
+      response = await sendSnapshot(withoutParents());
+      await response.body?.cancel();
       signal.throwIfAborted();
-      status = fallback.status;
-      if (status === 202) projectParentsSupported = false;
+      if (response.status === 202) projectParentsSupported = false;
     }
+    const { status } = response;
+    focusSupported = status === 202 && response.headers.get("x-maneki-focus-hint") === "1";
+    if (status === 202 && response.headers.get("x-maneki-project-parent") === "1") projectParentsSupported = true;
     if (status === 202 || status === 403 || status === 404) return status;
     throw new Error("session observations unavailable");
   };

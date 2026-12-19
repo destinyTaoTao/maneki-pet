@@ -67,7 +67,9 @@ describe("Maneki v2 HTTP 鉴权、表达与守夜接口", () => {
       body: JSON.stringify({ host: "claude-code", sessionId: "s1", projectName: "maneki-pet", phase: "waiting_input", focusHint: { app: "vscode", pid: 4321 } }),
     });
     expect(report.status).toBe(202);
-    expect(await report.json()).not.toHaveProperty("session.focusHint");
+    const receipt = await report.json();
+    expect(receipt).not.toHaveProperty("session.focusHint");
+    expect(receipt).not.toHaveProperty("session.focusPidAt");
     expect((await fetch(`${base}/v1/briefing`, { headers: { authorization: `Bearer ${watcher.token}` } })).status).toBe(403);
     expect(
       (await fetch(`${base}/v1/expressions/say`, {
@@ -103,6 +105,15 @@ describe("Maneki v2 HTTP 鉴权、表达与守夜接口", () => {
       body: "{}",
     });
     expect(rejectedSnapshot.status).toBe(403);
+    expect(rejectedSnapshot.headers.has("x-maneki-focus-hint")).toBe(false);
+    const ready = await fetch(`${base}/v1/observations/sessions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${watcher.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ sourceId: "00000000-0000-4000-8000-000000000004", reportSequence: 1,
+        profileId: "dsh", host: "dsh", sessions: [], connected: true, truncated: false }),
+    });
+    expect(ready.status).toBe(202);
+    expect(ready.headers.get("x-maneki-focus-hint")).toBe("1");
 
     // 勿扰期间 say 被抑制
     await fetch(`${base}/v1/dnd`, {

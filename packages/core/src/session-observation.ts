@@ -51,6 +51,32 @@ export function isFocusHintPid(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 0xffff_ffff;
 }
 
+/** 仅返回固定枚举和进程号，不转发环境变量内容。 */
+export function inferFocusHint(
+  host: ObservationHost, env: Readonly<Record<string, string | undefined>>, processId: number,
+): SessionFocusHint | undefined {
+  let app: FocusHintApp | undefined;
+  const termProgram = (env.TERM_PROGRAM ?? "").trim().toLowerCase();
+  if (host === "cursor" || env.CURSOR_TRACE_ID || env.CURSOR_CLI || termProgram === "cursor") {
+    app = "cursor";
+  } else if (env.WINDSURF_PID || termProgram === "windsurf") {
+    app = "windsurf";
+  } else if (termProgram === "vscode" || env.VSCODE_PID || env.VSCODE_IPC_HOOK_CLI) {
+    app = "vscode";
+  } else if (env.WT_SESSION) {
+    app = "windows-terminal";
+  } else if (host === "codex") {
+    app = "codex";
+  } else if (host === "dsh") {
+    app = "dsh";
+  } else if (termProgram || env.COMSPEC || env.PSModulePath || env.SHELL) {
+    app = "terminal";
+  }
+  const pid = isFocusHintPid(processId) ? processId : undefined;
+  if (!app && pid === undefined) return undefined;
+  return { ...(pid !== undefined ? { pid } : {}), ...(app ? { app } : {}) };
+}
+
 export function isObservationProjectName(value: string): boolean {
   return value.length <= 80 && value.trim().length > 0 && !/[\\/\x00-\x1f\x7f-\x9f]/.test(value);
 }
@@ -85,6 +111,8 @@ export interface ObservedSession {
   host?: ObservationHost;
   summary?: string;
   focusHint?: SessionFocusHint;
+  /** Runtime 生成，仅供本机桌面核对进程生命周期。 */
+  focusPidAt?: number;
 }
 
 export interface SessionObservationSource {
