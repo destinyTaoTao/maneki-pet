@@ -1,40 +1,39 @@
 # Maneki 小招 · 迭代交接
 
-2026-12-13 · Windows x64 · 桌面源码 `0.2.0-alpha.3` · dsh 插件 `0.4.1` · 副窗实现 `d52e5e4`
+2026-12-19 · Windows x64 · 桌面版 `0.2.0-alpha.4` · dsh 插件 `0.4.2` · 本机试用
 
-先读 [AGENTS.md](../AGENTS.md)、[路线图](roadmap.md) 和[架构](architecture.md)。开始时核对 `git status -sb` 和 `git log -5 --oneline`。版本号相同的旧预览可能包含不同代码，排查问题时记录提交号、实际运行的桌宠和插件版本。
+先确认实际启动的桌宠、插件与 `release.json` 里的提交号。同版本的本地试用包可能来自不同提交。产品目标见[路线图](roadmap.md)，接口和权限见[架构](architecture.md)，提交规则见 [AGENTS.md](../AGENTS.md)。
 
 ## 从哪里继续
 
-**下一轮先看多次操作后回到空闲的内存，以及实际切回宿主的成功率。** 第一阶段已实现两行概览、三只角色的不同回应和观察恢复修复。点头顶状态或待答气泡右侧的「会话概览」「另有 N 项待答」展开，Esc 收起。停留在桌宠上只触发角色回应。主动对话、执行与确认继续留在宿主。详见[本轮验证及限制](roadmap.md#第一阶段验证)。
+**优先验证真实宿主落点和长期使用。** Windows 版已经接通从空看板接入、并行待答、分组定位、返回宿主到结束收起的流程。更多证据和边界见[本轮验证](roadmap.md#本轮验证)。
 
-1. **优先看 WebView2。** Windows 已改用按需销毁的看板副窗。先读[单窗对照与六轮混合操作](roadmap.md#看板开合后的私有内存)。隔离构建已验证草稿恢复和桌宠归位，操作期私有内存峰值较高，收起后还需一段时间回落。下一轮在发行构建中固定角色、工作状态和缩放，比较等时长纯空闲与多批开合，同时验证真实焦点切换和多屏边界。
-2. **并行日用。** 两个不同目录下的同名项目，同仓库两条 Codex 线程，一条 dsh 原生提问。先答 dsh，再中断一条 Codex，确认余下的待答可以一次回到正确会话。对照宿主窗口记录清除用时、误触和操作步数，覆盖开关勿扰、断线重连、休眠唤醒。dsh 保留看板与复制定位。
-3. **保护交互。** 待答到达即打断本地预览。展开概览不确认、不忽略，收起不再拉取快照。保留轻点、拖动、右键、Shift+F10 和原有单条直达。Windows 辅助功能触发点击后偶发失焦，曾在 13 次中提前收起 6 次。现对展开时的默认焦点保留 2.5 秒阅读时间，切到会话行后恢复普通失焦行为。回归时校验目标会话和实际按钮响应，避免把失焦自动收起当成点击成功。
-4. **持续量测。** 按[路线图](roadmap.md)跑 24 / 72 小时，保留两周日用对照。后续再做按需用量预览、音乐播放器实测和干净环境首次接入。
+1. 使用两条同仓库 Codex 线程和另一同名项目的 dsh 提问。先答 dsh，再中断一条 Codex，再答另一条。分别通过待答气泡、键盘和快捷键返回，核对实际被激活的窗口与宿主内部会话。用看板上的实际组合键，主键被占时会尝试备用键。记录被系统拒绝、目标不确定和误入窗口三种结果。
+2. 用干净 Windows 用户配置验证人工接入 3 分钟目标。从启动安装程序开始计时，包含结束页、宿主信任和首条待答。升级时先退出旧版并备份数据，在同一用户目录验证恢复，分别检查登录启动和卸载后的数据。
+3. 对照固定角色与状态下纯空闲和每批 6 次看板操作，收起后持续量测。分别跑 24 和 72 小时，覆盖跨屏 DPI、全屏、物理睡眠与唤醒。登录态与真实配额告急保留给明确授权的日常环境。
 
 ## 现有实现与入口
 
 | 范围 | 从这里开始 | 需要保持的行为 |
 | --- | --- | --- |
-| 桌宠和常用设置 | [main.ts](../apps/desktop/src/main.ts)、[面板](../apps/desktop/src/assistant-panel.ts)、[样式](../apps/desktop/src/pet-settings.css) | 头像、四个开关和动作环绕同一播放器。连接、会话、用量与待办保留详细面板。 |
+| 桌宠和常用设置 | [main.ts](../apps/desktop/src/main.ts)、[面板](../apps/desktop/src/assistant-panel.ts)、[样式](../apps/desktop/src/pet-settings.css) | 常用设置切换三套主题，预览复用桌宠播放器。Windows [独立看板](../apps/desktop/src/panel-window.ts)按需创建，关闭时保存未提交草稿、销毁窗口。 |
 | 头顶概览 | [概览](../apps/desktop/src/session-overview.ts)、[排序与同名区分](../apps/desktop/src/session-board.ts)、[样式](../apps/desktop/src/style.css) | 复用现有助手快照，不另起轮询。计数覆盖整份快照，前两项只列在线待答或进行中。连续忙碌时长从本地观察算起。 |
-| 窗口与鼠标 | [布局请求](../apps/desktop/src/assistant-layout.ts)、[原生锚点](../apps/desktop/src-tauri/src/window_layout.rs)、[轮廓采样](../apps/desktop/src/pet-interaction.ts)、[命中判断](../apps/desktop/src-tauri/src/interaction.rs) | 收起 300×360、紧凑 480×400、完整 760×640。靠边避让，拖动优先。只登记可见控件，保留透明间隙穿透，原生上限 20 个区域。 |
+| 窗口与鼠标 | [布局请求](../apps/desktop/src/assistant-layout.ts)、[原生锚点](../apps/desktop/src-tauri/src/window_layout.rs)、[轮廓采样](../apps/desktop/src/pet-interaction.ts)、[命中判断](../apps/desktop/src-tauri/src/interaction.rs) | 桌宠 300×360。Windows 副窗初始 520×648，最小 420×480。单窗回退保留紧凑 480×400、完整 760×640。靠边避让，拖动优先。只登记可见控件，保留透明间隙穿透，原生上限 20 个区域。 |
 | 动作与音乐 | [角色节奏](../apps/desktop/src/pet-behavior.ts)、[播放器](../apps/desktop/src/player.ts)、[预览](../apps/desktop/src/pet-motion.ts)、[音乐联动](../apps/desktop/src/music-dance.ts) | 星夜小招、桃桃猴、青团龙在空闲约 95、70、85 秒后的片尾回应。当地 23 时至次日 7 时间隔加倍。预览 3 秒，音乐默认关闭。 |
-| 观察和返回 | [Runtime 聚合](../packages/runtime/src/session-observations.ts)、[看板排序](../apps/desktop/src/session-board.ts)、[等待通知](../apps/desktop/src/waiting-notices.ts)、[定位](../apps/desktop/src/session-return.ts) | 区分来源、宿主和会话。Codex 能验证目标时才直达，其他情况回看板或复制定位。 |
+| 观察和返回 | [Runtime 聚合](../packages/runtime/src/session-observations.ts)、[看板排序](../apps/desktop/src/session-board.ts)、[等待通知](../apps/desktop/src/waiting-notices.ts)、[定位](../apps/desktop/src/session-return.ts) | 区分来源、宿主和会话。Codex 优先使用可验证的线程入口。其他情况按[本机线索](../apps/desktop/src-tauri/src/session_return.rs)定位，断连后清掉进程提示，存在歧义时回看板或复制定位。 |
 | 宿主接入 | [CLI 接入](../packages/cli/src/setup.ts)、[Hook](../packages/cli/src/hooks.ts)、[dsh 插件](../apps/dsh-plugin/src/index.ts)、[适配器](../packages/adapters/dsh/src/dsh-adapter.ts) | Codex 首次默认 7 个命令 Hook，需在宿主审阅信任。dsh 只看主会话，按标识合并并行等待。发现本机命令不代表已接入。 |
-| 用量 | [用量面板](../apps/desktop/src/usage-panel.ts)、[低余量提示](../apps/desktop/src/usage-alerts.ts) | 当前支持 Codex 与 Claude Code，后者依赖可选状态栏上报。dsh 暂无可靠额度来源，不推算百分比。 |
+| 日常与游走 | [计时](../apps/desktop/src/daily-companion.ts)、[游走](../apps/desktop/src/desktop-motion.ts)、[天气](../packages/runtime/src/weather.ts) | 游走、天气、晨报、久坐和报时独立控制。测试长间隔、校时与城市跨日，勿扰与高优先级事件让主动展示暂停。 |
+| 用量 | [速览](../apps/desktop/src/usage-summary.ts)、[用量面板](../apps/desktop/src/usage-panel.ts)、[低余量提示](../apps/desktop/src/usage-alerts.ts) | 当前支持 Codex 与 Claude Code，后者依赖可选状态栏上报。dsh 暂无可靠额度来源，不推算百分比。 |
 
-**dsh 更新要点。** 先确认实际使用的 profile 和已装插件版本。安装桌宠不会自动更新旧的 `0.4.0` 插件。Desktop 的保留配置要用桌面版自带入口管理，见[安装说明](../apps/dsh-plugin/README.md)。`/maneki status` 只说明后台状态，是否收到会话要看守夜页实际记录。
+**dsh 更新要点。** 先确认实际使用的 profile 和已装插件版本。安装桌宠不会自动更新旧插件。Desktop 的保留配置要用桌面版自带入口管理，见[安装说明](../apps/dsh-plugin/README.md)。`/maneki status` 只说明后台状态，是否收到会话要看守夜页实际记录。
 
 ## 已验证到哪里
 
-- 本轮 Windows 全仓构建、类型检查和三套动物动作包校验通过。Vitest 543 项通过、2 项默认跳过，Rust release 库测试 29 项通过、3 项默认忽略。另行启用的两小时轻陪伴暖机和 Codex 协议检查均通过。暖机验证到客户端展示回调，未发系统通知。Tauri 无安装包构建通过。本轮改过的 `interaction.rs` 格式检查通过，全量 `cargo fmt --check` 在与基线一致的 `assistant_control.rs`、`lib.rs` 仍有格式差异。
-- 10 对启动实验均提前完成鉴权，视频首次出现没有变快。无操作空闲 20 分钟平均 263.2 MiB。32 轮任务结束后的前 10 分钟，去掉最初 15 秒，基线和本轮中位数均超 300 MiB。多轮面板操作后收起 35 分钟，最后两分钟中位数仍为 365.6 MiB，其中 WebView2 合计 320.6 MiB。只改尺寸和读控件没有独立复现。用页面脚本打开多页，即使不换角色、不点播，采样期间也不通过辅助功能读控件，仍能复现超标。
-- [连接页](../apps/desktop/src/host-connections.ts)离开后跳过排队的只读检查。快速进出 10 次，实测短时管理子进程由 60 次降到 23 次，未见峰值下降。正常停留时仍能查完 6 个宿主。
-- Chromium 使用模拟 Runtime 和 Tauri 接口覆盖 7 组场景，含 300×360、小窗、键盘、拖动和精灵图降级。76 个画面样本中控件最多 11 个，未见控件挡住透明间隙。Windows 隔离 WebView2 在 150% 缩放下验证三角色切换、动作、状态及三个窗口尺寸间的锚点。
-- 本轮用本地模型替身、隔离的真实 Codex app-server 与 dsh 宿主走通同名项目并行提问、dsh 定位、回答、取消和正常结束。此前 Codex 桌面 A/B 跳转使用了夹具待答。两宿主长期并行、真实低余量、音乐播放器、跨物理屏幕、物理休眠和干净环境升级仍需实测。历史时延和内存见[既有验证记录](roadmap.md#已有验证记录)。
-- 本地曾生成未签名预览包并核对完整性。安装包、插件压缩包和测试数据不随 Git 分发。本轮没有更新日常安装或发布 GitHub Release。
+- 全仓构建、类型检查、三套内置角色校验和 Tauri `--no-bundle` 通过。常规测试 667 项通过、2 项按条件跳过。Rust release 库 53 项通过、3 项默认忽略。另行启用两小时轻陪伴暖机、Windows 通知、官方 Codex 线程协议查询和 Windows 媒体接口检查，均通过，未执行物理休眠。
+- [一小时测试](roadmap.md#发行构建的短时内存)的后段曾连续 19 个样本超出 300 MiB，主要增量在 WebView2 的 GPU 进程。[只做四次换装](roadmap.md#单独复测换装)的稳定期未复现。两轮各有一次辅助功能重试，复测要同时记录打开命令、窗口创建与首次绘制。
+- 对照[实测](roadmap.md#本轮验证)时区分宿主记录的 Hook 时间、直接进程开销、WebView 首帧和通知调用。Codex 默认 7 个命令 Hook。使用 MCP 上报工具结束可降低延迟，每条桥连接需额外私有内存。
+- 版本较旧的 Runtime 可能拒绝新字段，SDK 先在已验证的连接上检查能力。复测时检查最终状态和父目录是否都保留。OpenCode v2 托管模板支持同名目录，升级只覆盖原样托管文件。
+- 试用包面向 Windows x64，含安装程序、插件、安装说明、版本清单和校验文件。演示和离线图鉴为本地附加材料。安装程序未签名。没有覆盖日常安装或对外发布。
 
 ## 复测入口
 
