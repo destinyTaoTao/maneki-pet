@@ -33,6 +33,7 @@ export interface HostFocusRequest {
   host: string;
   projectName?: string;
   pid?: number;
+  focusPidAt?: number;
   app?: SessionFocusHint["app"];
 }
 
@@ -41,7 +42,7 @@ export async function focusHostWindow(request: HostFocusRequest): Promise<boolea
 }
 
 export async function focusOrReturnSession(
-  session: { host: string; sessionId: string; projectName?: string; focusHint?: SessionFocusHint },
+  session: { host: string; sessionId: string; projectName?: string; focusHint?: SessionFocusHint; focusPidAt?: number },
   codexAvailable: boolean,
   hostFocusAvailable: boolean,
   isCurrent = () => true,
@@ -60,6 +61,7 @@ export async function focusOrReturnSession(
     host: session.host,
     ...(session.projectName ? { projectName: session.projectName } : {}),
     ...(session.focusHint?.pid !== undefined ? { pid: session.focusHint.pid } : {}),
+    ...(session.focusHint?.pid && session.focusPidAt !== undefined ? { focusPidAt: session.focusPidAt } : {}),
     ...(session.focusHint?.app ? { app: session.focusHint.app } : {}),
   });
 }

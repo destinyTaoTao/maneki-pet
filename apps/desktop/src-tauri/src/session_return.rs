@@ -9,6 +9,8 @@ pub struct HostFocusRequest {
     #[serde(default)]
     pub pid: Option<u32>,
     #[serde(default)]
+    pub focus_pid_at: Option<u64>,
+    #[serde(default)]
     pub app: Option<String>,
 }
 
@@ -196,10 +198,6 @@ fn pick_best_window(
 ) -> Option<usize> {
     let project = normalized_project_token(req.project_name.as_deref());
     let (primary, allowed) = preferred_exes(&req.host, req.app.as_deref());
-    let dedicated = matches!(
-        req.app.as_deref(),
-        Some("cursor" | "vscode" | "windsurf" | "windows-terminal" | "codex" | "dsh")
-    ) || matches!(req.host.as_str(), "cursor" | "codex" | "dsh");
     let mut best = None;
     let mut highest = 0;
     for (idx, cand) in candidates.iter().enumerate() {
@@ -214,23 +212,6 @@ fn pick_best_window(
             1000 - depth * 10 + usize::from(title_hit) * 5 + usize::from(is_primary)
         } else if title_hit {
             500 + usize::from(is_primary)
-        } else if is_primary
-            && dedicated
-            && (project.is_none()
-                || matches!(
-                    title.as_str(),
-                    "welcome - visual studio code"
-                        | "visual studio code"
-                        | "windows terminal"
-                        | "cursor"
-                        | "windsurf"
-                        | "codex"
-                        | "dsh"
-                        | "deepseek harness"
-                ))
-        {
-            // 明确的宿主且仅一个没有项目名的中性窗口。不同项目的窗口不可兜底。
-            100
         } else {
             continue;
         };
@@ -246,26 +227,26 @@ fn pick_best_window(
 
 #[cfg(windows)]
 mod native {
-    use super::{pick_best_window, HostFocusRequest, WindowCandidate};
+    use super::{pick_best_window, preferred_exes, HostFocusRequest, WindowCandidate};
     use std::collections::HashMap;
     use windows::core::{Result, BOOL, HSTRING, PWSTR};
     use windows::Foundation::Uri;
     use windows::System::{
         LaunchQuerySupportStatus, LaunchQuerySupportType, Launcher, LauncherOptions,
     };
-    use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
+    use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND, LPARAM, RECT};
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
         TH32CS_SNAPPROCESS,
     };
     use windows::Win32::System::Threading::{
-        AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
-        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        AttachThreadInput, GetCurrentThreadId, GetProcessTimes, OpenProcess,
+        QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowLongW, GetWindowRect,
-        GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-        SetForegroundWindow, ShowWindow, GWL_EXSTYLE, SW_RESTORE, WS_EX_TOOLWINDOW,
+        GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow,
+        ShowWindow, GWL_EXSTYLE, SW_RESTORE, WS_EX_TOOLWINDOW,
     };
 
     const CODEX_PACKAGE: &str = "OpenAI.Codex_2p2nqsd0c76g0";
@@ -299,11 +280,75 @@ mod native {
         supports(&probe).await
     }
 
-    fn collect_ancestor_pids(start_pid: u32) -> Vec<u32> {
+    fn created_at_ms(pid: u32) -> Option<u64> {
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let mut created = FILETIME::default();
+            let mut exited = FILETIME::default();
+            let mut kernel = FILETIME::default();
+            let mut user = FILETIME::default();
+            let times = GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user);
+            let _ = CloseHandle(handle);
+            times.ok()?;
+            // FILETIME 从 1601 年起按 100ns 计。和 Node 的 Date.now() 对齐到毫秒。
+            let ticks = u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime);
+            (ticks / 10_000).checked_sub(11_644_473_600_000)
+        }
+    }
+
+    fn verified_chain(
+        start_pid: u32,
+        observed_at: u64,
+        parent_of: &HashMap<u32, u32>,
+        created: impl Fn(u32) -> Option<u64>,
+    ) -> Vec<u32> {
+        let mut chain = Vec::with_capacity(MAX_ANCESTOR_HOPS);
+        let mut current = start_pid;
+        let mut latest = observed_at;
+        for _ in 0..MAX_ANCESTOR_HOPS {
+            if current == 0 || chain.contains(&current) {
+                break;
+            }
+            let Some(&parent) = parent_of.get(&current) else {
+                break;
+            };
+            let Some(start) = created(current) else {
+                break;
+            };
+            // 进程号可能已复用。进程不能晚于事件，父进程也不能晚于子进程。
+            if start > latest {
+                break;
+            }
+            chain.push(current);
+            latest = start;
+            current = parent;
+        }
+        chain
+    }
+
+    #[test]
+    fn verifies_real_process_birth_and_stops_on_reused_or_unreadable_ancestors() {
+        let pid = std::process::id();
+        assert!(created_at_ms(pid).is_some_and(|stamp| stamp > 0));
+        let parents = HashMap::from([(11, 22), (22, 33), (33, 0)]);
+        assert!(verified_chain(11, 9, &parents, |_| Some(10)).is_empty());
+        assert!(verified_chain(11, 10, &parents, |_| None).is_empty());
+        assert_eq!(
+            verified_chain(11, 10, &parents, |p| Some(if p == 11 { 9 } else { 10 })),
+            vec![11]
+        );
+        assert_eq!(
+            verified_chain(11, 10, &parents, |_| Some(10)),
+            vec![11, 22, 33]
+        );
+        assert!(verified_chain(44, 10, &parents, |_| Some(10)).is_empty());
+    }
+
+    fn collect_ancestor_pids(start_pid: u32, observed_at: u64) -> Vec<u32> {
         let mut parent_of: HashMap<u32, u32> = HashMap::new();
         unsafe {
             let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-                return vec![start_pid];
+                return Vec::new();
             };
             let mut entry = PROCESSENTRY32W {
                 dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
@@ -320,19 +365,7 @@ mod native {
             let _ = CloseHandle(snap);
         }
 
-        let mut chain = Vec::with_capacity(MAX_ANCESTOR_HOPS);
-        let mut current = start_pid;
-        for _ in 0..MAX_ANCESTOR_HOPS {
-            if current == 0 || chain.contains(&current) {
-                break;
-            }
-            chain.push(current);
-            match parent_of.get(&current).copied() {
-                Some(parent) if parent != 0 && parent != current => current = parent,
-                _ => break,
-            }
-        }
-        chain
+        verified_chain(start_pid, observed_at, &parent_of, created_at_ms)
     }
 
     fn process_exe_lower(pid: u32, cache: &mut HashMap<u32, String>) -> String {
@@ -369,6 +402,7 @@ mod native {
     }
 
     struct EnumState {
+        allowed: &'static [&'static str],
         windows: Vec<(HWND, WindowCandidate)>,
         exe_cache: HashMap<u32, String>,
     }
@@ -379,10 +413,6 @@ mod native {
         }
         let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
         if (ex_style & WS_EX_TOOLWINDOW.0) != 0 {
-            return BOOL(1);
-        }
-        let title_len = GetWindowTextLengthW(hwnd);
-        if title_len <= 0 {
             return BOOL(1);
         }
         let mut rect = RECT::default();
@@ -397,14 +427,14 @@ mod native {
         if pid == 0 {
             return BOOL(1);
         }
-        let mut title_buf = vec![0u16; (title_len as usize).min(256) + 1];
-        let copied = GetWindowTextW(hwnd, &mut title_buf);
-        if copied <= 0 {
-            return BOOL(1);
-        }
-        let title = String::from_utf16_lossy(&title_buf[..copied as usize]);
         let state = &mut *(lparam.0 as *mut EnumState);
         let exe_lower = process_exe_lower(pid, &mut state.exe_cache);
+        if !state.allowed.contains(&exe_lower.as_str()) {
+            return BOOL(1);
+        }
+        let Some(title) = window_title(hwnd) else {
+            return BOOL(1);
+        };
         state.windows.push((
             hwnd,
             WindowCandidate {
@@ -414,6 +444,12 @@ mod native {
             },
         ));
         BOOL(1)
+    }
+
+    fn window_title(hwnd: HWND) -> Option<String> {
+        let mut buf = [0u16; 257];
+        let copied = unsafe { GetWindowTextW(hwnd, &mut buf) };
+        (copied > 0).then(|| String::from_utf16_lossy(&buf[..copied as usize]))
     }
 
     fn activate_window(hwnd: HWND) -> bool {
@@ -451,8 +487,13 @@ mod native {
     }
 
     pub fn focus_host(req: &HostFocusRequest) -> bool {
-        let ancestors = req.pid.map(collect_ancestor_pids).unwrap_or_default();
+        let ancestors = req
+            .pid
+            .zip(req.focus_pid_at)
+            .map(|(pid, stamp)| collect_ancestor_pids(pid, stamp))
+            .unwrap_or_default();
         let mut state = EnumState {
+            allowed: preferred_exes(&req.host, req.app.as_deref()).1,
             windows: Vec::new(),
             exe_cache: HashMap::new(),
         };
@@ -470,7 +511,10 @@ mod native {
         let (hwnd, candidate) = &state.windows[index];
         let mut current_pid = 0;
         unsafe { GetWindowThreadProcessId(*hwnd, Some(&mut current_pid)) };
-        current_pid == candidate.pid && activate_window(*hwnd)
+        current_pid == candidate.pid
+            && unsafe { IsWindowVisible(*hwnd) }.as_bool()
+            && window_title(*hwnd).as_deref() == Some(candidate.title.as_str())
+            && activate_window(*hwnd)
     }
 }
 
@@ -563,6 +607,7 @@ mod tests {
             host: "claude-code".into(),
             project_name: Some("maneki-pet".into()),
             pid: Some(250),
+            focus_pid_at: None,
             app: Some("windows-terminal".into()),
         };
         // 250 -> 200 为实际父终端进程，即使窗口标题未含项目名也应优先精确命中 200。
@@ -583,6 +628,7 @@ mod tests {
             host: "cursor".into(),
             project_name: Some("maneki-pet".into()),
             pid: Some(888),
+            focus_pid_at: None,
             app: Some("cursor".into()),
         };
         // 忽略无关浏览器标题，准确选中匹配项目名的 Cursor 窗口。
@@ -590,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    fn falls_back_to_top_dedicated_gui_window_and_skips_self_or_unrelated_apps() {
+    fn neutral_window_must_not_beat_board_without_pid_or_project_match() {
         let windows = vec![
             cand(999, "code.exe", "maneki-pet - self"),
             cand(11, "chrome.exe", "maneki-pet - docs"),
@@ -600,9 +646,11 @@ mod tests {
             host: "claude-code".into(),
             project_name: Some("maneki-pet".into()),
             pid: None,
+            focus_pid_at: None,
             app: Some("vscode".into()),
         };
-        assert_eq!(pick_best_window(&windows, &[], &req, 999), Some(2));
+        assert_eq!(pick_best_window(&windows, &[], &req, 999), None);
+        assert_eq!(pick_best_window(&windows, &[22], &req, 999), Some(2));
 
         let unrelated = vec![cand(11, "chrome.exe", "maneki-pet - docs")];
         assert_eq!(pick_best_window(&unrelated, &[], &req, 999), None);
@@ -614,6 +662,7 @@ mod tests {
             host: "claude-code".into(),
             project_name: Some("river".into()),
             pid: Some(15),
+            focus_pid_at: None,
             app: Some("vscode".into()),
         };
         let windows = vec![
@@ -631,6 +680,7 @@ mod tests {
             host: "cursor".into(),
             project_name: Some("river".into()),
             pid: Some(22),
+            focus_pid_at: None,
             app: Some("cursor".into()),
         };
         let windows = vec![
@@ -652,6 +702,7 @@ mod tests {
             host: "custom".into(),
             project_name: None,
             pid: None,
+            focus_pid_at: None,
             app: None,
         };
         let windows = vec![cand(23, "windowsterminal.exe", "PowerShell")];
@@ -664,6 +715,7 @@ mod tests {
             host: "cursor".into(),
             project_name: Some("项".repeat(80)),
             pid: None,
+            focus_pid_at: None,
             app: None,
         };
         assert!(validate_focus_request(&req).is_ok());
@@ -680,6 +732,7 @@ mod tests {
             host: "evil".into(),
             project_name: None,
             pid: None,
+            focus_pid_at: None,
             app: None,
         };
         assert!(validate_focus_request(&bad_host).is_err());
@@ -688,6 +741,7 @@ mod tests {
             host: "codex".into(),
             project_name: Some("a/b".into()),
             pid: Some(12),
+            focus_pid_at: None,
             app: Some("vscode".into()),
         };
         assert!(validate_focus_request(&bad_project).is_err());
@@ -696,6 +750,7 @@ mod tests {
             host: "codex".into(),
             project_name: Some("maneki-pet".into()),
             pid: Some(0),
+            focus_pid_at: None,
             app: None,
         };
         assert!(validate_focus_request(&bad_pid).is_err());

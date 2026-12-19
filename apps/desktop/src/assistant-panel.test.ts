@@ -700,7 +700,7 @@ it("切窗前重读轮次，新等待替换旧卡片时不切宿主也不确认"
 });
 
 it("快捷键只使用最新在线待答，读取过程中断线或取消不切窗", async () => {
-  const row = { projectName: "river", observedAt: 3, focusHint: { app: "vscode", pid: 123 } };
+  const row = { projectName: "river", observedAt: 3, focusPidAt: 1, focusHint: { app: "vscode", pid: 123 } };
   const result = { ...snapshot, observations: [
     { clientId: "c", sourceId: "other", host: "cursor", connected: false,
       sessions: [{ ...row, sessionId: "offline", phase: "waiting_input", observedAt: 99 }] },
@@ -717,7 +717,7 @@ it("快捷键只使用最新在线待答，读取过程中断线或取消不切�
       focused: true, target: { sourceId: "hook", sessionId: "latest", selectionId: "round" },
     });
     expect(invokeNative).toHaveBeenLastCalledWith("focus_host_window",
-      { request: { host: "claude-code", projectName: "river", app: "vscode", pid: 123 } });
+      { request: { host: "claude-code", projectName: "river", app: "vscode", pid: 123, focusPidAt: 1 } });
     call.mockImplementationOnce(async () => { panel.notify("disconnected"); return result; });
     expect((await panel.focusLatestActionable(options)).focused).toBe(false);
     expect((await panel.focusLatestActionable(options, () => false)).focused).toBe(false);
