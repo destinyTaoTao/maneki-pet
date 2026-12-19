@@ -539,3 +539,23 @@ it("dsh 完整快照也只接受 PID，观测时间由 Runtime 限制", () => {
   feed.report("owner", { ...report(), sessions });
   expect(feed.snapshot()[0]?.sessions[0]).toMatchObject({ focusHint: { pid: 987 }, focusPidAt: 1000 });
 });
+
+it.each(["timeout", "disconnect"])("dsh %s 清除所有进程线索，保留离线记录，重连不恢复旧 PID", (mode) => {
+  const { feed, advance } = setup();
+  const sessions = rows().map(r => ({ ...r, focusHint: { pid: 987, app: "dsh" } }));
+  feed.report("owner", report(1, sessions));
+  const before = feed.snapshot()[0]!;
+  expect(before.sessions[0]?.focusHint?.pid).toBe(987);
+  if (mode === "timeout") advance(15_001);
+  else feed.report("owner", { ...report(2, sessions), connected: false });
+  const offline = feed.snapshot()[0]!;
+  expect(offline.connected).toBe(false);
+  expect(offline.sessions.map(r => [r.sessionId, r.phase, r.projectName]))
+    .toEqual(before.sessions.map(r => [r.sessionId, r.phase, r.projectName]));
+  for (const row of offline.sessions) {
+    expect(row).not.toHaveProperty("focusHint");
+    expect(row).not.toHaveProperty("focusPidAt");
+  }
+  feed.report("owner", report(3));
+  expect(feed.snapshot()[0]!.sessions[0]).not.toHaveProperty("focusHint");
+});

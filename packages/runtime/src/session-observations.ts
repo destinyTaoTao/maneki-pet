@@ -177,7 +177,8 @@ export class SessionObservations {
     for (const row of sessions) {
       if (!row || typeof row !== "object" || Array.isArray(row)) return invalid();
       const { focusHint: rawFocusHint, ...rowFields } = row as Record<string, unknown>;
-      const focusHint = parseFocusHint(rawFocusHint);
+      const parsedHint = parseFocusHint(rawFocusHint);
+      const focusHint = h.connected ? parsedHint : undefined;
       const item = validateObject(rowFields, {
         sessionId: { type: "string", required: true, maxLength: 160 },
         projectName: { type: "string", required: true, maxLength: 80 },
@@ -559,6 +560,7 @@ export class SessionObservations {
         }
       } else if (source.connected && !this.isOnline(source, now)) {
         source.connected = false;
+        source.sessions = source.sessions.map(({ focusHint: _hint, focusPidAt: _at, ...session }) => session);
         changed = true;
       }
     }
