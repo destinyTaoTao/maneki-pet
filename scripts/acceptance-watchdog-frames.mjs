@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir, release, cpus } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { createManekiClient } from "../packages/sdk/dist/index.js";
+import { acceptanceProfile } from "./fixtures/windows-profile.mjs";
 import { verifyInstalledDsh } from "./fixtures/installed-dsh-watchdog.mjs";
 
 // 用法：prepare --headless 后运行本脚本，最后由 acceptance:windows finish 卸载。
@@ -46,24 +46,38 @@ async function until(check, label, timeoutMs = 15000) {
   throw new Error(label + " timed out", { cause: last });
 }
 
-async function debugPort() {
-  const server = createServer();
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const { port } = server.address();
-  await new Promise((resolve) => server.close(resolve));
-  return port;
-}
-
-// DevTools 仅限验收壳的临时 WebView 配置。仅读取收到的 Runtime 广播，票据和凭证不会进入证据。
-async function connect(port) {
-  const page = await until(async () => {
-    const response = await fetch("http://127.0.0.1:" + port + "/json/list", { signal: AbortSignal.timeout(800) });
-    return (await response.json()).find((item) => item.type === "page" && new URL(item.url).hostname === "tauri.localhost");
-  }, "installed WebView");
-  const url = new URL(page.webSocketDebuggerUrl);
-  assert.equal(url.host, "127.0.0.1:" + port);
-  const socket = new WebSocket(url);
+// 桌宠和看板各有自己的 WebView2 用户目录。只从本轮临时目录读取系统分配的回环端口，
+// 并核对同一浏览器实例的随机路径。看板销毁重建时要重新发现端口，不能复用旧页面。
+async function connect(label) {
+  const file = join(evidence, "webview", label, "EBWebView", "DevToolsActivePort");
+  const endpoint = await until(async () => {
+    const [rawPort, identity] = readFileSync(file, "utf8").trim().split(/\r?\n/);
+    assert.match(rawPort, /^\d{1,5}$/);
+    assert.match(identity, /^\/devtools\/browser\/[a-f\d-]+$/i);
+    const host = "127.0.0.1:" + rawPort;
+    const json = async path => {
+      const res = await fetch("http://" + host + "/json/" + path, {
+        redirect: "error", signal: AbortSignal.timeout(900),
+      });
+      assert.ok(res.ok);
+      return res.json();
+    };
+    const version = await json("version");
+    assert.equal(version.webSocketDebuggerUrl, "ws://" + host + identity);
+    const page = (await json("list")).find(item => {
+      if (item.type !== "page") return false;
+      const { origin, pathname } = new URL(item.url);
+      return origin === "http://tauri.localhost" &&
+        (label === "main" ? pathname === "/" || pathname === "/index.html" : pathname === "/assistant.html");
+    });
+    if (!page) return;
+    const url = new URL(page.webSocketDebuggerUrl);
+    assert.equal(url.protocol, "ws:");
+    assert.equal(url.host, host);
+    assert.match(url.pathname, /^\/devtools\/page\/[a-z\d-]+$/i);
+    return url;
+  }, "installed WebView " + label);
+  const socket = new WebSocket(endpoint);
   await once(socket, "open", { signal: AbortSignal.timeout(3000) });
   const requests = new Map();
   const events = [];
@@ -259,15 +273,13 @@ try {
   await clearSetupSessions();
   // 清除同一隔离夹具上次可能残留的状态，避免在探针装好前就创建 thinking 的 Blob。
   await observer.reportSession({ ...session, phase: "cancelled" });
-  const port = await debugPort();
   env = {
-    ...process.env, APPDATA: appdata, LOCALAPPDATA: evidence,
-    WEBVIEW2_USER_DATA_FOLDER: join(evidence, "webview"),
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-address=127.0.0.1 --remote-debugging-port=" + port,
+    ...acceptanceProfile(appdata, evidence),
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-address=127.0.0.1 --remote-debugging-port=0",
   };
   app = spawn(executable, [], { stdio: "ignore", windowsHide: true, env });
   await once(app, "spawn");
-  cdp = await connect(port);
+  cdp = await connect("main");
   await until(() => cdp.evaluate('!!document.querySelector(".player-root")'), "desktop player");
   const defaultPack = read(new URL("../apps/desktop/config/builtin-packs.json", import.meta.url))[0];
   const manifest = await cdp.evaluate(`fetch(${JSON.stringify("/packs/" + defaultPack + "/assets.manifest.json")}).then((response) => response.json())`);
@@ -279,6 +291,7 @@ try {
   await until(showingThinking, "visible thinking video matching the installed manifest");
   if (dshMode) {
     const options = { meta, lab, appdata, evidence, cdp, until, wave: clips.wave, codexObserver: observer,
+      openBoard: () => connect("assistant"),
       briefing: () => clientFor("acceptance-installed-bot").getBriefing() };
     result.normal = await verifyInstalledDsh({ ...options, quiet: false });
     result.quiet = await verifyInstalledDsh({ ...options, quiet: true });

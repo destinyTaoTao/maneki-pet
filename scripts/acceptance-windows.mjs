@@ -14,6 +14,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
+import { acceptanceProfile } from "./fixtures/windows-profile.mjs";
 import { pnpmInvocation } from "./lib/pnpm-invocation.mjs";
 import { provisionInstalledCli } from "./fixtures/windows-installed-cli.mjs";
 import { checkUninstallPreservesForeignStartup } from "./fixtures/windows-startup-entry.mjs";
@@ -94,11 +95,7 @@ async function main() {
   if (mode === "finish") {
     const meta = validatedMetadata(),
       lab = meta.lab;
-    const env = {
-      ...process.env,
-      APPDATA: meta.appdata ?? join(lab, "appdata"),
-      DSH_HOME: join(lab, "dsh-home"),
-    };
+    const env = acceptanceProfile(meta.appdata ?? join(lab, "appdata"));
     const config = join(env.APPDATA, "com.manekipet.desktop/runtime");
     // 仅关闭本次验收可执行文件的视图；不是原生退出/授权验收。
     await run(join(meta.install, meta.binary), ["--close-view"], env);
@@ -184,11 +181,7 @@ async function main() {
     product = `Maneki Acceptance ${id}`;
   const runSuffix = prior ? `-repeat-${randomUUID().slice(0, 8)}` : "";
   const dshArtifacts = runSuffix ? join(lab, `dsh-artifacts${runSuffix}`) : lab;
-  const env = {
-    ...process.env,
-    APPDATA: join(lab, `appdata${runSuffix}`),
-    DSH_HOME: join(lab, `dsh-home${runSuffix}`),
-  };
+  const env = acceptanceProfile(join(lab, "appdata" + runSuffix));
   const config = join(env.APPDATA, "com.manekipet.desktop/runtime"),
     override = join(lab, "acceptance.config.json");
   const base = {
