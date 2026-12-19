@@ -36,7 +36,7 @@ export function createMotionPicker(
     timer = setTimeout(stop, 3000);
   }
 
-  function update<T extends Pick<PetPack["actions"][number], "id">>(pack: { actions: readonly T[] }) {
+  function update<T extends Pick<PetPack["actions"][number], "id">>(pack: { id?: string; actions: readonly T[] }) {
     stop();
     actions.clear();
     states.clear();
@@ -68,7 +68,8 @@ export function createMotionPicker(
     for (let i = 0; i < pack.actions.length; i += pageSize) {
       const group = page(uiText.actionGroups[i / pageSize] ?? uiText.motionPage(i / pageSize + 1));
       for (const { id } of pack.actions.slice(i, i + pageSize)) {
-        const label = Object.hasOwn(uiText.actions, id) ? uiText.actions[id]! : id;
+        const label = id === "knead" && (pack.id === "momo-monkey" || pack.id === "taro-dragon")
+          ? uiText.softPush : Object.hasOwn(uiText.actions, id) ? uiText.actions[id]! : id;
         const start = () => {
           stop();
           preview(choice, () => play(id));

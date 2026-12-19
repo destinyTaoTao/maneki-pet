@@ -16,6 +16,9 @@ const range = (f: DailyForecast) => Math.round(f.low) + "–" + Math.round(f.hig
 export const routineText = {
   title: "日常",
   heading: "日常陪伴",
+  movement: "桌面游走",
+  movementOptions: { off: "手动拖动", bounce: "落地弹跳", patrol: "任务栏巡逻", peek: "靠边探头", perch: "趴在窗口上" },
+  movementHint: "收起看板后生效，工作、全屏或勿扰时暂停。",
   frequency: "自动碎碎念",
   frequencyOptions: { often: "至少隔 2 小时", normal: "至少隔 4 小时", quiet: "至少隔 8 小时" },
   frequencyHint: "跟随碎碎念开关，每天最多 4 次。",

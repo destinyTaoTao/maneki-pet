@@ -1,3 +1,4 @@
+import type { MotionMode } from "./desktop-physics.js";
 import type { PetState } from "@maneki-pet/core";
 import type { AssistantDraft, AssistantTarget } from "./assistant-panel.js";
 import type { PanelChange } from "./assistant-connection.js";
@@ -16,6 +17,7 @@ export interface PanelSettings {
   failed: string[];
   enabled: Record<UsageProvider | "music", boolean>;
   musicUnavailable: boolean;
+  motion?: MotionMode;
   companion: string | null;
   runtime: { state: string; limits: string; dnd: string };
 }
@@ -41,4 +43,5 @@ export type FromPanel =
   | { kind: "access" | "say"; call: number }
   | { kind: "choose"; pack: string }
   | { kind: "preview"; pack: string; preview: Preview }
+  | { kind: "motion"; mode: MotionMode }
   | { kind: "setting"; name: "music" | UsageProvider; enabled: boolean };

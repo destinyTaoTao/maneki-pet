@@ -44,6 +44,7 @@ export const uiText = {
   previewState: "预览状态",
   previewHint: "预览 3 秒后回到当前会话状态。",
   noActions: "当前形象没有可点播动作",
+  softPush: "小拳轻推",
   actions: {
     wave: "招手",
     stretch: "伸懒腰",

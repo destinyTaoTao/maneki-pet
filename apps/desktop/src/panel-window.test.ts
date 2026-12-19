@@ -18,7 +18,7 @@ function fixture() {
   const owner = {
     settings: vi.fn(() => settings),
     access: vi.fn(async () => {}), say: vi.fn(async () => {}),
-    choose: vi.fn(), preview: vi.fn(), restore: vi.fn(), setting: vi.fn(),
+    motion: vi.fn(), choose: vi.fn(), preview: vi.fn(), restore: vi.fn(), setting: vi.fn(),
     shown: vi.fn(), preparing: vi.fn(), closed: vi.fn(), fallback: vi.fn(), unavailable: vi.fn(),
   };
   const listeners = new Map<number, (message: FromPanel) => void>();
@@ -172,4 +172,19 @@ it("授权结果只返回状态，手动气泡只发送错误码，关闭后隔�
   emit({ kind: "destroyed" });
   await settle();
   expect(port.send).toHaveBeenCalledTimes(3);
+});
+
+it("副窗只能选择五种本地游走模式，浏览器传入的坐标和非法枚举不会转交", async () => {
+  const { window, emit, owner } = fixture();
+  window.open({ target: "settings" });
+  emit({ kind: "ready" });
+  await settle();
+  emit({ kind: "shown", compact: false });
+  emit({ kind: "motion", mode: "unrestricted", x: 1000 } as unknown as FromPanel);
+  expect(owner.motion).not.toHaveBeenCalled();
+  emit({ kind: "motion", mode: "peek" });
+  expect(owner.motion).toHaveBeenCalledExactlyOnceWith("peek");
+  emit({ kind: "closing", revision: 0 });
+  emit({ kind: "motion", mode: "patrol" });
+  expect(owner.motion).toHaveBeenCalledTimes(1);
 });

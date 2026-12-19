@@ -1,3 +1,4 @@
+import { isMotionMode, type MotionMode } from "./desktop-physics.js";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { AssistantClientError } from "./assistant-client.js";
 import type { AssistantDraft } from "./assistant-panel.js";
@@ -23,6 +24,7 @@ interface Owner {
   choose(pack: string): void;
   preview(pack: string, preview: Preview): void;
   restore(): void;
+  motion(mode: MotionMode): void;
   setting(name: keyof PanelSettings["enabled"], enabled: boolean): void;
   shown(compact: boolean): void;
   preparing(pending: boolean): void;
@@ -145,6 +147,9 @@ export function createPanelWindow(owner: Owner, transport: PanelTransport = nati
       case "choose": owner.choose(message.pack); break;
       case "preview": owner.preview(message.pack, message.preview); break;
       case "restore": owner.restore(); break;
+      case "motion":
+        if (session.phase === "visible" && isMotionMode(message.mode)) owner.motion(message.mode);
+        break;
       case "setting": owner.setting(message.name, message.enabled); break;
     }
   }

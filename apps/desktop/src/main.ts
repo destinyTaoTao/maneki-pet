@@ -23,6 +23,7 @@ import { assistantText } from "./assistant-text.js";
 import { AssistantClientError, assistantToken, readUsage } from "./assistant-client.js";
 import { UsageAlerts, type UsageProvider } from "./usage-alerts.js";
 import { PetPlayer } from "./player.js";
+import { DesktopMotion } from "./desktop-motion.js";
 import { DailyCompanion } from "./daily-companion.js";
 import { hasDesktopScene, desktopScene } from "./desktop-scene.js";
 import { MusicDance } from "./music-dance.js";
@@ -156,6 +157,16 @@ const music = isTauriRuntime() ? new MusicDance({
   stop: () => player.stopDance(),
 }) : undefined;
 
+const roaming = hasDesktopScene() ? new DesktopMotion({
+  storage: localStorage,
+  scene: () => desktopScene(),
+  move: ({ x, y }, mode) => invoke<boolean>("move_pet", { x, y, mode }),
+  animate: mode => player.travel(mode),
+  frame: run => window.requestAnimationFrame(run),
+  cancel: id => window.cancelAnimationFrame(id),
+  now: () => performance.now(),
+}) : undefined;
+
 function setUsageAlertAvailability(available: boolean): void {
   if (!usageAlerts) return;
   for (const alerts of Object.values(usageAlerts)) alerts.setAvailable(available);
@@ -183,6 +194,7 @@ function syncProactiveAvailability(): void {
   const mayMove = ready && idle && !reducedMotion.matches && status.dataset.visible !== "true";
   player.setIdleAvailable(mayMove);
   music?.setAvailable(mayMove);
+  roaming?.setAvailable(mayMove && !motion.active);
 }
 function syncMotionPreference(): void {
   player.setReducedMotion(reducedMotion.matches);
@@ -311,7 +323,7 @@ async function openInline({ target, waiting, message }: PanelRequest, draft?: As
       inline = createAssistantPanel(assistantHost, closeAssistant, showBubble, panel, {
         onEvent() {}, onReady() {}, onDisconnected() {}, say: sayCompanion,
       }, runtimeInfo, usageAlerts, music, {
-        wardrobe: wardrobe.root, stopPreview: motion.stop,
+        wardrobe: wardrobe.root, stopPreview: motion.stop, ...(roaming && { travel: roaming }),
         onLayout: compact => layout.request(compact ? "compact" : "panel"),
       }, { requestAccess: assistantSession.ensureConnected });
       inline.setCompanionAvailability(companionAvailability);
@@ -354,6 +366,7 @@ const panelWindow = createPanelWindow({
       music: music?.isEnabled() ?? false,
     },
     musicUnavailable: music?.unavailable ?? false,
+    ...(roaming && { motion: roaming.current() }),
     companion: companionAvailability,
     runtime: { state: runtimeStateLine.textContent, limits: runtimeLimitsLine.textContent, dnd: runtimeDndLine.textContent },
   }),
@@ -369,6 +382,10 @@ const panelWindow = createPanelWindow({
     petButton.setAttribute("aria-busy", String(pending));
     if (pending) progressTimer = setTimeout(() => { progress.hidden = false; }, 120);
     else progress.hidden = true;
+  },
+  motion(mode) {
+    roaming?.setMode(mode);
+    panelWindow.sync();
   },
   setting(name, enabled) {
     if (typeof enabled !== "boolean") return;
@@ -528,6 +545,7 @@ const visibilityTimer = setInterval(() => {
   companionClient?.checkClock();
   void refreshCompanionVisibility().then(visible => {
     void daily.tick();
+    if (visible) void roaming?.tick();
     if (visible && music) {
       syncProactiveAvailability();
       void music.check();
@@ -559,6 +577,7 @@ window.addEventListener("pagehide", () => {
   companionPresence?.setVisible(false);
   setUsageAlertAvailability(false);
   music?.setAvailable(false);
+  roaming?.dispose();
   companionPresence?.dispose();
   companionClient?.dispose();
   companionBubble?.dispose();
@@ -582,10 +601,11 @@ companionSay.addEventListener("click", () => {
   void sayCompanion().catch(() => showFeedback(assistantText.companionUnavailable));
 });
 quickMenu.insertBefore(companionSay, quickDndLabel);
-const dragHandle = isTauriRuntime() ? attachWindowDrag(petButton, panelWindow.close) : undefined;
+const dragHandle = isTauriRuntime() ? attachWindowDrag(petButton, panelWindow.close, roaming) : undefined;
 
 const showQuickMenu = (): void => {
   if (!windowShown) void refreshCompanionVisibility();
+  if (roaming?.current() === "peek") void roaming.recover();
   if (isPanelHidden() && !openingPanels) setQuickOpen(true);
 };
 window.addEventListener("blur", navigation.blur);
@@ -644,7 +664,10 @@ if (isTauriRuntime()) {
     }
     if (!status.inert && status.dataset.visible === "true" && status.dataset.interactive === "true") regions.push(status);
     return regions;
-  }, showQuickMenu, () => showBubble(uiText.interactionUnavailable), nearby => player.setNearby(nearby))
+  }, showQuickMenu, () => showBubble(uiText.interactionUnavailable), nearby => {
+    player.setNearby(nearby);
+    roaming?.approach(nearby);
+  })
     .then((bridge) => {
       if (pageClosed) { bridge.dispose(); return; }
       interaction = bridge;

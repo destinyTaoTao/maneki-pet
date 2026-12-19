@@ -69,6 +69,46 @@ describe("window drag", () => {
   });
   afterEach(() => { handle.detach(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+  it("真实显示器下的非整数位移也会连续滑行，慢拖到边界会收回可交互区", async () => {
+    native.availableMonitors.mockResolvedValue([{
+      position: { x: 0, y: 0 }, size: { width: 1600, height: 1000 },
+      workArea: { position: { x: 0, y: 0 }, size: { width: 1600, height: 952 } },
+    }]);
+    pointer("pointerdown", 250); await settle();
+    now += 42; pointer("pointermove", 270); pointer("pointerup", 270); await settle();
+    await frame();
+    const first = origin.x;
+    await frame();
+    expect(origin.x).toBeGreaterThan(first);
+    pointer("pointerdown", 270); await settle();
+    now += 100; pointer("pointermove", -120);
+    now += 300; pointer("pointerup", -120);
+    await settle(); await frame();
+    expect(origin.x).toBeGreaterThanOrEqual(0);
+  });
+
+  it("拖动与游走串行交接，最后一帧写完才传递速度，旧甩抛不再启动", async () => {
+    handle.detach();
+    const held = deferred<boolean>();
+    const drag = deferred<void>();
+    const hooks = { hold: vi.fn(() => held.promise), release: vi.fn(() => true) };
+    handle = attachWindowDrag(element as unknown as HTMLElement, undefined, hooks);
+    pointer("pointerdown", 250);
+    await settle();
+    expect(native.outerPosition).not.toHaveBeenCalled();
+    held.resolve(true);
+    await settle();
+    native.setPosition.mockReturnValueOnce(drag.promise);
+    now += 30;
+    pointer("pointerup", 270);
+    await settle();
+    expect(hooks.release).not.toHaveBeenCalled();
+    drag.resolve();
+    await settle();
+    expect(hooks.release).toHaveBeenCalledWith({ x: 1, y: 0 });
+    expect(native.availableMonitors).not.toHaveBeenCalled();
+  });
+
   it("只有确实拖动桌宠才通知收起副窗，单击和轻微抖动保留当前看板", async () => {
     handle.detach();
     const closePanel = vi.fn();

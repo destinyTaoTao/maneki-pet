@@ -15,6 +15,7 @@ import {
 } from "./session-return.js";
 import { observationHostLabel, sessionPhaseText } from "@maneki-pet/core";
 import { button, el, syncChildren } from "./panel-elements.js";
+import type { MotionPreference } from "./desktop-motion.js";
 import { hasDesktopScene } from "./desktop-scene.js";
 import { createRoutinePanel } from "./routine-panel.js";
 import { routineText } from "./routine-text.js";
@@ -76,7 +77,7 @@ export function createAssistantPanel(
   runtimeInfo?: HTMLElement,
   usageAlerts?: Record<UsageProvider, UsageAlertSettings>,
   music?: Pick<MusicDance, "isEnabled" | "setEnabled" | "unavailable">,
-  pet?: { wardrobe: HTMLElement; stopPreview(): void; onLayout?(compact: boolean): void; standalone?: boolean },
+  pet?: { wardrobe: HTMLElement; stopPreview(): void; onLayout?(compact: boolean): void; standalone?: boolean; travel?: MotionPreference },
   events?: AssistantFeed,
 ) {
   const standalone = pet?.standalone === true;
@@ -870,6 +871,7 @@ export function createAssistantPanel(
     },
     perform,
     windows: hasDesktopScene(),
+    travel: pet?.travel,
   });
   function goBack(): void {
     if (fromBoard) {
@@ -1237,6 +1239,7 @@ export function createAssistantPanel(
       });
     },
     reuse: assistantSession.reuse,
+    syncMotionPreference: routine.syncMotion,
     close(): void {
       routine.hide();
       cancelRefresh();

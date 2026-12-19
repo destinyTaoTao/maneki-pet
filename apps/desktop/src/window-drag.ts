@@ -32,7 +32,12 @@ export interface WindowDragHandle {
   detach: () => void;
 }
 
-export function attachWindowDrag(element: HTMLElement, onDragStart?: () => void): WindowDragHandle {
+interface MotionHandoff {
+  hold(): Promise<boolean> | undefined;
+  release(velocity?: Point): boolean;
+}
+
+export function attachWindowDrag(element: HTMLElement, onDragStart?: () => void, motion?: MotionHandoff): WindowDragHandle {
   const appWindow = getCurrentWindow();
   let pointerId = -1;
   let pendingStart = false;
@@ -100,7 +105,7 @@ export function attachWindowDrag(element: HTMLElement, onDragStart?: () => void)
     element.setPointerCapture(event.pointerId);
     const screenX = event.screenX;
     const screenY = event.screenY;
-    void Promise.resolve(moveInFlight)
+    void Promise.all([moveInFlight, motion?.hold()])
       .then(() => Promise.all([appWindow.outerPosition(), appWindow.scaleFactor()]))
       .then(([origin, scale]) => {
         if (!pendingStart || session !== generation || detached) return;
@@ -119,6 +124,7 @@ export function attachWindowDrag(element: HTMLElement, onDragStart?: () => void)
         // 窗口 API 不可用时退回系统拖拽，不中断交互。
         pendingStart = false;
         pointerId = -1;
+        motion?.release();
         if (element.hasPointerCapture(event.pointerId)) element.releasePointerCapture(event.pointerId);
         void appWindow.startDragging().catch(() => undefined);
       });
@@ -154,13 +160,15 @@ export function attachWindowDrag(element: HTMLElement, onDragStart?: () => void)
     pendingStart = false;
     pointerId = -1;
     if (element.hasPointerCapture(event.pointerId)) element.releasePointerCapture(event.pointerId);
-    if (!dragging || !start) return;
+    if (!dragging || !start || !moved) {
+      dragging = false;
+      motion?.release();
+      return;
+    }
     dragging = false;
-    if (!moved) return;
     recentDrag = true;
-    if (event.type !== "pointerup") { stopFling(); return; }
+    if (event.type !== "pointerup") { stopFling(); motion?.release(); return; }
     const velocity = velocityFromSamples(samples);
-    if (Math.hypot(velocity.x, velocity.y) < FLING_MIN_SPEED_PX_PER_MS) return;
     const lastSample = samples[samples.length - 1];
     if (!lastSample) return;
     void startFling({ x: lastSample.x, y: lastSample.y }, velocity);
@@ -176,13 +184,24 @@ export function attachWindowDrag(element: HTMLElement, onDragStart?: () => void)
         await flushMove();
         if (session !== generation || detached) return;
       }
+      // 先让 pointerup 冒泡解除交互占用。游走接手后不再并行启动旧滑行。
+      await Promise.resolve();
+      if (session !== generation || detached || motion?.release(velocity)) return;
       const monitors = await loadMonitorRects();
       const size = await appWindow
         .outerSize()
         .then((value: PhysicalSize) => ({ width: value.width, height: value.height }))
         .catch(() => ({ width: 0, height: 0 }));
       if (session !== generation || detached) return;
-      let current = monitors.length > 0 ? clampToMonitors(position, size, monitors) : position;
+      // 透明窗口只露出角落时人物实际不可点。回收至至少能看见人物主体的范围。
+      const clamp = (p: Point) => size.width && size.height
+        ? clampToMonitors(p, size, monitors, Math.min(size.width, size.height))
+        : p;
+      let current = clamp(position);
+      if (Math.hypot(velocity.x, velocity.y) < FLING_MIN_SPEED_PX_PER_MS) {
+        if (current.x !== position.x || current.y !== position.y) queueMove(current);
+        return;
+      }
       let currentVelocity = velocity;
       let previous = performance.now();
       const tick = (now: number): void => {
@@ -194,8 +213,8 @@ export function attachWindowDrag(element: HTMLElement, onDragStart?: () => void)
         current = step.position;
         currentVelocity = step.velocity;
         if (monitors.length > 0) {
-          const clamped = clampToMonitors(current, size, monitors);
-          if (clamped.x !== Math.round(current.x) || clamped.y !== Math.round(current.y)) {
+          const clamped = clamp(current);
+          if (clamped.x !== current.x || clamped.y !== current.y) {
             // 撞到边界即停止，不沿边滑动。
             currentVelocity = { x: 0, y: 0 };
           }
@@ -217,12 +236,10 @@ export function attachWindowDrag(element: HTMLElement, onDragStart?: () => void)
 
   const loadMonitorRects = async (): Promise<Rect[]> => {
     try {
-      return (await availableMonitors()).map((monitor) => ({
-        x: monitor.position.x,
-        y: monitor.position.y,
-        width: monitor.size.width,
-        height: monitor.size.height,
-      }));
+      return (await availableMonitors()).map(monitor => {
+        const { position, size } = monitor.workArea ?? monitor;
+        return { x: position.x, y: position.y, width: size.width, height: size.height };
+      });
     } catch {
       return [];
     }
@@ -247,6 +264,7 @@ export function attachWindowDrag(element: HTMLElement, onDragStart?: () => void)
     },
     detach: () => {
       detached = true;
+      if (pendingStart) motion?.release();
       stopFling();
       pendingStart = false;
       if (element.hasPointerCapture(pointerId)) element.releasePointerCapture(pointerId);

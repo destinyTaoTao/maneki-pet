@@ -219,6 +219,12 @@ export class PetPlayer {
     return true;
   }
 
+  travel(mode: "bounce" | "peek" | "patrol" | "perch"): void {
+    if (!this.idleAvailable) return;
+    const action = mode === "peek" ? "head-tilt" : mode === "perch" ? "look-around" : "jump";
+    if (this.hasAction(action)) this.playWhenIdle("idle", action);
+  }
+
   playBubbleAction(...choices: string[]): void {
     const cheer = this.character.cheer;
     const preferred = choices.includes(cheer) && this.hasAction(cheer) ? cheer : choices.find(id => this.hasAction(id));

@@ -178,6 +178,19 @@ it("三套形象按偏好加载不改变位置，旧形象和未知值回退到�
   } finally { panel.dispose(); }
 });
 
+it("同一动作在两位新信使下使用匹配画面的名称，保留原动作 ID", () => {
+  for (const id of ["momo-monkey", "taro-dragon", "starlight-neko"]) {
+    const action = vi.fn();
+    const picker = createMotionPicker(vi.fn(), vi.fn(), action);
+    picker.update({ id, actions: [{ id: "knead" }] });
+    const label = id === "starlight-neko" ? "两爪踩奶" : "小拳轻推";
+    const choice = (picker.root as unknown as PanelNode).all().find(n => n.textContent === label)!;
+    choice.dispatchEvent(new Event("click"));
+    expect(action).toHaveBeenCalledWith("knead");
+    picker.stop();
+  }
+});
+
 it("副窗不能点播当前角色之外的动作，真实会话打断后预览不会再改写状态", () => {
   vi.useFakeTimers();
   try {

@@ -3,6 +3,8 @@ import {
   type WeatherPlace,
 } from "@maneki-pet/core";
 import { assistantCall, AssistantClientError } from "./assistant-client.js";
+import { desktopMotionModes, isMotionMode } from "./desktop-physics.js";
+import type { MotionPreference } from "./desktop-motion.js";
 import { button, el } from "./panel-elements.js";
 import { routineText as t } from "./routine-text.js";
 import "./routine-panel.css";
@@ -37,9 +39,20 @@ export function createRoutinePanel(deps: {
   token(): Promise<string>;
   perform(work: () => Promise<void>): Promise<void>;
   windows: boolean;
+  travel: MotionPreference | undefined;
 }) {
   const root = el("section");
   root.className = "routine";
+  const movement = choice(t.movement, desktopMotionModes.map(mode => [mode, t.movementOptions[mode]]));
+  const syncMotion = () => { movement.value = deps.travel?.current() ?? "off"; };
+  if (deps.windows && deps.travel) {
+    syncMotion();
+    movement.addEventListener("change", () => {
+      if (isMotionMode(movement.value)) deps.travel?.setMode(movement.value);
+      syncMotion();
+    });
+    root.append(row(t.movement, t.movementHint, movement));
+  }
   const frequency = choice(t.frequency, Object.keys(routineFrequencyHours)
     .map(key => [key, t.frequencyOptions[key as RoutineFrequency]]));
   frequency.className = "routine-frequency";
@@ -234,7 +247,7 @@ export function createRoutinePanel(deps: {
   morning.addEventListener("change", () => void save({ morning: morning.checked }));
   render();
   return {
-    root,
+    root, syncMotion,
     show() { open = true; void load(); },
     refresh: load,
     hide() {

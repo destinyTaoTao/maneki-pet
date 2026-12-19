@@ -1,0 +1,176 @@
+import type { DesktopScene } from "./desktop-scene.js";
+import { home, isMotionMode, travel, type MotionMode, type Travel } from "./desktop-physics.js";
+import type { Point } from "./fling.js";
+
+interface MotionEnvironment {
+  scene(): Promise<DesktopScene>;
+  move(position: Point, mode: "travel" | "peek" | "recover"): Promise<boolean>;
+  storage: Pick<Storage, "getItem" | "setItem">;
+  animate(mode: Travel): void;
+  frame(run: FrameRequestCallback): number;
+  cancel(id: number): void;
+  now(): number;
+}
+export interface MotionPreference {
+  current(): MotionMode;
+  setMode(mode: MotionMode): void;
+}
+const key = "maneki.desktopMotion";
+const still = { x: 0, y: 0 };
+const same = (a: Point, b: Point) => a.x === b.x && a.y === b.y;
+
+/** 与手动拖动共用一个写入序列。每帧等上次原生调用返回，切走后丢弃场景和旧轨迹。 */
+export class DesktopMotion implements MotionPreference {
+  private mode: MotionMode = "off";
+  private enabled = false;
+  private nearby = false;
+  private held = false;
+  private disposed = false;
+  private next = 0;
+  private epoch = 0;
+  private direction = 1;
+  private frameId: number | undefined;
+  private writing: Promise<boolean> | undefined;
+  private running = false;
+  private peeked = false;
+
+  constructor(private readonly env: MotionEnvironment) {
+    try {
+      const saved = env.storage.getItem(key);
+      if (isMotionMode(saved)) this.mode = saved;
+    } catch { /* 存储不可读时不自动移动。 */ }
+  }
+  current() { return this.mode; }
+  setMode(mode: MotionMode) {
+    if (!isMotionMode(mode) || mode === this.mode || this.disposed) return;
+    this.pause();
+    this.mode = mode;
+    this.next = 0;
+    try { this.env.storage.setItem(key, mode); } catch { /* 本次运行有效。 */ }
+    if (this.peeked) void this.recover();
+  }
+
+  setAvailable(value: boolean) {
+    if (this.enabled === value) return;
+    this.enabled = value;
+    if (value) return;
+    this.pause();
+    if (this.peeked && !this.held) void this.recover();
+  }
+  approach(nearby: boolean) {
+    if (this.nearby === nearby) return;
+    this.nearby = nearby;
+    if (!nearby) return;
+    this.next = this.env.now() + 8000;
+    if (this.held) return;
+    this.pause();
+    if (this.peeked) void this.recover();
+  }
+
+  hold() {
+    this.held = true;
+    this.pause();
+    return this.writing;
+  }
+  release(velocity?: Point) {
+    this.held = false;
+    if (this.mode === "off") return false;
+    if (velocity) this.peeked = false;
+    if (!this.enabled || !velocity) {
+      if (this.peeked || velocity) void this.recover();
+    } else if (this.mode === "peek") {
+      this.next = this.env.now() + 8000;
+      void this.recover(false);
+    } else {
+      this.next = 0;
+      void this.tick(velocity);
+    }
+    return true;
+  }
+
+  private pause() {
+    this.epoch++;
+    if (this.frameId !== undefined) this.env.cancel(this.frameId);
+    this.frameId = undefined;
+    this.running = false;
+  }
+  private async write(position: Point, mode: "travel" | "peek" | "recover") {
+    const request = this.writing = this.env.move(position, mode).catch(() => false);
+    try { return await request; }
+    finally { if (this.writing === request) this.writing = undefined; }
+  }
+
+  async recover(wait = true) {
+    if (this.disposed || this.held) return;
+    this.pause();
+    const epoch = this.epoch;
+    this.running = true;
+    if (wait) this.next = this.env.now() + 8000;
+    try {
+      await this.writing;
+      if (epoch !== this.epoch) return;
+      const scene = await this.env.scene();
+      if (epoch !== this.epoch) return;
+      const target = home(scene);
+      if (same(scene.window, target) || await this.write(target, "recover")) {
+        if (epoch === this.epoch) this.peeked = false;
+      }
+    } catch { /* 原生窗口暂不可用或已隐藏。 */ }
+    finally { if (epoch === this.epoch) this.running = false; }
+  }
+
+  /** 每两秒跟随已有可见性检查；巡逻两段之间休息，扒边时等到靠近再回来。 */
+  async tick(velocity?: Point) {
+    const mode = this.mode;
+    if (mode === "off" || this.disposed || this.held || this.running || !this.enabled || this.writing ||
+        (!velocity && (this.nearby || this.peeked || this.env.now() < this.next))) return;
+    const epoch = ++this.epoch;
+    this.running = true;
+    const stop = () => {
+      if (epoch !== this.epoch) return;
+      this.running = false;
+      this.next = this.env.now() + (mode === "patrol" ? 12_000 : mode === "bounce" ? 8000 : 1500);
+    };
+    let scene: DesktopScene;
+    try { scene = await this.env.scene(); }
+    catch { stop(); return; }
+    if (this.epoch !== epoch) return;
+    if (scene.fullscreen) { stop(); return; }
+    const step = travel(mode, scene, this.direction, velocity ?? still);
+    let last: Point = scene.window;
+    let previous = this.env.now();
+    let started = false;
+    const frame = async (now: number) => {
+      if (epoch !== this.epoch) return;
+      this.frameId = undefined;
+      if (now - previous > 500) { stop(); return; }
+      const { position, done } = step(now - previous);
+      previous = now;
+      if (!same(position, last)) {
+        if (!started) {
+          started = true;
+          this.env.animate(mode);
+          if (mode === "peek") this.peeked = true;
+        }
+        const moved = await this.write(position, mode === "peek" ? "peek" : "travel");
+        if (epoch !== this.epoch) return;
+        if (!moved) {
+          if (mode === "peek") this.peeked = false;
+          stop();
+          return;
+        }
+        last = position;
+      }
+      if (done) {
+        if (mode === "patrol" && last.x !== scene.window.x) this.direction = last.x > scene.window.x ? -1 : 1;
+        stop();
+      } else this.frameId = this.env.frame(frame);
+    };
+    this.frameId = this.env.frame(frame);
+  }
+
+  dispose() {
+    this.disposed = true;
+    this.pause();
+  }
+}

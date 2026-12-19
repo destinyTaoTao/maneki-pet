@@ -76,6 +76,7 @@ export async function startPanel(id: number) {
     runtimeLimitsLine.textContent = settings.runtime.limits;
     runtimeDndLine.textContent = settings.runtime.dnd;
     assistant?.setCompanionAvailability(next.companion);
+    assistant?.syncMotionPreference();
     for (const pack of next.packs) wardrobe.add(pack.id, pack.name);
     for (const id of next.failed) wardrobe.showError(id);
     const pack = next.packs.find(p => p.id === next.selected);
@@ -84,7 +85,7 @@ export async function startPanel(id: number) {
       document.documentElement.dataset.petTheme = petVariantForPack(selected);
       wardrobe.select(selected, pack.name);
       assistant?.setPetAppearance(selected);
-      motion.update({ actions: pack.actions.map(id => ({ id })) });
+      motion.update({ id: pack.id, actions: pack.actions.map(id => ({ id })) });
     }
   }
 
@@ -123,6 +124,10 @@ export async function startPanel(id: number) {
           wardrobe: wardrobe.root,
           stopPreview: motion.stop,
           standalone: true,
+          ...(settings.motion && { travel: {
+            current: () => settings.motion ?? "off",
+            setMode(mode) { settings.motion = mode; post({ kind: "motion", mode }); },
+          } }),
           onLayout: () => layout.request("panel", activate),
         }, { requestAccess: () => request("access") });
         if (message.draft) assistant.restoreDraft(message.draft);
