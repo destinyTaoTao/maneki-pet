@@ -40,18 +40,27 @@ export function createRoutinePanel(deps: {
   perform(work: () => Promise<void>): Promise<void>;
   windows: boolean;
   travel: MotionPreference | undefined;
+  preview?: HTMLElement;
 }) {
   const root = el("section");
   root.className = "routine";
-  const movement = choice(t.movement, desktopMotionModes.map(mode => [mode, t.movementOptions[mode]]));
-  const syncMotion = () => { movement.value = deps.travel?.current() ?? "off"; };
-  if (deps.windows && deps.travel) {
-    syncMotion();
+  const controls: HTMLSelectElement[] = [];
+  const syncMotion = () => {
+    for (const control of controls) control.value = deps.travel?.current() ?? "off";
+  };
+  function movementField(hint: string) {
+    const movement = choice(t.movement, desktopMotionModes.map(mode => [mode, t.movementOptions[mode]]));
+    controls.push(movement);
     movement.addEventListener("change", () => {
       if (isMotionMode(movement.value)) deps.travel?.setMode(movement.value);
       syncMotion();
     });
-    root.append(row(t.movement, t.movementHint, movement));
+    return row(t.movement, hint, movement);
+  }
+  if (deps.windows && deps.travel) {
+    root.append(movementField(t.movementHint));
+    deps.preview?.append(movementField(t.previewMovementHint));
+    syncMotion();
   }
   const frequency = choice(t.frequency, Object.keys(routineFrequencyHours)
     .map(key => [key, t.frequencyOptions[key as RoutineFrequency]]));

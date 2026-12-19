@@ -288,6 +288,41 @@ it("三套形象按偏好加载不改变位置，旧形象和未知值回退到�
   } finally { panel.dispose(); }
 });
 
+it("Windows 的动作页可直接启用自由漫游，日常页与它同步，单独试播不更改偏好", async () => {
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+  vi.stubGlobal("navigator", { userAgent: "Windows" });
+  const host = new PanelNode();
+  const play = vi.fn();
+  const picker = createMotionPicker(vi.fn(), vi.fn(), play);
+  const actions = Array.from({ length: 16 }, (_, i) => ({ id: "choice" + i }));
+  picker.update({ actions: [...actions, ...["walk", "run", "skip", "scout"].map(id => ({ id }))] });
+  const current = vi.fn<() => "off" | "roam">(() => "off");
+  const setMode = vi.fn(() => current.mockReturnValue("roam"));
+  const panel = createAssistantPanel(host as unknown as HTMLElement, vi.fn(), vi.fn(), picker.root,
+    companion, undefined, undefined, undefined, { standalone: true, travel: { current, setMode },
+      wardrobe: new PanelNode() as unknown as HTMLElement, stopPreview: picker.stop });
+  try {
+    await panel.open("settings");
+    const click = (name: string) => host.all().find(n => n.textContent === name)!.dispatchEvent(new Event("click"));
+    click("动作");
+    click("出游");
+    for (const label of ["散步", "小跑", "蹦跳", "远眺"]) click(label);
+    expect(play.mock.calls).toEqual([["walk"], ["run"], ["skip"], ["scout"]]);
+    expect(setMode).not.toHaveBeenCalled();
+    const choices = host.all().filter(n => n.attributes["aria-label"] === "桌面游走");
+    expect(choices).toHaveLength(2);
+    const first = choices[0]!;
+    expect(first.children.map(n => n.value)).toEqual(["off", "roam", "bounce", "patrol", "peek", "perch"]);
+    first.value = "roam";
+    first.dispatchEvent(new Event("change"));
+    expect(setMode).toHaveBeenCalledExactlyOnceWith("roam");
+    expect(choices[1]!.value).toBe("roam");
+    current.mockReturnValue("off");
+    panel.syncMotionPreference();
+    expect(choices.map(n => n.value)).toEqual(["off", "off"]);
+  } finally { picker.stop(); panel.dispose(); }
+});
+
 it("同一动作在两位新信使下使用匹配画面的名称，保留原动作 ID", () => {
   for (const id of ["momo-monkey", "taro-dragon", "starlight-neko"]) {
     const action = vi.fn();

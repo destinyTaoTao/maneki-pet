@@ -142,6 +142,10 @@ body,
   overflow: hidden;
 }
 
+.facing-left {
+  transform: scaleX(-1);
+}
+
 .sprite-strip {
   display: block;
   max-width: none;

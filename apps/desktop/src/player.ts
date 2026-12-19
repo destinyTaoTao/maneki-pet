@@ -12,6 +12,7 @@ import { idleBehavior, petBehavior } from "./pet-behavior.js";
 import { AssetCache } from "./asset-cache.js";
 import { withinPixelBudget } from "./media-budget.js";
 import { verifiedMediaUrl } from "./pack-assets.js";
+import type { Gait, StridePlayback } from "./roam.js";
 
 const VIDEO_START_TIMEOUT_MS = 5_000;
 
@@ -41,6 +42,7 @@ export class PetPlayer {
   private readonly cache: AssetCache<ClipSource>;
   private readonly video = document.createElement("video");
   private videoPath = "";
+  private stride: { playback: Playback; left: boolean; ready: boolean } | undefined;
 
   constructor(
     private readonly container: HTMLElement,
@@ -63,6 +65,7 @@ export class PetPlayer {
   }
 
   private releaseMedia(): void {
+    this.stride = undefined;
     this.cancelCurrent();
     this.cancelCurrent = () => {};
     this.releaseVideo();
@@ -225,6 +228,26 @@ export class PetPlayer {
     if (this.hasAction(action)) this.playWhenIdle("idle", action);
   }
 
+  /** 只有本次自动行进能循环。用播放对象区分同名点播和换装后重新编号的片段。 */
+  startStride(gait: Gait, left: boolean): StridePlayback | undefined {
+    if (!this.idleAvailable || !this.canPlayWhenIdle() || !this.chain || this.chain.current.actionId) return;
+    const playback = this.chain.play(gait);
+    if (!playback) return;
+    const stride = this.stride = { playback, left, ready: false };
+    this.automaticAction = "idle";
+    this.approachedAt = undefined;
+    this.render(playback);
+    const active = () => this.stride === stride && this.chain?.current === playback;
+    return {
+      status: () => !active() ? "stopped" : stride.ready ? "playing" : "loading",
+      stop: arrival => {
+        if (!active()) return;
+        if (arrival && this.idleAvailable && this.hasAction(arrival) && this.playWhenIdle("idle", arrival)) return;
+        this.setState(this.latestState);
+      },
+    };
+  }
+
   playBubbleAction(...choices: string[]): void {
     const cheer = this.character.cheer;
     const preferred = choices.includes(cheer) && this.hasAction(cheer) ? cheer : choices.find(id => this.hasAction(id));
@@ -306,6 +329,7 @@ export class PetPlayer {
 
   private render(playback: Playback): void {
     if (!this.visible) return;
+    if (this.stride?.playback !== playback) this.stride = undefined;
     this.cancelCurrent();
     this.cancelCurrent = () => {};
     const clip = this.pack?.clips[playback.clipId];
@@ -322,6 +346,7 @@ export class PetPlayer {
 
   private renderSource(playback: Playback, sources: ClipSource[], index: number): void {
     if (!this.chain || this.chain.current.id !== playback.id) return;
+    if (this.stride) this.stride.ready = false;
     this.cancelCurrent();
     this.cancelCurrent = () => {};
     const source = sources[index];
@@ -378,6 +403,7 @@ export class PetPlayer {
       video.onended = null;
       video.onerror = null;
       video.onloadedmetadata = null;
+      video.loop = false;
       video.pause();
     };
     void this.cache.get(source).then(
@@ -392,12 +418,15 @@ export class PetPlayer {
           if (!withinPixelBudget(video.videoWidth, video.videoHeight) ||
               !Number.isFinite(video.duration) || video.duration <= 0) { fail(); return; }
           video.currentTime = 0;
+          video.loop = !!this.stride;
           void video.play().then(() => {
             if (settled) return;
             window.clearTimeout(startTimer);
             // 获得第一帧再暂停。手动点播仍完整播放，结束后回到当前状态静帧。
             if (this.reducedMotion && !playback.actionId) video.pause();
+            video.className = this.stride?.left ? "pet-media facing-left" : "pet-media";
             if (video.parentElement !== this.container) this.container.replaceChildren(video);
+            if (this.stride) this.stride.ready = true;
             this.onRecovered();
           }).catch(fail);
         };
@@ -416,7 +445,7 @@ export class PetPlayer {
     retry: () => void,
   ): void {
     const frameWindow = document.createElement("div");
-    frameWindow.className = "sprite-frame";
+    frameWindow.className = this.stride?.left ? "sprite-frame facing-left" : "sprite-frame";
     const strip = document.createElement("img");
     strip.className = "sprite-strip";
     strip.draggable = false;
@@ -442,13 +471,14 @@ export class PetPlayer {
       if (strip.naturalWidth !== source.frameCount * source.frameWidth ||
           strip.naturalHeight !== source.frameHeight) { fail(); return; }
       this.container.replaceChildren(frameWindow);
+      if (this.stride) this.stride.ready = true;
       this.onRecovered();
-      if (this.reducedMotion && !playback.actionId) return;
+      if (settled || (this.reducedMotion && !playback.actionId)) return;
       interval = window.setInterval(() => {
         frame += 1;
         if (frame >= source.frameCount) {
-          finish();
-          return;
+          if (!this.stride) { finish(); return; }
+          frame = 0;
         }
         strip.style.transform = `translateX(-${(frame * 100) / source.frameCount}%)`;
       }, 1000 / source.framesPerSecond);
@@ -494,7 +524,7 @@ export class PetPlayer {
     // 只在切换片段时复制当前显示尺寸的一帧，继续复用唯一的视频解码器。
     const scale = Math.min(1, 384 / Math.max(video.videoWidth, video.videoHeight));
     const still = document.createElement("canvas");
-    still.className = "pet-media";
+    still.className = video.className;
     still.width = Math.max(1, Math.round(video.videoWidth * scale));
     still.height = Math.max(1, Math.round(video.videoHeight * scale));
     const context = still.getContext("2d");

@@ -57,6 +57,7 @@ export async function attachPetInteraction(
   let lastSent = 0;
   let cached: { media: HTMLVideoElement | HTMLImageElement; frame: string; mask: number[] } | undefined;
   let videoSource: string | undefined;
+  let facingLeft = false;
   const videoMasks = new Map<number, number[]>();
   let reported = false;
   const unavailable = (): void => { if (!reported) { reported = true; onUnavailable(); } };
@@ -83,6 +84,12 @@ export async function attachPetInteraction(
     const strip = pet.querySelector<HTMLImageElement>(".sprite-strip");
     const image = pet.querySelector<HTMLImageElement>("img.pet-media");
     const still = pet.querySelector<HTMLCanvasElement>("canvas.pet-media");
+    const mirror = (video ?? strip?.parentElement ?? still)?.className?.includes("facing-left") ?? false;
+    if (facingLeft !== mirror) {
+      facingLeft = mirror;
+      cached = undefined;
+      videoMasks.clear();
+    }
     // 只复用已解码且没有变化的帧。窗口几何、控件和原生租约仍独立更新。
     const picture = strip ?? image;
     const media = video ?? picture;
@@ -106,7 +113,8 @@ export async function attachPetInteraction(
     } else if (strip?.complete && strip.naturalWidth > 0) {
       const rect = strip.parentElement!.getBoundingClientRect();
       const full = strip.getBoundingClientRect();
-      const sourceX = (rect.left - full.left) / full.width * strip.naturalWidth;
+      const offset = facingLeft ? full.right - rect.right : rect.left - full.left;
+      const sourceX = offset / full.width * strip.naturalWidth;
       const sourceWidth = rect.width / full.width * strip.naturalWidth;
       context.drawImage(strip, sourceX, 0, sourceWidth, strip.naturalHeight, 0, 0, MASK_SIZE, MASK_SIZE);
     } else if (image?.complete && image.naturalWidth > 0) {
@@ -116,7 +124,7 @@ export async function attachPetInteraction(
       const fit = containRect(MASK_SIZE, MASK_SIZE, still.width, still.height);
       context.drawImage(still, fit.left, fit.top, fit.width, fit.height);
     }
-    const mask = packAlphaMask(context.getImageData(0, 0, MASK_SIZE, MASK_SIZE).data);
+    const mask = packAlphaMask(context.getImageData(0, 0, MASK_SIZE, MASK_SIZE).data, facingLeft);
     if (media && frame !== undefined) cached = { media, frame, mask };
     // 仍用原视频绘制，避免 VideoFrame 的缩放改变透明边缘。跨帧的读回不写入缓存。
     if (video && timestamp !== undefined && videoMasks.size < MAX_VIDEO_MASKS && frameTimestamp(video) === timestamp) {

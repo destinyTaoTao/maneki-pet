@@ -183,6 +183,8 @@ const roaming = hasDesktopScene() ? new DesktopMotion({
   scene: () => desktopScene(),
   move: ({ x, y }, mode) => invoke<boolean>("move_pet", { x, y, mode }),
   animate: mode => player.travel(mode),
+  startStride: (gait, left) => player.startStride(gait, left),
+  random: Math.random,
   frame: run => window.requestAnimationFrame(run),
   cancel: id => window.cancelAnimationFrame(id),
   now: () => performance.now(),
@@ -693,8 +695,8 @@ if (isTauriRuntime()) {
     if (!status.inert && status.dataset.visible === "true" && status.dataset.interactive === "true") regions.push(status);
     return regions;
   }, showQuickMenu, () => showBubble(uiText.interactionUnavailable), nearby => {
-    player.setNearby(nearby);
     roaming?.approach(nearby);
+    player.setNearby(nearby);
   })
     .then((bridge) => {
       if (pageClosed) { bridge.dispose(); return; }

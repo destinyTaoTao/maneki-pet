@@ -53,6 +53,26 @@ describe("pet interaction native bridge", () => {
   });
   afterEach(() => { interaction?.dispose(); interaction = undefined; vi.unstubAllGlobals(); });
 
+  it("向左时镜像轮廓，精灵条仍裁取同一帧，换向后丢弃缓存", async () => {
+    const drawImage = vi.fn();
+    Object.assign(context, { drawImage });
+    const data = new Uint8ClampedArray(MASK_SIZE * MASK_SIZE * 4);
+    data[3] = 255;
+    context.getImageData.mockReturnValue({ data });
+    const parent = { className: "sprite-frame facing-left", getBoundingClientRect: () => ({ left: 10, right: 110, width: 100 }) };
+    const strip = { parentElement: parent, currentSrc: "blob:steps", style: { transform: "translateX(-25%)" },
+      complete: true, naturalWidth: 768, naturalHeight: 192,
+      getBoundingClientRect: () => ({ left: -190, right: 210, width: 400 }) };
+    Object.assign(pet, { querySelector: (selector: string) => selector === ".sprite-strip" ? strip : null });
+    interaction = await attach(); await settle();
+    expect(drawImage.mock.calls[0]?.slice(1, 5)).toEqual([192, 0, 192, 192]);
+    expect(lastMap().mask[MASK_SIZE / 8 - 1]).toBe(128);
+    expect(lastMap().mask[0]).toBe(0);
+    parent.className = "sprite-frame";
+    timer(); await settle();
+    expect(lastMap().mask[0]).toBe(1);
+  });
+
   it("releases a lost pointer capture and ignores a different pointer release", async () => {
     interaction = await attach(); await settle();
     pointer("pointerdown", 7); await settle(); expect(lastMap().pressed).toBe(true);

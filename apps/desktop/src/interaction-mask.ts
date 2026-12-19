@@ -9,10 +9,12 @@ export interface InteractionRect {
 }
 
 /** 只保存小尺寸 alpha 位图，不保存色彩或额外的媒体解码副本。 */
-export function packAlphaMask(rgba: Uint8ClampedArray): number[] {
+export function packAlphaMask(rgba: Uint8ClampedArray, facingLeft = false): number[] {
   const bits = new Array<number>(Math.ceil(rgba.length / 4 / 8)).fill(0);
   for (let index = 0; index < rgba.length / 4; index += 1) {
-    if ((rgba[index * 4 + 3] ?? 0) >= 16) bits[index >> 3]! |= 1 << (index & 7);
+    if ((rgba[index * 4 + 3] ?? 0) < 16) continue;
+    const pixel = facingLeft ? index + MASK_SIZE - 1 - 2 * (index % MASK_SIZE) : index;
+    bits[pixel >> 3]! |= 1 << (pixel & 7);
   }
   return bits;
 }

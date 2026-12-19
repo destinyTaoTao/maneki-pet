@@ -155,6 +155,7 @@ function setupVideo() {
   vi.useFakeTimers();
   const video = {
     parentElement: null as HTMLElement | null,
+    className: "", loop: false,
     onloadedmetadata: null as (() => void) | null,
     src: "", currentSrc: "", readyState: 0, duration: 5, videoWidth: 384, videoHeight: 384,
     canPlayType: () => "probably",
@@ -175,7 +176,7 @@ function setupVideo() {
   }) };
   const player = new PetPlayer(container as unknown as HTMLElement, onFallback, onRestricted, onRecovered);
   const videoPack: PetPack = {
-    ...pack,
+    ...packWithActions("wave", "walk", "run", "scout", "skip"),
     clips: {
       idle: { sources: [{ renderer: "video-alpha", mimeType: "video/webm", path: "assets/idle.webm" }] },
       wave: { sources: [{ renderer: "video-alpha", mimeType: "video/webm", path: "assets/wave.webm" }] },
@@ -185,6 +186,89 @@ function setupVideo() {
   player.loadPack(videoPack, "fixture", manifest);
   return { player, video, onFallback, onRestricted, onRecovered, container, still };
 }
+
+it("自动步态等到视频可播才放行，循环复用同一解码器，被手动同名点播替换后不再镜像或循环", async () => {
+  const { player, video } = setupVideo();
+  try {
+    expect(player.startStride("walk", false)).toBeUndefined();
+    player.setIdleAvailable(true);
+    const walk = player.startStride("walk", true)!;
+    expect(walk.status()).toBe("loading");
+    expect(player.startStride("run", false)).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(0);
+    video.currentSrc = video.src;
+    video.readyState = 4;
+    video.onloadedmetadata?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(walk.status()).toBe("playing");
+    expect(video.loop).toBe(true);
+    expect(video.className).toContain("facing-left");
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(video.play).toHaveBeenCalledOnce();
+    player.playAction("walk");
+    expect(walk.status()).toBe("stopped");
+    walk.stop("skip");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(video.loop).toBe(false);
+    expect(video.className).toBe("pet-media");
+    expect(player.startStride("run", false)).toBeUndefined();
+  } finally { player.dispose(); }
+});
+
+it("所有步态素材失效时撤回移动许可并恢复正常状态", async () => {
+  const { player, onRestricted } = setupVideo();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    player.setIdleAvailable(true);
+    vi.mocked(media.readMedia).mockResolvedValueOnce(new ArrayBuffer(1));
+    const run = player.startStride("run", false)!;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onRestricted).toHaveBeenCalledOnce();
+    expect(run.status()).toBe("stopped");
+    expect(media.readMedia).toHaveBeenLastCalledWith("/packs/fixture/assets/idle.webm", 8, expect.any(AbortSignal));
+  } finally { player.dispose(); }
+});
+
+it("透明视频不可用时，精灵条首帧解码后才移动，循环结束收步立即释放计时器", async () => {
+  const { player, video } = setupVideo();
+  const strip = { naturalWidth: 4, naturalHeight: 1, style: { transform: "" }, src: "",
+    onload: null as (() => void) | null, removeAttribute: vi.fn() };
+  const frame = { append: vi.fn(), className: "" };
+  vi.stubGlobal("document", { createElement: (tag: string) => tag === "img" ? strip : frame });
+  vi.stubGlobal("window", { setTimeout, clearTimeout, setInterval, clearInterval });
+  const source = { renderer: "spritesheet", path: "assets/walk.png", mimeType: "image/png",
+    frameWidth: 1, frameHeight: 1, framesPerSecond: 10, frameCount: 4 } as const;
+  const bytes = new Uint8Array(24);
+  bytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+  bytes.set(new TextEncoder().encode("IHDR"), 12);
+  bytes[19] = 4;
+  bytes[23] = 1;
+  vi.mocked(media.readMedia).mockResolvedValue(bytes.buffer);
+  video.canPlayType = () => "";
+  try {
+    const fixture = structuredClone(packWithActions("walk"));
+    fixture.clips.wave = { sources: [
+      { renderer: "video-alpha", path: "assets/wave.webm", mimeType: "video/webm" }, source,
+    ] };
+    player.loadPack(fixture, "fixture", { ...manifest, files: [
+      { path: source.path, bytes: 24, sha256: "0".repeat(64) },
+    ] });
+    player.setIdleAvailable(true);
+    const walk = player.startStride("walk", true)!;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(walk.status()).toBe("loading");
+    expect(strip.src).toBe("blob:fixture");
+    strip.onload?.();
+    expect(walk.status()).toBe("playing");
+    expect(frame.className).toContain("facing-left");
+    await vi.advanceTimersByTimeAsync(900);
+    expect(strip.style.transform).toBe("translateX(-25%)");
+    expect(walk.status()).toBe("playing");
+    walk.stop();
+    expect(walk.status()).toBe("stopped");
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { player.dispose(); }
+});
 
 it("动作切换时保留上一帧直到下一段能够播放", async () => {
   const { player, video, container, still } = setupVideo();

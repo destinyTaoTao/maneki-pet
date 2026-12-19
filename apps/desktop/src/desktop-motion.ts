@@ -1,12 +1,15 @@
 import type { DesktopScene } from "./desktop-scene.js";
-import { home, isMotionMode, travel, type MotionMode, type Travel } from "./desktop-physics.js";
+import { destination, home, isMotionMode, limits, travel, type MotionMode, type Travel } from "./desktop-physics.js";
 import type { Point } from "./fling.js";
+import { planRoam, stride, type Gait, type RoamLeg, type StridePlayback } from "./roam.js";
 
 interface MotionEnvironment {
   scene(): Promise<DesktopScene>;
   move(position: Point, mode: "travel" | "peek" | "recover"): Promise<boolean>;
   storage: Pick<Storage, "getItem" | "setItem">;
   animate(mode: Travel): void;
+  startStride(gait: Gait, left: boolean): StridePlayback | undefined;
+  random(): number;
   frame(run: FrameRequestCallback): number;
   cancel(id: number): void;
   now(): number;
@@ -33,6 +36,8 @@ export class DesktopMotion implements MotionPreference {
   private writing: Promise<boolean> | undefined;
   private running = false;
   private peeked = false;
+  private playback: StridePlayback | undefined;
+  private lastGait: Gait | undefined;
 
   constructor(private readonly env: MotionEnvironment) {
     try {
@@ -45,6 +50,7 @@ export class DesktopMotion implements MotionPreference {
     if (!isMotionMode(mode) || mode === this.mode || this.disposed) return;
     this.pause();
     this.mode = mode;
+    this.lastGait = undefined;
     this.next = 0;
     try { this.env.storage.setItem(key, mode); } catch { /* 本次运行有效。 */ }
     if (this.peeked) void this.recover();
@@ -78,7 +84,7 @@ export class DesktopMotion implements MotionPreference {
     if (velocity) this.peeked = false;
     if (!this.enabled || !velocity) {
       if (this.peeked || velocity) void this.recover();
-    } else if (this.mode === "peek") {
+    } else if (this.mode === "peek" || this.mode === "roam") {
       this.next = this.env.now() + 8000;
       void this.recover(false);
     } else {
@@ -93,6 +99,8 @@ export class DesktopMotion implements MotionPreference {
     if (this.frameId !== undefined) this.env.cancel(this.frameId);
     this.frameId = undefined;
     this.running = false;
+    this.playback?.stop();
+    this.playback = undefined;
   }
   private async write(position: Point, mode: "travel" | "peek" | "recover") {
     const request = this.writing = this.env.move(position, mode).catch(() => false);
@@ -126,30 +134,55 @@ export class DesktopMotion implements MotionPreference {
         (!velocity && (this.nearby || this.peeked || this.env.now() < this.next))) return;
     const epoch = ++this.epoch;
     this.running = true;
-    const stop = () => {
+    let leg: RoamLeg | undefined;
+    const stop = (arrived = false) => {
       if (epoch !== this.epoch) return;
       this.running = false;
-      this.next = this.env.now() + (mode === "patrol" ? 12_000 : mode === "bounce" ? 8000 : 1500);
+      if (arrived && mode === "roam") this.lastGait = leg?.gait;
+      this.next = this.env.now() + (leg?.restMs ?? (mode === "patrol" ? 12_000 : mode === "bounce" ? 8000 : 1500));
+      this.playback?.stop(arrived ? leg?.arrival : undefined);
+      this.playback = undefined;
     };
     let scene: DesktopScene;
     try { scene = await this.env.scene(); }
     catch { stop(); return; }
     if (this.epoch !== epoch) return;
     if (scene.fullscreen) { stop(); return; }
-    const step = travel(mode, scene, this.direction, velocity ?? still);
+    let step: ReturnType<typeof travel>;
+    if (mode === "roam" || (mode === "patrol" && scene.window.y === limits(scene).bottom)) {
+      leg = mode === "roam" ? planRoam(scene, this.lastGait, this.env.random) : {
+        target: destination("patrol", scene, this.direction), gait: "walk", restMs: 12_000,
+      };
+      if (!leg || same(leg.target, scene.window)) { stop(); return; }
+      this.playback = this.env.startStride(leg.gait, leg.target.x < scene.window.x);
+      if (!this.playback) { stop(); return; }
+      step = stride(scene, leg.target, leg.gait);
+    } else {
+      step = travel(mode, scene, this.direction, velocity ?? still);
+    }
     let last: Point = scene.window;
     let previous = this.env.now();
+    let loading = 0;
     let started = false;
     const frame = async (now: number) => {
       if (epoch !== this.epoch) return;
       this.frameId = undefined;
       if (now - previous > 500) { stop(); return; }
+      const status = this.playback?.status();
+      if (status === "stopped") { stop(); return; }
+      if (status === "loading") {
+        loading += now - previous;
+        if (loading > 8000) { stop(); return; }
+        previous = now;
+        this.frameId = this.env.frame(frame);
+        return;
+      }
       const { position, done } = step(now - previous);
       previous = now;
       if (!same(position, last)) {
         if (!started) {
           started = true;
-          this.env.animate(mode);
+          if (!leg && mode !== "roam") this.env.animate(mode);
           if (mode === "peek") this.peeked = true;
         }
         const moved = await this.write(position, mode === "peek" ? "peek" : "travel");
@@ -163,7 +196,7 @@ export class DesktopMotion implements MotionPreference {
       }
       if (done) {
         if (mode === "patrol" && last.x !== scene.window.x) this.direction = last.x > scene.window.x ? -1 : 1;
-        stop();
+        stop(true);
       } else this.frameId = this.env.frame(frame);
     };
     this.frameId = this.env.frame(frame);

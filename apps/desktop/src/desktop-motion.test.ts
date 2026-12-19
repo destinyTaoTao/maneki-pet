@@ -3,6 +3,7 @@ import { DesktopMotion } from "./desktop-motion.js";
 import { destination, falling, home, travel, type MotionMode } from "./desktop-physics.js";
 import type { DesktopScene } from "./desktop-scene.js";
 import type { Point } from "./fling.js";
+import type { StridePlayback } from "./roam.js";
 
 const initial = (): DesktopScene => ({
   window: { x: -900, y: 15, width: 450, height: 540 },
@@ -62,8 +63,11 @@ function setup(saved: string | null) {
   const move = vi.fn(async (point: Point, _mode: string) => { Object.assign(scene.window, point); return true; });
   const storage = { getItem: () => saved, setItem: vi.fn() };
   const animate = vi.fn();
+  const stop = vi.fn();
+  const status = vi.fn<() => "loading" | "playing" | "stopped">(() => "playing");
+  const startStride = vi.fn<() => StridePlayback | undefined>(() => ({ status, stop }));
   const motion = new DesktopMotion({
-    now: () => time, scene: read, move, storage, animate,
+    now: () => time, scene: read, move, storage, animate, startStride, random: () => .75,
     frame: run => { frames.set(++serial, run); return serial; },
     cancel: id => { frames.delete(id); },
   });
@@ -79,8 +83,99 @@ function setup(saved: string | null) {
     for (let i = 0; i < 400 && frames.size; i++) await frame();
     expect(frames.size).toBe(0);
   }
-  return { scene, motion, move, read, storage, frame, frames, finish, animate };
+  return { scene, motion, move, read, storage, frame, frames, finish, animate, startStride, status, stop };
 }
+
+it("漫游只在首帧就绪后移动，抵达后休息，换方向和步态时重新读取场景", async () => {
+  const f = setup("roam");
+  f.status.mockReturnValue("loading");
+  await f.motion.tick();
+  await f.frame(100);
+  await f.frame(100);
+  expect(f.startStride).toHaveBeenCalledWith("walk", false);
+  expect(f.move).not.toHaveBeenCalled();
+  f.status.mockReturnValue("playing");
+  await f.finish();
+  expect(f.move).toHaveBeenCalled();
+  expect(f.move.mock.calls.every(([, mode]) => mode === "travel")).toBe(true);
+  expect(f.stop).toHaveBeenLastCalledWith("scout");
+  expect(f.scene.window.x).toBeGreaterThan(-900);
+  expect(f.scene.window.y).toBeGreaterThan(15);
+  await f.motion.tick();
+  expect(f.read).toHaveBeenCalledOnce();
+  await f.frame(14_000);
+  await f.motion.tick();
+  expect(f.startStride).toHaveBeenLastCalledWith("run", true);
+  await f.finish();
+  expect(f.stop).toHaveBeenLastCalledWith("skip");
+  expect(f.stop).toHaveBeenCalledTimes(2);
+  expect(f.animate).not.toHaveBeenCalled();
+});
+
+it.each(["approach", "busy", "drag", "mode", "stalled", "refused", "lost", "dispose"])(
+  "漫游被 %s 打断时撤下步态，不补播到站动作", async cause => {
+    const f = setup("roam");
+    await f.motion.tick();
+    await f.frame(32);
+    expect(f.startStride).toHaveBeenCalledOnce();
+    if (cause === "approach") f.motion.approach(true);
+    if (cause === "busy") f.motion.setAvailable(false);
+    if (cause === "mode") f.motion.setMode("off");
+    if (cause === "lost") f.status.mockReturnValue("stopped");
+    if (cause === "refused") f.move.mockResolvedValueOnce(false);
+    if (cause === "dispose") f.motion.dispose();
+    if (cause === "drag") {
+      await f.motion.hold();
+      expect(f.motion.release({ x: 2, y: -1 })).toBe(true);
+      await settle();
+      await f.motion.tick();
+    }
+    await f.frame(cause === "stalled" ? 550 : 32);
+    expect(f.frames.size).toBe(0);
+    expect(f.stop).toHaveBeenCalledOnce();
+    expect(f.stop.mock.calls[0]?.[0]).toBeUndefined();
+    const count = f.move.mock.calls.length;
+    await f.frame(1000);
+    expect(f.move).toHaveBeenCalledTimes(count);
+    expect(f.startStride).toHaveBeenCalledOnce();
+  },
+);
+
+it("步态缺失或加载超时不会让窗口滑行或永久占用，前台全屏不发起播放", async () => {
+  const f = setup("roam");
+  f.scene.fullscreen = true;
+  await f.motion.tick();
+  expect(f.startStride).not.toHaveBeenCalled();
+  f.scene.fullscreen = false;
+  await f.frame(14_000);
+  f.startStride.mockImplementationOnce(() => undefined);
+  await f.motion.tick();
+  expect(f.frames.size).toBe(0);
+  await f.frame(14_000);
+  f.status.mockReturnValue("loading");
+  await f.motion.tick();
+  for (let i=0; i<120; i++) await f.frame(100);
+  expect(f.move).not.toHaveBeenCalled();
+  expect(f.frames.size).toBe(0);
+  expect(f.stop).toHaveBeenCalledOnce();
+});
+
+it("任务栏水平巡逻也用步态，落地时保留原有跳跃", async () => {
+  const f = setup("patrol");
+  await f.motion.tick();
+  await f.finish();
+  expect(f.animate).toHaveBeenCalledExactlyOnceWith("patrol");
+  await f.frame(15_000);
+  await f.motion.tick();
+  await f.finish();
+  expect(f.startStride).toHaveBeenCalledWith("walk", false);
+  expect(f.scene.window).toMatchObject({ x: -630, y: 537 });
+  await f.frame(15_000);
+  await f.motion.tick();
+  await f.finish();
+  expect(f.startStride).toHaveBeenLastCalledWith("walk", true);
+  expect(f.scene.window).toMatchObject({ x: -900, y: 537 });
+});
 
 it("只有选中的模式才会读取窗口，暂停、全屏、被抓取和销毁后不再推动桌宠", async () => {
   for (const value of [null, "unknown", "off"]) {

@@ -902,6 +902,7 @@ export function createAssistantPanel(
     perform,
     windows: hasDesktopScene(),
     travel: pet?.travel,
+    ...(standalone && { preview: appearanceBlock }),
   });
   function goBack(): void {
     if (fromBoard) {

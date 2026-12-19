@@ -38,6 +38,32 @@ function character(id: string, hour = 12) {
   return test;
 }
 
+it("收步动作只属于这一程，迟到的收步不能打断换装、待答或主动点播", () => {
+  const { player, current, finish } = setup("walk", "run", "scout", "skip");
+  player.setIdleAvailable(true);
+  const walk = player.startStride("walk", false)!;
+  expect(current().actionId).toBe("walk");
+  walk.stop("scout");
+  expect(current().actionId).toBe("scout");
+  finish();
+  expect(current().actionId).toBeUndefined();
+  const run = player.startStride("run", true)!;
+  player.setState("waiting_input");
+  run.stop("skip");
+  expect(current().actionId).toBeUndefined();
+  expect(player.startStride("walk", true)).toBeUndefined();
+  player.setState("idle");
+  const old = player.startStride("walk", true)!;
+  player.loadPack(fixture("walk", "skip"), "other", manifest);
+  const next = player.startStride("walk", true)!;
+  old.stop("skip");
+  expect(current().actionId).toBe("walk");
+  expect(next.status()).toBe("loading");
+  player.setIdleAvailable(false);
+  expect(next.status()).toBe("stopped");
+  expect(current().actionId).toBeUndefined();
+});
+
 it.each([
   ["starlight-neko", 95, "stretch", "wave", "finger-heart", "clap"],
   ["custom-pack", 90, "stretch", undefined, "click-response", "clap"],

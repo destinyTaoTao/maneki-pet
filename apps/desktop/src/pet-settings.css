@@ -274,7 +274,7 @@
   margin: 0;
   border: none;
   background: transparent;
-  padding: 7px 16px;
+  padding: 7px clamp(8px, 3.8vw, 16px);
   border-radius: 20px;
   font-weight: 600;
   white-space: nowrap;

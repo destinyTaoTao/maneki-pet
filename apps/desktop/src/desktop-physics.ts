@@ -1,9 +1,9 @@
 import type { DesktopScene } from "./desktop-scene.js";
 import type { Point } from "./fling.js";
 
-export const desktopMotionModes = ["off", "bounce", "patrol", "peek", "perch"] as const;
+export const desktopMotionModes = ["off", "roam", "bounce", "patrol", "peek", "perch"] as const;
 export type MotionMode = typeof desktopMotionModes[number];
-export type Travel = Exclude<MotionMode, "off">;
+export type Travel = Exclude<MotionMode, "off" | "roam">;
 export function isMotionMode(value: unknown): value is MotionMode {
   return desktopMotionModes.some(mode => mode === value);
 }
@@ -92,16 +92,14 @@ export function travel(mode: Travel, scene: DesktopScene, direction: number, vel
   const target = destination(mode, scene, direction);
   const { x, y } = scene.window;
   const dx = target.x - x, dy = target.y - y;
-  const patrol = mode === "patrol" && !dy;
   const distance = Math.hypot(dx, dy) / scene.scale;
-  const duration = distance === 0 ? 0 : clamp(distance * (patrol ? 10 : 2.5), 320, patrol ? 2300 : 1800);
+  const duration = distance === 0 ? 0 : clamp(distance * 2.5, 320, 1800);
   let time = 0;
   return (dt: number) => {
     time += clamp(dt, 0, 64);
     if (time >= duration) return { position: target, done: true };
     const t = time / duration;
     const eased = t * t * (3 - 2 * t);
-    const lift = patrol ? 8 * scene.scale * Math.abs(Math.sin(Math.PI * 4 * t)) : 0;
-    return { position: at({ x: x + dx * eased, y: y + dy * eased - lift }), done: false };
+    return { position: at({ x: x + dx * eased, y: y + dy * eased }), done: false };
   };
 }
