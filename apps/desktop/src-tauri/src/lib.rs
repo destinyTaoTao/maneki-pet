@@ -3,6 +3,7 @@ mod assistant_entry;
 mod assistant_window;
 mod autostart;
 mod desktop_credential;
+mod hotkey;
 mod interaction;
 mod session_return;
 mod companion_power;
@@ -367,6 +368,7 @@ pub fn run() {
                 })
                 .build(app)?;
             interaction::start(app.handle().clone());
+            app.manage(hotkey::GlobalHotkey::start(app.handle().clone()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -379,6 +381,8 @@ pub fn run() {
             assistant_control::bot_mcp_config,
             session_return::can_return_to_codex,
             session_return::return_to_codex,
+            session_return::can_focus_host_window,
+            session_return::focus_host_window,
             runtime_info,
             companion_window_visible,
             companion_power::companion_power_generation,

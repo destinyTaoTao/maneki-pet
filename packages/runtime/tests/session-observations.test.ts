@@ -493,3 +493,26 @@ it("展示摘要不会改变取消语义，关停标记受宿主和阶段约束�
   expect(feed.reportEvent("owner", end)).not.toHaveProperty("eventKind");
   expect(feed.snapshot()[0]?.sessions[0]).not.toHaveProperty("eventKind");
 });
+
+it("内存态 focusHint 校验严格、跨事件沿用且不暴露给外部简报", () => {
+  const { feed, advance } = setup();
+  const base = { ...wait, host: "claude-code" as const };
+  for (const bad of [
+    {},
+    { pid: 0 },
+    { pid: -1 },
+    { pid: 1.5 },
+    { app: "chrome" },
+    { pid: 123, extra: "nope" },
+    "windows-terminal",
+  ]) {
+    expect(() => feed.reportEvent("owner", { ...base, focusHint: bad })).toThrow("observation_report_invalid");
+  }
+  feed.reportEvent("owner", { ...base, focusHint: { pid: 4321, app: "windows-terminal" } });
+  expect(feed.snapshot()[0]?.sessions[0]?.focusHint).toEqual({ pid: 4321, app: "windows-terminal" });
+  expect(feed.briefing().waiting[0]).not.toHaveProperty("focusHint");
+
+  advance(10);
+  feed.reportEvent("owner", { ...base, phase: "working", summary: "执行工具中" });
+  expect(feed.snapshot()[0]?.sessions[0]?.focusHint).toEqual({ pid: 4321, app: "windows-terminal" });
+});

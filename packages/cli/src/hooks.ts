@@ -3,11 +3,14 @@ import { basename } from "node:path";
 import { parseArgs } from "node:util";
 import {
   hookHosts,
+  isFocusHintPid,
   observationHosts,
   isHookHost,
   observationProjectParent,
   sessionPhases,
+  type FocusHintApp,
   type ObservationHost,
+  type SessionFocusHint,
   type SessionObservationEventInput,
   type SessionPhase,
 } from "@maneki-pet/core";
@@ -219,26 +222,58 @@ export function mapCodexHook(raw: Record<string, unknown>, now = Date.now()): Se
   };
 }
 
+/** 从本机短进程环境变量与父 PID 零开销采集内存态切窗线索，不启动子进程、不上报路径。 */
+export function detectFocusHint(
+  host: ObservationHost,
+  env: NodeJS.ProcessEnv = process.env,
+  ppid: number = process.ppid,
+): SessionFocusHint | undefined {
+  let app: FocusHintApp | undefined;
+  const termProgram = (env.TERM_PROGRAM ?? "").trim().toLowerCase();
+  if (host === "cursor" || env.CURSOR_TRACE_ID || env.CURSOR_CLI || termProgram === "cursor") {
+    app = "cursor";
+  } else if (env.WINDSURF_PID || termProgram === "windsurf") {
+    app = "windsurf";
+  } else if (termProgram === "vscode" || env.VSCODE_PID || env.VSCODE_IPC_HOOK_CLI) {
+    app = "vscode";
+  } else if (env.WT_SESSION) {
+    app = "windows-terminal";
+  } else if (host === "codex") {
+    app = "codex";
+  } else if (host === "dsh") {
+    app = "dsh";
+  } else if (termProgram || env.COMSPEC || env.PSModulePath || env.SHELL) {
+    app = "terminal";
+  }
+  const pid = isFocusHintPid(ppid) ? ppid : undefined;
+  if (!app && pid === undefined) return undefined;
+  return { ...(pid !== undefined ? { pid } : {}), ...(app ? { app } : {}) };
+}
+
 export async function reportHookSession(
   client: Pick<ManekiClient, "reportSession">,
   event: SessionObservationEventInput,
   cwd: unknown,
   signal?: AbortSignal,
-): Promise<void> {
+  focusHint?: SessionFocusHint,
+) {
   const projectParent = observationProjectParent(cwd);
-  if (projectParent || event.eventKind) {
+  const resolvedHint = focusHint ?? event.focusHint;
+  if (projectParent || event.eventKind || resolvedHint) {
     try {
-      await client.reportSession({ ...event, ...(projectParent ? { projectParent } : {}) }, signal);
-      return;
+      return await client.reportSession({
+        ...event,
+        ...(projectParent ? { projectParent } : {}),
+        ...(resolvedHint ? { focusHint: resolvedHint } : {}),
+      }, signal);
     } catch (error) {
       if (!(error instanceof ManekiClientError) || error.status !== 400) throw error;
       // 旧 Runtime 严格拒绝未知字段，仅再发送一次基础事件。
-      const { eventKind: _kind, projectParent: _parent, ...legacy } = event;
-      await client.reportSession(legacy, signal);
-      return;
+      const { eventKind: _kind, projectParent: _parent, focusHint: _hint, ...legacy } = event;
+      return client.reportSession(legacy, signal);
     }
   }
-  await client.reportSession(event, signal);
+  return client.reportSession(event, signal);
 }
 
 /**
@@ -288,7 +323,13 @@ export async function runHookCommand(argv: string[]): Promise<void> {
     if (!event) return;
     failure = "report_failed";
     const client = createCliClient({ tokenFile, timeoutMs: HOOK_TIMEOUT_MS });
-    await reportHookSession(client, event, target === "cursor" ? cursorWorkspaceRoot(raw) : raw.cwd);
+    await reportHookSession(
+      client,
+      event,
+      target === "cursor" ? cursorWorkspaceRoot(raw) : raw.cwd,
+      undefined,
+      detectFocusHint(target),
+    );
   } catch {
     await recordHookDrop(target, failure);
   } finally {
@@ -324,13 +365,15 @@ export async function runReportCommand(argv: string[]): Promise<void> {
   }
   const projectName = values.project?.trim() || projectFromCwd(process.cwd());
   const summary = cleanText(values.summary);
+  const focusHint = detectFocusHint(host);
   const client = createCliClient();
-  const result = await client.reportSession({
+  const result = await reportHookSession(client, {
     host,
     sessionId: values.session,
     projectName,
     phase,
     ...(summary ? { summary } : {}),
-  });
+    ...(focusHint ? { focusHint } : {}),
+  }, undefined);
   process.stdout.write(`${JSON.stringify({ accepted: true, session: result })}\n`);
 }

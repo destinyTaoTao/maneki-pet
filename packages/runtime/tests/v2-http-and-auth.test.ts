@@ -64,9 +64,10 @@ describe("Maneki v2 HTTP 鉴权、表达与守夜接口", () => {
     const report = await fetch(`${base}/v1/observations/event`, {
       method: "POST",
       headers: { authorization: `Bearer ${watcher.token}`, "content-type": "application/json" },
-      body: JSON.stringify({ host: "claude-code", sessionId: "s1", projectName: "maneki-pet", phase: "waiting_input" }),
+      body: JSON.stringify({ host: "claude-code", sessionId: "s1", projectName: "maneki-pet", phase: "waiting_input", focusHint: { app: "vscode", pid: 4321 } }),
     });
     expect(report.status).toBe(202);
+    expect(await report.json()).not.toHaveProperty("session.focusHint");
     expect((await fetch(`${base}/v1/briefing`, { headers: { authorization: `Bearer ${watcher.token}` } })).status).toBe(403);
     expect(
       (await fetch(`${base}/v1/expressions/say`, {

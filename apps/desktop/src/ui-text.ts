@@ -12,6 +12,7 @@ export const uiText = {
   waitingFallback: (project: string) => `${project} 等你回应`,
   otherWaiting: (count: number) => `另有 ${count} 项待答`,
   viewWaiting: "查看这条待答",
+  focusHost: (host: string) => `切回 ${host}`,
   answerInCodex: "去 Codex 回应",
   openWatchdog: "打开守夜看板",
   overview: "会话概览",

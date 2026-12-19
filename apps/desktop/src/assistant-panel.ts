@@ -9,7 +9,10 @@ import type { MusicDance } from "./music-dance.js";
 import { sessionBoard, sessionLocation } from "./session-board.js";
 import * as runtime from "./runtime-client.js";
 import { isTauriRuntime } from "./window-drag.js";
-import { canReturnToCodex, isCodexSession, returnToCodex, findCurrentSession, type SessionTarget } from "./session-return.js";
+import {
+  canFocusHostWindow, canReturnToCodex, createSessionActions, findCurrentSession,
+  isCodexSession, sessionTarget, type SessionTarget,
+} from "./session-return.js";
 import { observationHostLabel, sessionPhaseText } from "@maneki-pet/core";
 import { button, el, syncChildren } from "./panel-elements.js";
 import { createHostConnections } from "./host-connections.js";
@@ -88,6 +91,8 @@ export function createAssistantPanel(
   let unavailable = false;
   let clientsGeneration = 0;
   let codexReturnAvailable = false;
+  let hostFocusAvailable = false;
+  let cardNavigation = 0;
   let selectedWait: SessionTarget | undefined;
   let focusRequested: "primary" | "copy" | undefined;
   let otherSessions: HTMLDetailsElement | undefined;
@@ -123,6 +128,16 @@ export function createAssistantPanel(
     onReady: ready => companion.onReady(ready),
   });
   const { connect } = connection;
+  const sessionActions = createSessionActions(async (signal, valid) => {
+    signal?.throwIfAborted();
+    await connect(true);
+    signal?.throwIfAborted();
+    if (valid && !valid()) return [];
+    const current = await assistantCall<AssistantSnapshot>(
+      connection.token!, "/snapshot", undefined, "GET", signal ? { signal } : {},
+    );
+    return current.observations ?? [];
+  }, () => snapshotRevision, () => disposed);
 
   const header = el("header");
   const heading = el("strong", t.title);
@@ -610,6 +625,7 @@ export function createAssistantPanel(
       if (summary.textContent !== label) summary.textContent = label;
       others.push(summary);
     } else otherSessions = undefined;
+    const boardVisible = () => !host.hidden && tab === "sessions";
     for (const row of visible) {
       const { source, session, host } = row;
       const { clientId, sourceId } = source;
@@ -617,10 +633,11 @@ export function createAssistantPanel(
       const old = prior.get(key);
       const dest = otherSessions && session !== selected ? others : content;
       const canReturn = source.connected && codexReturnAvailable && isCodexSession(host, session.sessionId);
+      const canFocus = source.connected && hostFocusAvailable && row.rank <= 1;
       const location = sessionLocation(row, rows);
       // 包含操作所用的序号和选择标识。来源、轮次、分组或位置变化时不能沿用旧按钮闭包。
       const signature = JSON.stringify([dest === others, dest.length, session === selected, source.connected,
-        canReturn, session]);
+        canReturn, canFocus, session]);
       if (old?.signature === signature) {
         old.updateLocation(location);
         sessionControls.set(key, old);
@@ -684,13 +701,25 @@ export function createAssistantPanel(
         });
         return control;
       }
-      const primary = canReturn ? button(t.returnToCodex, () => void perform(async () => {
-        try { await returnToCodex(session.sessionId); }
-        catch {
-          more.open = true;
-          copy.focus();
-          throw new AssistantClientError("session_return_failed");
+      const primary = canReturn || canFocus ? button(canReturn ? t.returnToCodex : t.focusHostWindow, () => void perform(async () => {
+        const request = ++cardNavigation;
+        const current = () => boardVisible() && request === cardNavigation && sessionControls.get(key)?.card === card;
+        try {
+          const ok = await sessionActions.returnIfCurrent(sessionTarget(row), current, {
+            codexAvailable: canReturn, hostFocusAvailable: canFocus,
+          });
+          if (ok || !current()) return;
+          await refresh("sessions");
+          if (!current()) {
+            if (request === cardNavigation && boardVisible()) notice.textContent = t.sessionChanged;
+            return;
+          }
+        } catch {
+          if (!current()) return;
         }
+        more.open = true;
+        copy.focus();
+        throw new AssistantClientError(canReturn ? "session_return_failed" : "host_focus_failed");
       })) : copy;
       primary.className = "session-primary";
       const actions = el("div");
@@ -703,7 +732,7 @@ export function createAssistantPanel(
       const more = el("details");
       more.open = old?.more.open ?? false;
       more.append(el("summary", t.moreActions));
-      if (canReturn) more.append(copy);
+      if (canReturn || canFocus) more.append(copy);
       const dismiss = observationButton(t.dismissObservation, "dismiss");
       more.append(dismiss);
       actions.append(more);
@@ -1139,23 +1168,7 @@ export function createAssistantPanel(
       await connect(true);
     },
     notify,
-    async readSessions(signal: AbortSignal) {
-      signal.throwIfAborted();
-      await connect(true);
-      signal.throwIfAborted();
-      const current = await assistantCall<AssistantSnapshot>(connection.token!, "/snapshot", undefined, "GET", { signal });
-      return current.observations ?? [];
-    },
-    async returnIfCurrent(target: SessionTarget, isCurrent = () => true): Promise<boolean> {
-      if (disposed || !isCurrent() || !isCodexSession(target.host, target.sessionId)) return false;
-      await connect(true);
-      if (disposed || !isCurrent()) return false;
-      const revision = snapshotRevision;
-      const current = await assistantCall<AssistantSnapshot>(connection.token!, "/snapshot");
-      if (disposed || !isCurrent() || revision !== snapshotRevision || !findCurrentSession(current.observations ?? [], target)) return false;
-      await returnToCodex(target.sessionId);
-      return true;
-    },
+    ...sessionActions,
     async open(target: AssistantTarget = "sessions", waiting?: SessionTarget, message?: string): Promise<void> {
       if (host.hidden) {
         snapshot = undefined;
@@ -1173,6 +1186,11 @@ export function createAssistantPanel(
         codexReturnAvailable = available;
         if (!host.hidden) renderSessions();
       }).catch(() => undefined);
+      void canFocusHostWindow().then(available => {
+        if (disposed || hostFocusAvailable === available) return;
+        hostFocusAvailable = available;
+        if (!host.hidden) renderSessions();
+      });
       appearance.hidden = false;
       if (target === "usage" || target === "codex-usage" || target === "claude-usage") {
         // 快捷菜单可能是首次打开助手，接上会话和提醒的实时更新。

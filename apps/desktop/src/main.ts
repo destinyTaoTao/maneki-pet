@@ -24,7 +24,7 @@ import { PetPlayer } from "./player.js";
 import { MusicDance } from "./music-dance.js";
 import { CompanionClient } from "./companion-client.js";
 import { bindCompanionInputFocus, canAnimateBubble, companionDisplayState, CompanionPresence } from "./companion-presence.js";
-import { canReturnToCodex, isCodexSession, waitingTarget, type SessionTarget } from "./session-return.js";
+import { canFocusHostWindow, canReturnToCodex, isCodexSession, waitingTarget, type SessionTarget } from "./session-return.js";
 import { createSessionOverview } from "./session-overview.js";
 import { WaitingNotices } from "./waiting-notices.js";
 import { CompanionBubble } from "./companion-bubble.js";
@@ -333,6 +333,7 @@ window.addEventListener("pagehide", () => runtimeDetails.disconnect(), { once: t
 const overview = createSessionOverview({
   read: assistantPanel.readSessions,
   canReturn: () => codexLinksAvailable,
+  canFocusHost: () => hostFocusAvailable,
   openBoard: () => void openAssistant().catch(() => showBubble(uiText.runtimeUnavailable)),
   locate: target => void locateSession(target),
   presented: targets => waitingNotices.presented(targets),
@@ -409,6 +410,7 @@ if (isTauriRuntime()) {
   const unavailable = () => showBubble(uiText.runtimeUnavailable);
   const openBoard = () => void openAssistant().catch(unavailable);
   // 先等原生监听注册完成，再取启动期间积压的打开请求，避免两条路径之间漏收。
+  void listen("maneki://focus-latest-waiting", () => void focusLatestWaiting());
   void listen("maneki://assistant-open", openBoard)
     .catch(unavailable)
     .then(() => invoke<boolean>("assistant_entry"))
@@ -657,22 +659,41 @@ function showFeedback(text:string):void {
   showBubble(text);
 }
 let codexLinksAvailable = false;
-if (isTauriRuntime()) void canReturnToCodex().then(available => { codexLinksAvailable = available; });
+let hostFocusAvailable = false;
+if (isTauriRuntime()) {
+  void canReturnToCodex().then(available => { codexLinksAvailable = available; });
+  void canFocusHostWindow().then(available => { hostFocusAvailable = available; });
+}
+
+const returnCapabilities = () => ({ codexAvailable: codexLinksAvailable, hostFocusAvailable });
 
 async function locateSession(target?: SessionTarget): Promise<void> {
   const request = navigation.begin();
   let message: string | undefined;
-  if (target && codexLinksAvailable && isCodexSession(target.host, target.sessionId)) {
+  const exact = target && codexLinksAvailable && isCodexSession(target.host, target.sessionId);
+  if (target && (exact || hostFocusAvailable)) {
     try {
-      if (await assistantPanel.returnIfCurrent(target, request.canReturn)) {
+      if (await assistantPanel.returnIfCurrent(target, request.canReturn, returnCapabilities())) {
         if (request.canReturn()) overview.close();
         return;
       }
+      message = exact ? assistantText.errors.session_return_failed : assistantText.errors.host_focus_failed;
     } catch {
-      message = assistantText.errors.session_return_failed;
+      message = assistantText.errors.runtime_unavailable;
     }
   }
   if (request.canOpenBoard()) await openAssistant("sessions", target, message).catch(() => showBubble(uiText.runtimeUnavailable));
+}
+
+async function focusLatestWaiting(): Promise<void> {
+  const request = navigation.begin();
+  try {
+    const result = await assistantPanel.focusLatestActionable(returnCapabilities(), request.canReturn);
+    if (result.focused) { overview.close(); return; }
+    if (request.canOpenBoard()) await openAssistant("sessions", result.target, result.target ? assistantText.errors.host_focus_failed : undefined);
+  } catch {
+    if (request.canOpenBoard()) await openAssistant().catch(() => showBubble(uiText.runtimeUnavailable));
+  }
 }
 
 // 心跳恢复同一待答时不会再招手。即便最后一次通知只含一项，也要能主动查看最新会话。
@@ -687,7 +708,9 @@ const waitingNotices = new WaitingNotices((event, count) => {
   const text = typeof summary === "string" && summary.trim() ? summary : uiText.waitingFallback(projectName);
   const shown = companionBubble?.showWaiting(event.eventId, text, {
     source,
-    label: direct ? uiText.answerInCodex : target ? uiText.viewWaiting : uiText.openWatchdog,
+    label: direct ? uiText.answerInCodex : target && hostFocusAvailable
+      ? uiText.focusHost(observationHostLabel[host as ObservationHost])
+      : target ? uiText.viewWaiting : uiText.openWatchdog,
     activate: () => {
       companionBubble?.dismiss(event.eventId);
       void locateSession(target);

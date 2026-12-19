@@ -463,6 +463,53 @@ it("大量已完成和离线记录不会挤走活跃会话，统计按截断前�
   } finally { panel.dispose(); }
 });
 
+it("切窗前重读轮次，新等待替换旧卡片时不切宿主也不确认", async () => {
+  invokeNative.mockImplementation(async command => command === "can_focus_host_window");
+  const reply = (selectionId: string) => ({ ...snapshot, observations: [{
+    host: "claude-code", clientId: "client", sourceId: "hook", connected: true,
+    sessions: [{ sessionId: "s1", selectionId, projectName: "river", phase: "waiting_input",
+      observedAt: 10, focusHint: { app: "vscode", pid: 123 } }],
+  }] });
+  call.mockResolvedValue(reply("previous"));
+  const { host, panel } = setup();
+  try {
+    await panel.open();
+    const primary = host.all().find(node => node.className === "session-primary")!;
+    expect(primary.textContent).toBe(t.focusHostWindow);
+    call.mockResolvedValue(reply("replacement"));
+    primary.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(host.all().some(node => node.textContent === t.sessionChanged)).toBe(true));
+    expect(invokeNative).not.toHaveBeenCalledWith("focus_host_window", expect.anything());
+    expect(local).not.toHaveBeenCalledWith("local-token", "/observations/ack", expect.anything());
+  } finally { panel.dispose(); }
+});
+
+it("快捷键只使用最新在线待答，读取过程中断线或取消不切窗", async () => {
+  const row = { projectName: "river", observedAt: 3, focusHint: { app: "vscode", pid: 123 } };
+  const result = { ...snapshot, observations: [
+    { clientId: "c", sourceId: "other", host: "cursor", connected: false,
+      sessions: [{ ...row, sessionId: "offline", phase: "waiting_input", observedAt: 99 }] },
+    { clientId: "c", sourceId: "hook", host: "claude-code", connected: true,
+      sessions: [{ ...row, sessionId: "working", phase: "working", observedAt: 6 },
+        { ...row, sessionId: "latest", phase: "waiting_input", selectionId: "round" }] },
+  ] };
+  const { panel } = setup();
+  const options = { codexAvailable: false, hostFocusAvailable: true };
+  try {
+    call.mockResolvedValue(result);
+    invokeNative.mockResolvedValue(true);
+    expect(await panel.focusLatestActionable(options)).toMatchObject({
+      focused: true, target: { sourceId: "hook", sessionId: "latest", selectionId: "round" },
+    });
+    expect(invokeNative).toHaveBeenLastCalledWith("focus_host_window",
+      { request: { host: "claude-code", projectName: "river", app: "vscode", pid: 123 } });
+    call.mockImplementationOnce(async () => { panel.notify("disconnected"); return result; });
+    expect((await panel.focusLatestActionable(options)).focused).toBe(false);
+    expect((await panel.focusLatestActionable(options, () => false)).focused).toBe(false);
+    expect(invokeNative.mock.calls.filter(([name]) => name === "focus_host_window")).toHaveLength(1);
+  } finally { panel.dispose(); }
+});
+
 it("只有可定位的 Codex 卡片在点击后交给宿主，保留等待状态", async () => {
   const id = "019deabc-0000-7000-abcd-000000000000";
   const sessions = (sessionId: string) => [{ sessionId, projectName: "project", phase: "waiting_input", observedAt: 123 }];

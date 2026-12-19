@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import {
   MAX_BRIEFING_ITEMS,
   MAX_PROJECT_PARENT_LENGTH,
+  isFocusHintApp,
+  isFocusHintPid,
   isObservationProjectParent,
   isObservationProjectName,
   observationHosts,
@@ -9,6 +11,7 @@ import {
   type ObservationHost,
   type ObservedSession,
   type PetState,
+  type SessionFocusHint,
   type SessionObservationSource,
   type SessionPhase,
   type WorkBriefing,
@@ -95,6 +98,27 @@ function sanitizeSummary(raw: unknown): string | undefined {
   return clean.slice(0, 120);
 }
 
+function parseFocusHint(raw: unknown): SessionFocusHint | undefined {
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return invalid();
+  const record = raw as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (key !== "pid" && key !== "app") return invalid();
+  }
+  let pid: number | undefined;
+  if (record.pid !== undefined) {
+    if (!isFocusHintPid(record.pid)) return invalid();
+    pid = record.pid;
+  }
+  let app: SessionFocusHint["app"];
+  if (record.app !== undefined) {
+    if (!isFocusHintApp(record.app)) return invalid();
+    app = record.app;
+  }
+  if (pid === undefined && app === undefined) return invalid();
+  return { ...(pid !== undefined ? { pid } : {}), ...(app ? { app } : {}) };
+}
+
 /**
  * 跨宿主有界会话观察表：
  * - snapshot 模式：面向 dsh 等常驻插件（15 秒心跳租约 + 单调序号）
@@ -151,7 +175,10 @@ export class SessionObservations {
     const rows: ObservedSession[] = [];
     const ids = new Set<string>();
     for (const row of sessions) {
-      const item = validateObject(row, {
+      if (!row || typeof row !== "object" || Array.isArray(row)) return invalid();
+      const { focusHint: rawFocusHint, ...rowFields } = row as Record<string, unknown>;
+      const focusHint = parseFocusHint(rawFocusHint);
+      const item = validateObject(rowFields, {
         sessionId: { type: "string", required: true, maxLength: 160 },
         projectName: { type: "string", required: true, maxLength: 80 },
         projectParent: { type: "string", required: false, maxLength: MAX_PROJECT_PARENT_LENGTH },
@@ -173,6 +200,7 @@ export class SessionObservations {
         host,
         ...(projectParent !== undefined ? { projectParent } : {}),
         ...(summary ? { summary } : {}),
+        ...(focusHint ? { focusHint } : {}),
       };
       if (
         !/^[A-Za-z0-9_.:-]{1,160}$/.test(value.sessionId) ||
@@ -236,7 +264,9 @@ export class SessionObservations {
   reportEvent(clientId: string, raw: unknown): ObservedSession {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return invalid();
     const now = this.now();
-    const checked = validateObject(raw, {
+    const { focusHint: rawFocusHint, ...eventFields } = raw as Record<string, unknown>;
+    const focusHint = parseFocusHint(rawFocusHint);
+    const checked = validateObject(eventFields, {
       eventKind: { type: "string", required: false, maxLength: 16, enumValues: ["session_ended"] },
       host: { type: "string", required: true, maxLength: 24, enumValues: observationHosts },
       sourceId: { type: "string", required: false, maxLength: 64 },
@@ -287,6 +317,9 @@ export class SessionObservations {
       if (current?.online && isTerminal(current.row.phase)) return current.row;
     }
     const nextSequence = (existing?.sequence ?? 0) + 1;
+    const mergedFocusHint: SessionFocusHint | undefined = focusHint
+      ? { ...(existing?.focusHint ?? {}), ...focusHint }
+      : existing?.focusHint;
     const updated: ObservedSession = {
       sessionId,
       projectName,
@@ -296,6 +329,7 @@ export class SessionObservations {
       host,
       ...(projectParent !== undefined ? { projectParent } : {}),
       ...(summary ? { summary } : {}),
+      ...(mergedFocusHint ? { focusHint: mergedFocusHint } : {}),
     };
 
     if (!isCurrent(updated, now)) {

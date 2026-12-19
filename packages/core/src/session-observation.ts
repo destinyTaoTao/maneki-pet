@@ -27,6 +27,30 @@ export type SessionPhase = typeof sessionPhases[number];
 
 export const MAX_PROJECT_PARENT_LENGTH = 64;
 
+export const focusHintApps = [
+  "windows-terminal",
+  "vscode",
+  "cursor",
+  "windsurf",
+  "codex",
+  "dsh",
+  "terminal",
+] as const;
+export type FocusHintApp = typeof focusHintApps[number];
+
+export interface SessionFocusHint {
+  pid?: number;
+  app?: FocusHintApp;
+}
+
+export function isFocusHintApp(value: unknown): value is FocusHintApp {
+  return typeof value === "string" && focusHintApps.some((item) => item === value);
+}
+
+export function isFocusHintPid(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 0xffff_ffff;
+}
+
 export function isObservationProjectName(value: string): boolean {
   return value.length <= 80 && value.trim().length > 0 && !/[\\/\x00-\x1f\x7f-\x9f]/.test(value);
 }
@@ -60,6 +84,7 @@ export interface ObservedSession {
   observedAt: number;
   host?: ObservationHost;
   summary?: string;
+  focusHint?: SessionFocusHint;
 }
 
 export interface SessionObservationSource {
@@ -83,6 +108,7 @@ export interface SessionObservationEventInput {
   phase: SessionPhase;
   summary?: string;
   observedAt?: number;
+  focusHint?: SessionFocusHint;
 }
 
 export const sessionPhaseText: Record<SessionPhase, string> = {

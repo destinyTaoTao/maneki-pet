@@ -218,7 +218,8 @@ export class LocalHttpApi {
       const body = await this.readJson(req, res, 16 * 1024);
       if (body === undefined) return;
       try {
-        const session = this.deps.observations.reportEvent(client.clientId, body);
+        // 进程线索只留在桌面快照，避免上报响应把 PID 带入 CLI 输出或宿主日志。
+        const { focusHint: _localOnly, ...session } = this.deps.observations.reportEvent(client.clientId, body);
         this.sendJson(res, 202, { accepted: true, session });
       } catch (error) {
         if (!(error instanceof ObservationReportError)) throw error;

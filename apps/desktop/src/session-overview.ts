@@ -45,6 +45,7 @@ function overviewRows(sources: SessionObservationSource[]) {
 export function createSessionOverview(deps: {
   read(signal: AbortSignal): Promise<SessionObservationSource[]>;
   canReturn(): boolean;
+  canFocusHost?(): boolean;
   openBoard(): void;
   locate(target: SessionTarget): void;
   presented(targets: SessionTarget[]): void;
@@ -116,20 +117,22 @@ export function createSessionOverview(deps: {
     deps.presented(items.map(item => item.target));
     const focused = list.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.key : undefined;
     const canReturn = deps.canReturn();
+    const canFocusHost = deps.canFocusHost?.() ?? false;
     const nodes = items.map((item, index) => {
       const previous = rendered[index];
-      const signature = JSON.stringify([canReturn, item]);
+      const signature = JSON.stringify([canReturn, canFocusHost, item]);
       if (previous?.signature === signature) return previous;
       const { target, project, host, identifier, origin, phase, seen } = item;
-      const direct = canReturn && isCodexSession(target.host, target.sessionId);
+      const directCodex = canReturn && isCodexSession(target.host, target.sessionId);
       const key = JSON.stringify(target);
       // 同一位置只保留同一目标。换行或换轮次时，按下中的点击不能转到新目标。
       const choice = previous?.choice.dataset.key === key ? previous.choice : button("", () => deps.locate(target));
       choice.className = "overview-session";
       choice.dataset.phase = target.phase;
       choice.dataset.key = key;
+      const actionHint = directCodex ? assistantText.returnToCodex : canFocusHost ? assistantText.focusHostWindow : t.viewSession;
       choice.title = [host, project, target.sessionId, origin, phase, seen && t.overviewSeen,
-        direct ? assistantText.returnToCodex : t.viewSession].filter(Boolean).join(" · ");
+        actionHint].filter(Boolean).join(" · ");
       choice.setAttribute("aria-label", choice.title);
       const name = el("strong", project);
       choice.replaceChildren(el("span", host), name);

@@ -1,3 +1,24 @@
+// Codex 协议直达与全宿主 L1 切窗聚焦：只读枚举本机已有窗口并切至前台，不启动进程或注入输入。
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostFocusRequest {
+    pub host: String,
+    #[serde(default)]
+    pub project_name: Option<String>,
+    #[serde(default)]
+    pub pid: Option<u32>,
+    #[serde(default)]
+    pub app: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WindowCandidate {
+    pid: u32,
+    exe_lower: String,
+    title: String,
+}
+
 // 只允许已有线程的规范 UUID，避免打开新会话、预填提示或触发其他协议路由。
 fn thread_uri(id: &str) -> Option<String> {
     let bytes = id.as_bytes();
@@ -14,15 +35,241 @@ fn thread_uri(id: &str) -> Option<String> {
     Some(format!("codex://threads/{}", id.to_ascii_lowercase()))
 }
 
+const VALID_HOSTS: &[&str] = &[
+    "codex",
+    "claude-code",
+    "gemini-cli",
+    "copilot-cli",
+    "cursor",
+    "opencode",
+    "dsh",
+    "zcode",
+    "orca",
+    "custom",
+];
+
+const VALID_APPS: &[&str] = &[
+    "windows-terminal",
+    "vscode",
+    "cursor",
+    "windsurf",
+    "codex",
+    "dsh",
+    "terminal",
+];
+
+const TERMINAL_EXES: &[&str] = &[
+    "windowsterminal.exe",
+    "pwsh.exe",
+    "powershell.exe",
+    "cmd.exe",
+    "wezterm-gui.exe",
+    "alacritty.exe",
+    "mintty.exe",
+    "conemu64.exe",
+    "hyper.exe",
+    "tabby.exe",
+];
+
+const IDE_AND_TERMINAL_EXES: &[&str] = &[
+    "windowsterminal.exe",
+    "code.exe",
+    "code - insiders.exe",
+    "cursor.exe",
+    "windsurf.exe",
+    "codex.exe",
+    "dsh.exe",
+    "dsh-desktop.exe",
+    "deepseek-harness.exe",
+    "pwsh.exe",
+    "powershell.exe",
+    "cmd.exe",
+    "wezterm-gui.exe",
+    "alacritty.exe",
+    "mintty.exe",
+    "conemu64.exe",
+    "hyper.exe",
+    "tabby.exe",
+];
+
+fn validate_focus_request(req: &HostFocusRequest) -> Result<(), &'static str> {
+    if !VALID_HOSTS.contains(&req.host.as_str()) {
+        return Err("invalid_focus_request");
+    }
+    if let Some(app) = req.app.as_deref() {
+        if !VALID_APPS.contains(&app) {
+            return Err("invalid_focus_request");
+        }
+    }
+    if let Some(pid) = req.pid {
+        if pid == 0 {
+            return Err("invalid_focus_request");
+        }
+    }
+    if let Some(project) = req.project_name.as_deref() {
+        if project.encode_utf16().count() > 80
+            || project
+                .chars()
+                .any(|c| c.is_control() || c == '\\' || c == '/')
+        {
+            return Err("invalid_focus_request");
+        }
+    }
+    Ok(())
+}
+
+fn normalized_project_token(project_name: Option<&str>) -> Option<String> {
+    let trimmed = project_name?.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("unknown-project")
+        || trimmed == "Cursor 工作区"
+    {
+        return None;
+    }
+    Some(trimmed.to_ascii_lowercase())
+}
+
+fn preferred_exes(
+    host: &str,
+    app: Option<&str>,
+) -> (&'static [&'static str], &'static [&'static str]) {
+    match app {
+        Some("cursor") => (&["cursor.exe"], &["cursor.exe"]),
+        Some("vscode") => (
+            &["code.exe", "code - insiders.exe"],
+            &["code.exe", "code - insiders.exe"],
+        ),
+        Some("windsurf") => (&["windsurf.exe"], &["windsurf.exe"]),
+        Some("windows-terminal") => (&["windowsterminal.exe"], TERMINAL_EXES),
+        Some("codex") => (
+            &["codex.exe"],
+            &["codex.exe", "windowsterminal.exe", "code.exe", "cursor.exe"],
+        ),
+        Some("dsh") => (
+            &["dsh.exe", "dsh-desktop.exe", "deepseek-harness.exe"],
+            &[
+                "dsh.exe",
+                "dsh-desktop.exe",
+                "deepseek-harness.exe",
+                "windowsterminal.exe",
+            ],
+        ),
+        Some("terminal") => (TERMINAL_EXES, IDE_AND_TERMINAL_EXES),
+        _ => match host {
+            "cursor" => (&["cursor.exe"], &["cursor.exe"]),
+            "codex" => (
+                &["codex.exe"],
+                &["codex.exe", "windowsterminal.exe", "code.exe", "cursor.exe"],
+            ),
+            "dsh" => (
+                &["dsh.exe", "dsh-desktop.exe", "deepseek-harness.exe"],
+                &[
+                    "dsh.exe",
+                    "dsh-desktop.exe",
+                    "deepseek-harness.exe",
+                    "windowsterminal.exe",
+                ],
+            ),
+            _ => (TERMINAL_EXES, IDE_AND_TERMINAL_EXES),
+        },
+    }
+}
+
+// 目录名必须独立出现，避免把 river 和 river-old、driver 视为同一个项目。
+fn title_matches(title: &str, project: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
+    title.match_indices(project).any(|(start, matched)| {
+        !title[..start].chars().next_back().is_some_and(part)
+            && !title[start + matched.len()..]
+                .chars()
+                .next()
+                .is_some_and(part)
+    })
+}
+
+// PID 只是观察线索。多个同分候选时回看板，不能让 Z 序替用户选择工作区。
+fn pick_best_window(
+    candidates: &[WindowCandidate],
+    ancestor_pids: &[u32],
+    req: &HostFocusRequest,
+    self_pid: u32,
+) -> Option<usize> {
+    let project = normalized_project_token(req.project_name.as_deref());
+    let (primary, allowed) = preferred_exes(&req.host, req.app.as_deref());
+    let dedicated = matches!(
+        req.app.as_deref(),
+        Some("cursor" | "vscode" | "windsurf" | "windows-terminal" | "codex" | "dsh")
+    ) || matches!(req.host.as_str(), "cursor" | "codex" | "dsh");
+    let mut best = None;
+    let mut highest = 0;
+    for (idx, cand) in candidates.iter().enumerate() {
+        let exe = cand.exe_lower.as_str();
+        if cand.pid == self_pid || cand.title.trim().is_empty() || !allowed.contains(&exe) {
+            continue;
+        }
+        let title = cand.title.to_ascii_lowercase();
+        let title_hit = project.as_deref().is_some_and(|p| title_matches(&title, p));
+        let is_primary = primary.contains(&exe);
+        let score = if let Some(depth) = ancestor_pids.iter().position(|&pid| pid == cand.pid) {
+            1000 - depth * 10 + usize::from(title_hit) * 5 + usize::from(is_primary)
+        } else if title_hit {
+            500 + usize::from(is_primary)
+        } else if is_primary
+            && dedicated
+            && (project.is_none()
+                || matches!(
+                    title.as_str(),
+                    "welcome - visual studio code"
+                        | "visual studio code"
+                        | "windows terminal"
+                        | "cursor"
+                        | "windsurf"
+                        | "codex"
+                        | "dsh"
+                        | "deepseek harness"
+                ))
+        {
+            // 明确的宿主且仅一个没有项目名的中性窗口。不同项目的窗口不可兜底。
+            100
+        } else {
+            continue;
+        };
+        if score > highest {
+            highest = score;
+            best = Some(idx);
+        } else if score == highest {
+            best = None;
+        }
+    }
+    best
+}
+
 #[cfg(windows)]
 mod native {
-    use windows::core::{Result, HSTRING};
+    use super::{pick_best_window, HostFocusRequest, WindowCandidate};
+    use std::collections::HashMap;
+    use windows::core::{Result, BOOL, HSTRING, PWSTR};
     use windows::Foundation::Uri;
     use windows::System::{
         LaunchQuerySupportStatus, LaunchQuerySupportType, Launcher, LauncherOptions,
     };
+    use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows::Win32::System::Threading::{
+        AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
+        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowLongW, GetWindowRect,
+        GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+        SetForegroundWindow, ShowWindow, GWL_EXSTYLE, SW_RESTORE, WS_EX_TOOLWINDOW,
+    };
 
     const CODEX_PACKAGE: &str = "OpenAI.Codex_2p2nqsd0c76g0";
+    const MAX_ANCESTOR_HOPS: usize = 12;
 
     pub async fn supports(uri: &Uri) -> Result<bool> {
         let status = Launcher::QueryUriSupportWithPackageFamilyNameAsync(
@@ -51,6 +298,180 @@ mod native {
         ))?;
         supports(&probe).await
     }
+
+    fn collect_ancestor_pids(start_pid: u32) -> Vec<u32> {
+        let mut parent_of: HashMap<u32, u32> = HashMap::new();
+        unsafe {
+            let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+                return vec![start_pid];
+            };
+            let mut entry = PROCESSENTRY32W {
+                dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
+            if Process32FirstW(snap, &mut entry).is_ok() {
+                loop {
+                    parent_of.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+                    if Process32NextW(snap, &mut entry).is_err() {
+                        break;
+                    }
+                }
+            }
+            let _ = CloseHandle(snap);
+        }
+
+        let mut chain = Vec::with_capacity(MAX_ANCESTOR_HOPS);
+        let mut current = start_pid;
+        for _ in 0..MAX_ANCESTOR_HOPS {
+            if current == 0 || chain.contains(&current) {
+                break;
+            }
+            chain.push(current);
+            match parent_of.get(&current).copied() {
+                Some(parent) if parent != 0 && parent != current => current = parent,
+                _ => break,
+            }
+        }
+        chain
+    }
+
+    fn process_exe_lower(pid: u32, cache: &mut HashMap<u32, String>) -> String {
+        if let Some(existing) = cache.get(&pid) {
+            return existing.clone();
+        }
+        let name = unsafe {
+            let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                cache.insert(pid, String::new());
+                return String::new();
+            };
+            let mut buf = [0u16; 512];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+            .is_ok();
+            let _ = CloseHandle(handle);
+            if ok && len > 0 {
+                let full = String::from_utf16_lossy(&buf[..len as usize]);
+                full.rsplit(['\\', '/'])
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+            } else {
+                String::new()
+            }
+        };
+        cache.insert(pid, name.clone());
+        name
+    }
+
+    struct EnumState {
+        windows: Vec<(HWND, WindowCandidate)>,
+        exe_cache: HashMap<u32, String>,
+    }
+
+    unsafe extern "system" fn enum_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if !IsWindowVisible(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex_style & WS_EX_TOOLWINDOW.0) != 0 {
+            return BOOL(1);
+        }
+        let title_len = GetWindowTextLengthW(hwnd);
+        if title_len <= 0 {
+            return BOOL(1);
+        }
+        let mut rect = RECT::default();
+        if !IsIconic(hwnd).as_bool()
+            && GetWindowRect(hwnd, &mut rect).is_ok()
+            && (rect.right - rect.left < 80 || rect.bottom - rect.top < 40)
+        {
+            return BOOL(1);
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return BOOL(1);
+        }
+        let mut title_buf = vec![0u16; (title_len as usize).min(256) + 1];
+        let copied = GetWindowTextW(hwnd, &mut title_buf);
+        if copied <= 0 {
+            return BOOL(1);
+        }
+        let title = String::from_utf16_lossy(&title_buf[..copied as usize]);
+        let state = &mut *(lparam.0 as *mut EnumState);
+        let exe_lower = process_exe_lower(pid, &mut state.exe_cache);
+        state.windows.push((
+            hwnd,
+            WindowCandidate {
+                pid,
+                exe_lower,
+                title,
+            },
+        ));
+        BOOL(1)
+    }
+
+    fn activate_window(hwnd: HWND) -> bool {
+        unsafe {
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
+            let fg = GetForegroundWindow();
+            let cur_tid = GetCurrentThreadId();
+            let fg_tid = if !fg.0.is_null() {
+                GetWindowThreadProcessId(fg, None)
+            } else {
+                0
+            };
+            let target_tid = GetWindowThreadProcessId(hwnd, None);
+            let attached_fg = fg_tid != 0
+                && fg_tid != cur_tid
+                && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+            let attached_target = target_tid != 0
+                && target_tid != cur_tid
+                && target_tid != fg_tid
+                && AttachThreadInput(cur_tid, target_tid, true).as_bool();
+
+            let _ = BringWindowToTop(hwnd);
+            let focused = SetForegroundWindow(hwnd).as_bool();
+
+            if attached_target {
+                let _ = AttachThreadInput(cur_tid, target_tid, false);
+            }
+            if attached_fg {
+                let _ = AttachThreadInput(cur_tid, fg_tid, false);
+            }
+            focused || GetForegroundWindow() == hwnd
+        }
+    }
+
+    pub fn focus_host(req: &HostFocusRequest) -> bool {
+        let ancestors = req.pid.map(collect_ancestor_pids).unwrap_or_default();
+        let mut state = EnumState {
+            windows: Vec::new(),
+            exe_cache: HashMap::new(),
+        };
+        unsafe {
+            let _ = EnumWindows(
+                Some(enum_window_proc),
+                LPARAM((&mut state as *mut EnumState) as isize),
+            );
+        }
+        let candidates: Vec<WindowCandidate> =
+            state.windows.iter().map(|(_, cand)| cand.clone()).collect();
+        let Some(index) = pick_best_window(&candidates, &ancestors, req, std::process::id()) else {
+            return false;
+        };
+        let (hwnd, candidate) = &state.windows[index];
+        let mut current_pid = 0;
+        unsafe { GetWindowThreadProcessId(*hwnd, Some(&mut current_pid)) };
+        current_pid == candidate.pid && activate_window(*hwnd)
+    }
 }
 
 #[tauri::command]
@@ -77,9 +498,38 @@ pub async fn return_to_codex(session_id: String) -> Result<(), &'static str> {
     Err("host_unavailable")
 }
 
+#[tauri::command]
+pub fn can_focus_host_window() -> bool {
+    cfg!(windows)
+}
+
+#[tauri::command]
+pub async fn focus_host_window(request: HostFocusRequest) -> Result<bool, &'static str> {
+    validate_focus_request(&request)?;
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || native::focus_host(&request))
+            .await
+            .map_err(|_| "host_focus_failed")
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = request;
+        Ok(false)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cand(pid: u32, exe: &str, title: &str) -> WindowCandidate {
+        WindowCandidate {
+            pid,
+            exe_lower: exe.to_string(),
+            title: title.to_string(),
+        }
+    }
 
     #[test]
     fn constructs_only_existing_thread_links() {
@@ -100,6 +550,155 @@ mod tests {
         ] {
             assert!(thread_uri(invalid).is_none());
         }
+    }
+
+    #[test]
+    fn prefers_closest_ancestor_pid_over_other_same_project_windows() {
+        let windows = vec![
+            cand(100, "windowsterminal.exe", "maneki-pet - PowerShell"),
+            cand(200, "windowsterminal.exe", "PowerShell"),
+            cand(300, "code.exe", "maneki-pet - Visual Studio Code"),
+        ];
+        let req = HostFocusRequest {
+            host: "claude-code".into(),
+            project_name: Some("maneki-pet".into()),
+            pid: Some(250),
+            app: Some("windows-terminal".into()),
+        };
+        // 250 -> 200 为实际父终端进程，即使窗口标题未含项目名也应优先精确命中 200。
+        assert_eq!(
+            pick_best_window(&windows, &[250, 200, 1], &req, 999),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn matches_whitelisted_ide_window_by_project_title_when_pid_is_detached() {
+        let windows = vec![
+            cand(10, "msedge.exe", "maneki-pet - GitHub"),
+            cand(20, "cursor.exe", "other-repo - Cursor"),
+            cand(30, "cursor.exe", "maneki-pet - Cursor"),
+        ];
+        let req = HostFocusRequest {
+            host: "cursor".into(),
+            project_name: Some("maneki-pet".into()),
+            pid: Some(888),
+            app: Some("cursor".into()),
+        };
+        // 忽略无关浏览器标题，准确选中匹配项目名的 Cursor 窗口。
+        assert_eq!(pick_best_window(&windows, &[888], &req, 999), Some(2));
+    }
+
+    #[test]
+    fn falls_back_to_top_dedicated_gui_window_and_skips_self_or_unrelated_apps() {
+        let windows = vec![
+            cand(999, "code.exe", "maneki-pet - self"),
+            cand(11, "chrome.exe", "maneki-pet - docs"),
+            cand(22, "code.exe", "Welcome - Visual Studio Code"),
+        ];
+        let req = HostFocusRequest {
+            host: "claude-code".into(),
+            project_name: Some("maneki-pet".into()),
+            pid: None,
+            app: Some("vscode".into()),
+        };
+        assert_eq!(pick_best_window(&windows, &[], &req, 999), Some(2));
+
+        let unrelated = vec![cand(11, "chrome.exe", "maneki-pet - docs")];
+        assert_eq!(pick_best_window(&unrelated, &[], &req, 999), None);
+    }
+
+    #[test]
+    fn never_targets_unrelated_ancestors_or_reused_pids() {
+        let req = HostFocusRequest {
+            host: "claude-code".into(),
+            project_name: Some("river".into()),
+            pid: Some(15),
+            app: Some("vscode".into()),
+        };
+        let windows = vec![
+            cand(15, "explorer.exe", "river"),
+            cand(16, "msedge.exe", "river"),
+            cand(17, "code.exe", "river - Visual Studio Code"),
+        ];
+        assert_eq!(pick_best_window(&windows, &[15, 16], &req, 999), Some(2));
+        assert_eq!(pick_best_window(&windows[..2], &[15, 16], &req, 999), None);
+    }
+
+    #[test]
+    fn ambiguous_workspaces_fall_back_to_board_instead_of_z_order() {
+        let req = HostFocusRequest {
+            host: "cursor".into(),
+            project_name: Some("river".into()),
+            pid: Some(22),
+            app: Some("cursor".into()),
+        };
+        let windows = vec![
+            cand(22, "cursor.exe", "main.ts - river - Cursor"),
+            cand(22, "cursor.exe", "app.ts - river - Cursor"),
+        ];
+        assert_eq!(pick_best_window(&windows, &[22], &req, 999), None);
+        assert_eq!(pick_best_window(&windows, &[], &req, 999), None);
+        let partial = vec![
+            cand(23, "cursor.exe", "river-old - Cursor"),
+            cand(24, "cursor.exe", "river - Cursor"),
+        ];
+        assert_eq!(pick_best_window(&partial, &[], &req, 999), Some(1));
+    }
+
+    #[test]
+    fn unlocated_shell_cannot_claim_an_arbitrary_terminal() {
+        let req = HostFocusRequest {
+            host: "custom".into(),
+            project_name: None,
+            pid: None,
+            app: None,
+        };
+        let windows = vec![cand(23, "windowsterminal.exe", "PowerShell")];
+        assert_eq!(pick_best_window(&windows, &[], &req, 999), None);
+    }
+
+    #[test]
+    fn accepts_eighty_utf16_units_in_a_project_name() {
+        let req = HostFocusRequest {
+            host: "cursor".into(),
+            project_name: Some("项".repeat(80)),
+            pid: None,
+            app: None,
+        };
+        assert!(validate_focus_request(&req).is_ok());
+        assert!(validate_focus_request(&HostFocusRequest {
+            project_name: Some("a".repeat(81)),
+            ..req
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_focus_requests() {
+        let bad_host = HostFocusRequest {
+            host: "evil".into(),
+            project_name: None,
+            pid: None,
+            app: None,
+        };
+        assert!(validate_focus_request(&bad_host).is_err());
+
+        let bad_project = HostFocusRequest {
+            host: "codex".into(),
+            project_name: Some("a/b".into()),
+            pid: Some(12),
+            app: Some("vscode".into()),
+        };
+        assert!(validate_focus_request(&bad_project).is_err());
+
+        let bad_pid = HostFocusRequest {
+            host: "codex".into(),
+            project_name: Some("maneki-pet".into()),
+            pid: Some(0),
+            app: None,
+        };
+        assert!(validate_focus_request(&bad_pid).is_err());
     }
 
     #[cfg(windows)]
