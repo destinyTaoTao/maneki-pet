@@ -239,8 +239,9 @@
   font-size: 12px;
   min-height: 0;
   background: transparent;
-  color: var(--warning);
+  color: var(--ink);
 }
+.assistant-panel .assistant-notice[data-tone="error"] { color: var(--warning); font-weight: 600; }
 .assistant-panel .assistant-notice:empty { padding: 0; }
 .assistant-panel main {
   min-height: 0;

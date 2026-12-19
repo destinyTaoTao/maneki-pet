@@ -904,6 +904,9 @@ it("设置页按用户点击配置指定宿主并复制命名 Bot 的 MCP 配置
     click("接入 Codex");
     click("接入 Claude Code");
     await vi.waitFor(() => expect(host.all().some((node) => node.textContent.includes("/hooks"))).toBe(true));
+    const receipt = host.all().find(node => node.className === "assistant-notice")!;
+    expect(receipt.textContent).toContain("/hooks");
+    expect(receipt.dataset.tone).toBe("info");
     expect(invokeNative).toHaveBeenCalledWith("setup_watchdog", { host: "codex" });
     expect(invokeNative).not.toHaveBeenCalledWith("setup_watchdog", { host: "claude-code" });
     await vi.waitFor(() => expect(find("接入 Claude Code")).toHaveProperty("disabled", false));
@@ -1046,6 +1049,7 @@ it("接入 Codex 期间收起不撤销操作，隐藏时不补查，重进可见
     local.mockClear();
     saving.resolve(undefined);
     await vi.waitFor(() => expect(configured).toBe(true));
+    expect(host.all().find(n => n.className === "assistant-notice")?.textContent).toBe("");
     expect(invokeNative).not.toHaveBeenCalledWith("watchdog_status", expect.anything());
     expect(local).not.toHaveBeenCalled();
     await panel.open("settings");
@@ -1373,7 +1377,9 @@ it("指令已收到回执后刷新失败不会再次提交同一草稿", async (
     const draft = await panel.collectDraft();
     expect(draft.command).toBe("");
     expect(draft.pendingCommand).toBeUndefined();
-    expect(host.all().find(n => n.className === "assistant-notice")?.textContent).toBe(t.errors.runtime_unavailable);
+    const notice = host.all().find(n => n.className === "assistant-notice")!;
+    expect(notice.textContent).toBe(t.errors.runtime_unavailable);
+    expect(notice.dataset.tone).toBe("error");
     form.requestSubmit();
     expect(call.mock.calls.filter(([, path]) => path === "/chat")).toHaveLength(1);
   } finally { panel.dispose(); }
@@ -1392,7 +1398,9 @@ it("冷启动期间只执行已提交的内容，不清空新草稿", async () =
     input.value = "待办：明早再说";
     pending.resolve("local-token");
     await opening;
-    await vi.waitFor(() => expect(host.all().find(node => node.className === "assistant-notice")?.textContent).toBe("已记录待办"));
+    const notice = host.all().find(node => node.className === "assistant-notice")!;
+    await vi.waitFor(() => expect(notice.textContent).toBe("已记录待办"));
+    expect(notice.dataset.tone).toBe("info");
     expect(call.mock.calls.filter(([, path]) => path === "/chat")).toEqual([
       ["local-token", "/chat", expect.objectContaining({ text: "待办：买牛奶" })],
     ]);

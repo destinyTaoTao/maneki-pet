@@ -147,6 +147,10 @@ export function createAssistantPanel(
   const notice = el("p");
   notice.className = "assistant-notice";
   notice.setAttribute("role", "status");
+  function setNotice(message: string, tone: "info" | "error" = "info"): void {
+    notice.dataset.tone = tone;
+    notice.textContent = message;
+  }
   const content = el("main");
   const views = new Map<View, HTMLElement>();
   const tabButtons = new Map<View, HTMLButtonElement>();
@@ -250,7 +254,7 @@ export function createAssistantPanel(
   function showUsage(provider: UsageProvider | "overview" = "overview"): Promise<void> {
     focusRequested = undefined;
     selectTab("usage");
-    notice.textContent = "";
+    setNotice("");
     reload.focus();
     return usage.select(provider);
   }
@@ -269,7 +273,7 @@ export function createAssistantPanel(
   }
 
   function selectTab(name: View): void {
-    if (tab !== name) notice.textContent = "";
+    if (tab !== name) setNotice("");
     if (name !== "sessions") focusRequested = undefined;
     if (name !== "settings") { pet?.stopPreview(); routine.hide(); }
     if (name !== "usage") usage.hide();
@@ -310,7 +314,7 @@ export function createAssistantPanel(
         if (pendingCommand?.text !== text) pendingCommand = { requestId: crypto.randomUUID(), text };
         const result = await assistantCall<{ reply: { text: string } }>(connection.token!, "/chat", pendingCommand);
         pendingCommand = undefined;
-        if (!host.hidden && (tab === "sessions" || tab === "agenda")) notice.textContent = result.reply.text;
+        if (!host.hidden && (tab === "sessions" || tab === "agenda")) setNotice(result.reply.text);
         // 已收到提交回执。即使随后刷新失败，也不能把已成功的指令作为新草稿再发。
         await refresh().catch(showError);
       }
@@ -343,11 +347,11 @@ export function createAssistantPanel(
   };
   function showError(error: unknown): void {
     const code = error instanceof AssistantClientError ? error.code : "runtime_unavailable";
-    notice.textContent = t.errors[code] ?? `${t.unknown}（${code}）`;
+    setNotice(t.errors[code] ?? `${t.unknown}（${code}）`, "error");
   }
 
   function perform(action: () => Promise<void>): Promise<void> {
-    notice.textContent = "";
+    setNotice("");
     const pending = (async () => {
       try { await action(); } catch (error) { showError(error); }
     })();
@@ -715,7 +719,7 @@ export function createAssistantPanel(
         returnHint.textContent = "";
         await navigator.clipboard.writeText(copyText)
           .catch(() => { throw new AssistantClientError("observation_copy_failed"); });
-        notice.textContent = t.locationCopied;
+        setNotice(t.locationCopied);
       }));
       function observationButton(label: string, action: "ack" | "dismiss") {
         const control = button(label, () => {
@@ -744,7 +748,7 @@ export function createAssistantPanel(
           if (ok || !current()) return;
           await refresh("sessions");
           if (!current()) {
-            if (request === cardNavigation && boardVisible()) notice.textContent = t.sessionChanged;
+            if (request === cardNavigation && boardVisible()) setNotice(t.sessionChanged);
             return;
           }
         } catch {
@@ -852,7 +856,7 @@ export function createAssistantPanel(
   });
   const connections = el("section");
   const showingConnections = () => !host.hidden && tab === "settings" && !connections.hidden;
-  const hosts = createHostConnections(notice, perform, refreshSettings, showingConnections);
+  const hosts = createHostConnections(setNotice, perform, refreshSettings, showingConnections);
   const partners = el("div");
   const appearanceBlock = el("section");
   appearanceBlock.className = "assistant-appearance";
@@ -1295,6 +1299,7 @@ export function createAssistantPanel(
       selectionEnded = false;
       focusRequested = undefined;
       host.hidden = true;
+      setNotice("");
       appearance.hidden = true;
       // 丢弃快照及其按钮闭包，保留用户填写的表单和指令草稿。
       snapshot = undefined;

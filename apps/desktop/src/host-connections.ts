@@ -29,7 +29,7 @@ function configuredStatus(host: WatchdogHost, state: WatchdogStatus): string {
 
 /** 宿主探测、托管配置检查和用户主动写入彼此独立。 */
 export function createHostConnections(
-  notice: HTMLElement,
+  setNotice: (message: string) => void,
   perform: (action: () => Promise<void>) => Promise<void>,
   refreshSettings: () => Promise<void>,
   isVisible: () => boolean,
@@ -186,9 +186,10 @@ export function createHostConnections(
     onboardingPending = true;
     for (const control of integrationControls) control.disabled = true;
     void perform(async () => {
-      notice.textContent = t.integrationPending;
+      setNotice(t.integrationPending);
       try {
-        notice.textContent = await action();
+        const message = await action();
+        if (!disposed && isVisible()) setNotice(message);
       } finally {
         if (!disposed) await Promise.all([
           host && refreshWatchdogs(host),
