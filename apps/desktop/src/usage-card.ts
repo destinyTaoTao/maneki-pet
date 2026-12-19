@@ -3,11 +3,11 @@ import type { PairedClient } from "./assistant-client.js";
 import { assistantText as t } from "./assistant-text.js";
 import { lowUsageThreshold, type UsageNotice, type UsageProvider } from "./usage-alerts.js";
 
-const staleAfterMs = 5 * 60_000;
+export const staleAfterMs = 5 * 60_000;
 const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
 const percent = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 1 });
 
-function windowLabel(minutes: number | null, index?: number): string {
+export function windowLabel(minutes: number | null, index?: number): string {
   if (minutes === null) return index === undefined ? t.usageGenericWindow : t.usageWindow(index + 1);
   if (minutes % 1440 === 0) return t.usageDays(minutes / 1440);
   if (minutes % 60 === 0) return t.usageHours(minutes / 60);
@@ -31,10 +31,14 @@ export interface UsageAlertSettings {
   setEnabled(enabled: boolean): void;
 }
 
-function reporterHint(clients: PairedClient[]): string {
+export function reporterState(clients: PairedClient[]): "waiting" | "revoked" | "missing" {
   const reporters = clients.filter(client => client.name === CLAUDE_CODE_USAGE_CLIENT && client.scopes.includes("observe"));
-  if (reporters.some(client => !client.revokedAt)) return t.claudeUsageWaiting;
-  return reporters.length ? t.claudeUsageRevoked : t.claudeUsageMissing;
+  if (reporters.some(client => !client.revokedAt)) return "waiting";
+  return reporters.length ? "revoked" : "missing";
+}
+
+function reporterHint(clients: PairedClient[]): string {
+  return { waiting: t.claudeUsageWaiting, revoked: t.claudeUsageRevoked, missing: t.claudeUsageMissing }[reporterState(clients)];
 }
 
 export function createUsageCard(

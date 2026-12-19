@@ -20,7 +20,8 @@ import { createPanelWindow } from "./panel-window.js";
 import { createMotionPicker } from "./pet-motion.js";
 import { createPetWardrobe, petPortrait, petVariantForPack, preferredPackOrder } from "./pet-wardrobe.js";
 import { assistantText } from "./assistant-text.js";
-import { AssistantClientError, assistantToken, readUsage } from "./assistant-client.js";
+import { createUsageSummary } from "./usage-summary.js";
+import { AssistantClientError, assistantToken, localCall, type PairedClient, readUsage } from "./assistant-client.js";
 import { UsageAlerts, type UsageProvider } from "./usage-alerts.js";
 import { PetPlayer } from "./player.js";
 import { DesktopMotion } from "./desktop-motion.js";
@@ -113,6 +114,26 @@ const quickAll=Object.assign(document.createElement("button"),{type:"button",tex
 const quickCommand = Object.assign(document.createElement("button"), { type: "button", textContent: uiText.quickCommand });
 const quickUsage = Object.assign(document.createElement("button"), { type: "button", textContent: assistantText.viewUsage });
 quickMenu.append(quickCommand,quickWatch,quickUsage,quickDndLabel,quickAll);
+function closeUsageSummary() {
+  usageSummary.close();
+  delete quickMenu.dataset.usage;
+}
+function backToQuickMenu() {
+  closeUsageSummary();
+  quickUsage.focus();
+}
+const usageSummary = createUsageSummary({
+  access: () => assistantToken(false),
+  read: (token, provider, signal) => localCall(token, `/usage/${provider}`, undefined, "GET", { signal, timeoutMs: 3000 }),
+  clients: async (token, signal) =>
+    (await localCall<{ clients: PairedClient[] }>(token, "/clients", undefined, "GET", { signal, timeoutMs: 3000 })).clients,
+  back: backToQuickMenu,
+  details(provider) {
+    const view = !provider ? "usage" : provider === "codex" ? "codex-usage" : "claude-usage";
+    void openAssistant(view).catch(() => showBubble(uiText.runtimeUnavailable));
+  },
+});
+quickMenu.append(usageSummary.root);
 app.append(quickMenu);
 let runtimeToken: string | undefined;
 let runtimeDnd: boolean | undefined;
@@ -237,6 +258,7 @@ function syncPanelBusy(): void {
   syncOverviewEntry();
 }
 const setQuickOpen = (open: boolean): void => {
+  if (!usageSummary.root.hidden) closeUsageSummary();
   quickMenu.hidden = !open;
   if (open) overview.close();
   syncPanelBusy();
@@ -470,7 +492,10 @@ quickDnd.addEventListener("change",()=>{
 });
 quickCommand.addEventListener("click", () => void openAssistant("command").catch(() => showBubble(uiText.runtimeUnavailable)));
 quickWatch.addEventListener("click",()=>void openAssistant().catch(()=>showBubble(uiText.runtimeUnavailable)));
-quickUsage.addEventListener("click", () => void openAssistant("usage").catch(() => showBubble(uiText.runtimeUnavailable)));
+quickUsage.addEventListener("click", () => {
+  quickMenu.dataset.usage = "true";
+  void usageSummary.open();
+});
 quickAll.addEventListener("click",()=>void openAssistant("settings").catch(()=>showBubble(uiText.runtimeUnavailable)));
 document.addEventListener("pointerdown",(event)=>{
   if(quickMenu.hidden||!(event.target instanceof Node))return;
@@ -479,6 +504,7 @@ document.addEventListener("pointerdown",(event)=>{
 window.addEventListener("pagehide", () => {
   inlineRevision++;
   inline?.dispose();
+  usageSummary.close();
   assistantSession.dispose();
 }, { once: true });
 if (isTauriRuntime()) {
@@ -628,6 +654,7 @@ window.addEventListener("keydown", (event) => {
       return;
     }
     if (!quickMenu.hidden) {
+      if (!usageSummary.root.hidden) return backToQuickMenu();
       setQuickOpen(false);
       petButton.focus();
       return;
@@ -656,7 +683,8 @@ if (isTauriRuntime()) {
     if (!assistantHost.hidden) {
       regions.push(...assistantRegions(assistantHost));
     } else if (!quickMenu.hidden) {
-      regions.push(...quickMenu.querySelectorAll<HTMLElement>(":scope > button, :scope > label"));
+      if (!usageSummary.root.hidden) regions.push(usageSummary.root);
+      else regions.push(...quickMenu.querySelectorAll<HTMLElement>(":scope > button, :scope > label"));
     } else if (!overview.root.hidden) {
       regions.push(overview.root);
     } else if (!overview.entry.hidden) {

@@ -1,4 +1,4 @@
-import type { RoutineView } from "@maneki-pet/core";
+import type { AgentUsageView, RoutineView } from "@maneki-pet/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createAssistantSession } from "./assistant-session.js";
 import { createAssistantPanel } from "./assistant-panel.js";
@@ -6,6 +6,7 @@ import { assistantText as t } from "./assistant-text.js";
 import { createMotionPicker } from "./pet-motion.js";
 import { createPetWardrobe, preferredPackOrder, petPortrait } from "./pet-wardrobe.js";
 import { AssistantClientError } from "./assistant-client.js";
+import { createUsageSummary, usageSummary } from "./usage-summary.js";
 import { createSessionOverview } from "./session-overview.js";
 import { RuntimeEventHub } from "./runtime-events.js";
 import { connectEvents, getDnd } from "./runtime-client.js";
@@ -78,6 +79,84 @@ beforeEach(() => {
 afterEach(() => {
   vi.resetAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("右键用量跳过已重置窗口，只把收集后五分钟内的可用数据标为实时", () => {
+  const now = Date.now();
+  const snapshot = {
+    observedAt: now,
+    windows: [
+      { usedPercent: 99, durationMinutes: 120, resetsAt: now },
+      { usedPercent: 90.5, durationMinutes: 300, resetsAt: now + 1000 },
+      { usedPercent: 75, durationMinutes: 10080, resetsAt: null },
+    ],
+  };
+  const view = { status: "ready", snapshot } as const;
+  expect(usageSummary(view, now)).toMatchObject({
+    state: "low", amount: "5 小时窗口 · 剩余 9.5%", expires: now + 1000,
+  });
+  expect(usageSummary(view, now + 1000)).toMatchObject({
+    state: "current", amount: "7 天窗口 · 剩余 25%", expires: now + 300_000,
+  });
+  for (const at of [now - 1, now + 300_000]) {
+    expect(usageSummary(view, at)?.state).toBe("old");
+  }
+  expect(usageSummary({ snapshot, status: "unavailable" }, now)?.state).toBe("old");
+  expect(usageSummary({ status: "ready", snapshot: { ...snapshot, windows: snapshot.windows.slice(0, 1) } }, now)?.state).toBe("old");
+});
+
+it("按需并行查看额度，收起后中止读取，旧结果不能覆盖新授权状态", async () => {
+  const delayed = pendingResult();
+  const access = vi.fn(async () => "test");
+  const read = vi.fn(async (_token: string, provider: string, _signal: AbortSignal): Promise<AgentUsageView> =>
+    provider === "codex" ? { status: "idle", snapshot: null } : await delayed.promise as AgentUsageView);
+  const clients = vi.fn(async () => [
+    { name: "claude-code-usage", clientId: "one", scopes: ["observe"], revokedAt: "2026-01-01" },
+    { name: "claude-code-usage", clientId: "two", scopes: ["express"], revokedAt: null },
+  ]);
+  const details = vi.fn();
+  const summary = createUsageSummary({ access, read, clients, details, back: vi.fn() });
+  const root = summary.root as unknown as PanelNode;
+  const text = () => root.all().map(node => node.textContent).join(" ");
+  expect(access).not.toHaveBeenCalled();
+  const first = summary.open();
+  await vi.waitFor(() => expect(text()).toContain(t.briefNone));
+  expect(read.mock.calls.map(call => call[1])).toEqual(["codex", "claude-code"]);
+  expect(text()).toContain(t.briefLoading);
+  summary.close();
+  expect(read.mock.calls[1]![2].aborted).toBe(true);
+  expect(root.hidden).toBe(true);
+  read.mockResolvedValue({ status: "idle", snapshot: null });
+  await summary.open();
+  expect(text()).toContain(t.briefReporter.revoked);
+  delayed.resolve({ status: "unavailable", snapshot: null });
+  await first;
+  expect(text()).toContain(t.briefReporter.revoked);
+  expect(clients).toHaveBeenCalledTimes(1);
+  root.children[2]!.dispatchEvent(new Event("click"));
+  expect(details).toHaveBeenCalledWith("claude-code");
+  summary.close();
+  expect(text()).not.toContain(t.briefReporter.revoked);
+});
+
+it("展开中跨过重置点会退为上次用量，不额外请求，关闭后释放到期检查", async () => {
+  vi.useFakeTimers();
+  try {
+    const now = Date.now();
+    const read = vi.fn(async (): Promise<AgentUsageView> => ({ status: "ready", snapshot: {
+      observedAt: now, windows: [{ usedPercent: 94, durationMinutes: 300, resetsAt: now + 1000 }],
+    } }));
+    const summary = createUsageSummary({ access: async () => "test", read, clients: vi.fn(), details: vi.fn(), back: vi.fn() });
+    const states = () => (summary.root as unknown as PanelNode).children.slice(1).map(node => node.dataset.usage);
+    await summary.open();
+    expect(states()).toEqual(["low", "low"]);
+    vi.advanceTimersByTime(1000);
+    expect(states()).toEqual(["old", "old"]);
+    expect(read).toHaveBeenCalledTimes(2);
+    await summary.open();
+    summary.close();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
 });
 
 it("日常设置仅打开时读取，选择后才请求该城市预报，关闭后清空显示", async () => {
