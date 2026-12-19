@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "starlight-neko",
   "name": "星夜小招",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "permissions": [],
   "clips": {
     "idle": {
@@ -418,6 +418,78 @@
           "framesPerSecond": 10
         }
       ]
+    },
+    "walk": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/walk.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/walk.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 16,
+          "framesPerSecond": 10
+        }
+      ]
+    },
+    "run": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/run.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/run.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 24,
+          "framesPerSecond": 15
+        }
+      ]
+    },
+    "skip": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/skip.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/skip.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 24,
+          "framesPerSecond": 15
+        }
+      ]
+    },
+    "scout": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/scout.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/scout.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 22,
+          "framesPerSecond": 10
+        }
+      ]
     }
   },
   "states": {
@@ -603,6 +675,38 @@
       "id": "finger-heart",
       "clips": [
         "finger-heart"
+      ],
+      "priority": 1,
+      "interruptible": true
+    },
+    {
+      "id": "walk",
+      "clips": [
+        "walk"
+      ],
+      "priority": 1,
+      "interruptible": true
+    },
+    {
+      "id": "run",
+      "clips": [
+        "run"
+      ],
+      "priority": 1,
+      "interruptible": true
+    },
+    {
+      "id": "skip",
+      "clips": [
+        "skip"
+      ],
+      "priority": 1,
+      "interruptible": true
+    },
+    {
+      "id": "scout",
+      "clips": [
+        "scout"
       ],
       "priority": 1,
       "interruptible": true
