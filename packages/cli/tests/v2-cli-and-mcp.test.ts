@@ -47,6 +47,18 @@ describe("Hook 事件映射", () => {
     expect(mapCodexHook({ ...raw, hook_event_name: "SessionEnd" })).toMatchObject({ phase: "cancelled", summary: "会话已结束", eventKind: "session_ended" });
     expect(mapCodexHook({ ...raw, hook_event_name: "StopFailure" })).toBeNull();
   });
+  it("Claude 批次结束只向同一会话报告工作，不读取工具结果", () => {
+    const raw = {
+      hook_event_name: "PostToolBatch", session_id: "batch-1", cwd: "C:/private/project",
+      tool_name: "private", tool_calls: [{ tool_response: "private" }],
+    };
+    expect(mapClaudeCodeHook(raw, 50)).toEqual({
+      host: "claude-code", sessionId: "batch-1", phase: "working", projectName: "project",
+      summary: "工具批次结束，继续处理", observedAt: 50,
+    });
+    expect(mapCodexHook(raw, 50)).toBeNull();
+  });
+
   it.each([mapClaudeCodeHook, mapCodexHook])("旧 Runtime 拒绝扩展字段时，用同一会话重发基础关停事件 %p", async map => {
     const event = map({ hook_event_name: "SessionEnd", session_id: "fixture", cwd: "/" })!;
     const reportSession = vi.fn().mockRejectedValueOnce(new ManekiClientError("unknown field", 400)).mockResolvedValue({});
@@ -382,6 +394,56 @@ it("Gemini CLI 独立配对、按真实配置执行 Hook、保留终态并可无
   expect(JSON.parse(readFileSync(settings, "utf8"))).toEqual(existing);
   expect(await check()).toMatchObject({ configured: false, installedEvents: 0 });
 }, 25_000);
+
+it("Claude 批次接入保留第三方配置、更新幂等并可修复重复项和切回", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "maneki batch fixture-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const configDir = join(dir, "runtime");
+  const settings = join(dir, "settings.json");
+  const external = { hooks: [{ type: "command", command: "echo existing" }] };
+  const original = { hooks: { PostToolUse: [external], PostToolBatch: [external] } };
+  writeFileSync(settings, JSON.stringify(original));
+  const runtime = await startRuntime({ configDir });
+  cleanups.push(() => runtime.stop());
+  const run = (...args: string[]) => execFileAsync(process.execPath, [CLI_BIN, "setup", "claude-code", ...args], {
+    env: { ...process.env, CLAUDE_CONFIG_DIR: dir, MANEKI_RUNTIME_PORT: String(runtime.port), MANEKI_CONFIG_DIR: configDir },
+  });
+  const read = () => JSON.parse(readFileSync(settings, "utf8"));
+  const status = async () => JSON.parse((await run("--check", "--json")).stdout);
+  await expect(run("--post-tool-use", "mcp")).rejects.toMatchObject({ code: 1 });
+  expect(read()).toEqual(original);
+  await run();
+  const single = read();
+  expect(single.hooks.PostToolUse).toHaveLength(2);
+  expect(single.hooks.PostToolBatch).toEqual([external]);
+  await run("--post-tool-use", "batch");
+  const saved = read();
+  expect(saved.hooks.PostToolUse).toEqual([external]);
+  expect(saved.hooks.PostToolBatch).toEqual([external, single.hooks.PostToolUse[1]]);
+  expect(await status()).toMatchObject({
+    configured: true, installedEvents: 8, totalEvents: 8, mode: "command", postToolEvent: "PostToolBatch",
+  });
+  expect((await run("--check")).stdout).toContain("PostToolBatch");
+  await run();
+  expect(read()).toEqual(saved);
+  const mixed = read();
+  mixed.hooks.PostToolUse.push(single.hooks.PostToolUse[1]);
+  mixed.hooks.PostToolBatch[0].hooks.push(single.hooks.PostToolUse[1].hooks[0]);
+  writeFileSync(settings, JSON.stringify(mixed));
+  expect(await status()).toMatchObject({ configured: false, staleManaged: true, installedEvents: 8 });
+  await run();
+  const repaired = read();
+  expect(repaired.hooks.PostToolUse).toEqual([external]);
+  expect(repaired.hooks.PostToolBatch.flatMap((g: typeof external) => g.hooks))
+    .toEqual([...external.hooks, ...single.hooks.PostToolUse[1].hooks]);
+  expect((await status()).configured).toBe(true);
+  await run("--post-tool-use", "command");
+  expect(read()).toEqual(single);
+  expect(await status()).not.toHaveProperty("postToolEvent");
+  await run("--post-tool-use", "batch");
+  await run("--uninstall");
+  expect(read()).toEqual(original);
+}, 20_000);
 
 it.each([
   { host: "codex", configName: "hooks.json", matcher: "^(request_user_input|AskUserQuestion)$" },

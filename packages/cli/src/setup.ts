@@ -86,10 +86,11 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
     options: { uninstall: { type: "boolean" }, check: { type: "boolean" }, json: { type: "boolean" }, "post-tool-use": { type: "string" } },
   });
   const postToolMode = values["post-tool-use"];
+  const validPostToolMode = (host === "codex" && (postToolMode === "command" || postToolMode === "mcp")) ||
+    (host === "claude-code" && (postToolMode === "command" || postToolMode === "batch"));
   if ((host !== "opencode" && !isHookHost(host)) || rest.length || (values.uninstall && values.check) || (values.json && !values.check) ||
-      (postToolMode !== undefined && (host !== "codex" || values.uninstall || values.check ||
-        (postToolMode !== "command" && postToolMode !== "mcp")))) {
-    throw new Error(`用法：maneki setup <${watchdogHosts.join("|")}> [--uninstall|--check [--json]|--post-tool-use <command|mcp>]`);
+      (postToolMode !== undefined && (!validPostToolMode || values.uninstall || values.check))) {
+    throw new Error(`用法：maneki setup <${watchdogHosts.join("|")}> [--uninstall|--check [--json]|--post-tool-use <command|mcp|batch>]`);
   }
 
   if (host === "opencode") {
@@ -154,6 +155,14 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
     const prefix = /^"([^"]+)" "([^"]+)" /.exec(command.slice(marker + WINDOWS_CMD_ARGS.length));
     return prefix !== null && isInstalledInvocation(prefix[1]!, prefix[2]!);
   };
+  // 仅由托管项决定上次选择。用户自有的批次命令不能让旧版 Claude 意外切换模式。
+  const claudeBatch = host === "claude-code" && (postToolMode === "batch" ||
+    (postToolMode === undefined && Array.isArray(hooks.PostToolBatch) && hooks.PostToolBatch.some((group) => {
+      const handlers = object(group).hooks;
+      return Array.isArray(handlers) && handlers.some(matches);
+    })));
+  const managedEvents = host === "claude-code" ? [...events, "PostToolBatch"] : events;
+  let claudeCompletions = 0;
   let installedEvents = 0;
   let hasManagedHandlers = false;
   let staleManaged = false;
@@ -161,7 +170,7 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
   let usesMcpPostTool = false;
   let mode: "command" | "mcp" | null = null;
   const cleaned = { ...hooks };
-  for (const event of events) {
+  for (const event of managedEvents) {
     const matcher = event === "PreToolUse" ? QUESTION_MATCHER[host] : undefined;
     const groups = Object.hasOwn(hooks, event) ? hooks[event] : [];
     if (!Array.isArray(groups)) throw new Error(`无法合并 ${event}，预期为数组`);
@@ -184,7 +193,10 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
         return Array.isArray(handlers) && handlers.some(isManagedCodexMcpHook);
       }));
     }
-    const eventReplacement = replacement && isCodexPostTool && usesMcpPostTool ? codexMcpHook : replacement;
+    const claudeCompletion = host === "claude-code" && (event === "PostToolUse" || event === "PostToolBatch");
+    const inactive = claudeCompletion && (event === "PostToolBatch") !== claudeBatch;
+    const eventReplacement = !replacement || inactive ? undefined
+      : isCodexPostTool && usesMcpPostTool ? codexMcpHook : replacement;
     let configured = false;
     let replaced = false;
     const remaining = groups.flatMap((group) => {
@@ -194,10 +206,14 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
         (isCodexPostTool && isManagedCodexMcpHook(handler))));
       if (!owned.size) return [entry];
       hasManagedHandlers = true;
+      if (claudeCompletion) {
+        claudeCompletions += owned.size;
+        if (claudeCompletions > 1) staleManaged = true;
+      }
       const other = entry.hooks.filter((handler) => !owned.has(handler));
       const matcherChanged = matcher !== undefined && entry.matcher !== matcher;
       if (matcherChanged) legacyPreToolUse = true;
-      else configured = true;
+      else if (!inactive) configured = true;
       // 混合组保留原匹配规则，Maneki 会单独添加带专用匹配规则的组。
       if (!eventReplacement || replaced || (matcherChanged && other.length)) {
         return other.length ? [{ ...entry, hooks: other }] : [];
@@ -212,18 +228,19 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
       return [{ ...entry, ...(matcher ? { matcher } : {}), hooks: handlers }];
     });
     if (configured) installedEvents++;
-    if ((event === "PostToolUse" || event === "AfterTool") && configured) mode = usesMcpPostTool ? "mcp" : "command";
+    if ((event === "PostToolUse" || event === "AfterTool" || event === "PostToolBatch") && configured) mode = usesMcpPostTool ? "mcp" : "command";
     if (eventReplacement && !replaced) remaining.push({ ...(matcher ? { matcher } : {}), hooks: [eventReplacement] });
     if (remaining.length) cleaned[event] = remaining;
-    else delete cleaned[event];
+    else if (groups.length) delete cleaned[event];
   }
 
   if (values.check) {
-    const configured = installedEvents === events.length && !legacyPreToolUse;
+    const configured = installedEvents === events.length && !legacyPreToolUse && !staleManaged;
     if (values.json) {
       const lastDrop = await latestHookDrop(host);
       process.stdout.write(JSON.stringify({
         configured, installedEvents, totalEvents: events.length, legacyPreToolUse, mode, lastDrop,
+        ...(claudeBatch ? { postToolEvent: "PostToolBatch" } : {}),
         ...(staleManaged ? { staleManaged: true } : {}),
       }) + "\n");
       return;
@@ -233,6 +250,7 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
       const drop = await latestHookDrop(host);
       if (drop) process.stdout.write(`最近一次丢弃（${drop.at}）：${dropReasons[drop.reason]}（${drop.reason}）。\n`);
     } catch { process.stdout.write("无法读取 Hook 诊断。\n"); }
+    if (claudeBatch) process.stdout.write("Claude Code 使用 PostToolBatch。\n");
     if (usesMcpPostTool) process.stdout.write("Codex PostToolUse 使用 maneki-watchdog MCP。\n");
     if (legacyPreToolUse) process.stdout.write(`检测到旧版 Maneki PreToolUse，请重新执行 setup ${host}。\n`);
     if (staleManaged) process.stdout.write(`检测到失效或重复的 Maneki Hook，请重新执行 setup ${host}。\n`);
@@ -259,5 +277,6 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
     `已配置：${path}\n在本次 setup 命令末尾加 --check 可核对配置。\n`);
   if (!values.uninstall && host === "codex") process.stdout.write("在 Codex /hooks 审阅并信任新增的 Hook。\n");
   if (host === "copilot-cli") process.stdout.write("重启 GitHub Copilot CLI 后生效。\n");
+  if (install && claudeBatch) process.stdout.write("请确认 Claude Code 支持 PostToolBatch，旧版本可用 --post-tool-use command 切回。\n");
   if (install && usesMcpPostTool) process.stdout.write("请确认 Codex 已连接 maneki-watchdog MCP，并在 Codex 配置中隐藏其模型工具。\n");
 }

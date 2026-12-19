@@ -74,6 +74,11 @@ function mapLifecycleHook(host: "claude-code" | "codex", raw: Record<string, unk
       }
       break;
     }
+    case "PostToolBatch":
+      if (host !== "claude-code") return null;
+      phase = "working";
+      summary = "工具批次结束，继续处理";
+      break;
     case "PermissionRequest":
       phase = "waiting_input";
       summary = cleanText(raw.tool_name) ? `等待确认 ${cleanText(raw.tool_name)}` : "等待权限确认";

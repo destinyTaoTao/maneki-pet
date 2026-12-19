@@ -109,6 +109,8 @@ Cursor 通过 [postToolUse 和 stop](https://cursor.com/docs/agent/hooks) 展示
 
 OpenCode 2 使用[只读服务端插件](https://opencode.ai/docs/build/plugins/server/)。重启宿主后，在对应项目中运行一次任务。小招按会话归属展示进度和结果，忽略子会话与无法确定归属的事件。Cursor 和 OpenCode 暂无待答提醒和额度数据。配置位置和排障见 [Windows 接入指南](docs/install-windows.md)。
 
+支持 [PostToolBatch](https://code.claude.com/docs/en/hooks#posttoolbatch) 的 Claude Code 可运行 `node $cli setup claude-code --post-tool-use batch`，整批工具结束后更新状态。此方式也覆盖拒绝提问后继续推理的情况。首次接入默认按单个工具上报，使用 `--post-tool-use command` 可以切回。
+
 ### Claude Code 手动配置
 
 运行 `node $cli pair claude-code --preset watchdog`。将以下配置合入本机的 `~/.claude/settings.json`，将 CLI 与配对输出的 `tokenFile` 替换为实际路径。已使用 `setup` 的用户可跳过手动配置，旧配置重新执行 `setup claude-code` 即可补上 `StopFailure`。

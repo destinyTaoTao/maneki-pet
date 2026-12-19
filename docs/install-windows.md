@@ -66,6 +66,10 @@ Cursor 和 OpenCode 只提供进度与结果。两者均可在命令后加 `--ch
 
 Claude Code 完成回合后的空闲消息不会触发招手。若怀疑漏报，运行 `maneki.cmd setup claude-code --check` 查看本机最近一次丢弃时间与原因。输入超过 1 MiB 会整条丢弃。诊断仅记录原因和时间。
 
+### 可选 · Claude Code 拒绝提问后及时恢复
+
+如果 Claude Code 支持 [PostToolBatch](https://code.claude.com/docs/en/hooks#posttoolbatch)（已验证 2.1.341），建议执行 `& "$env:LOCALAPPDATA\Maneki\maneki.cmd" setup claude-code --post-tool-use batch`，然后重开会话。指定过其他安装位置时换成实际路径。普通工具、用户回答和手动拒绝都在整批工具结束后更新，批内仍有工具执行时会稍晚。设置页再次更新接入会保留选择。旧版宿主请用 `--post-tool-use command` 切回默认的逐工具上报，拒绝时可能等到下一次工作或结束事件才解除待答。
+
 ### 可选 · 降低 Codex 密集工具调用延迟
 
 已在 Codex `0.172.0` 验证。默认接入使用命令 Hook。支持 `mcp_tool` Hook 的版本可以把每次工具结束的上报交给已连接的 stdio MCP 进程。此选项为已连接的 Codex 会话增加一个常驻桥进程。Windows 隔离安装版的单次采样中，0、1、3 条桥连接时，小招相关进程合计约 257、286、345 MiB。并行使用多个会话且需要满足 300 MiB 预算时，请保留默认命令模式。

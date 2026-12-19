@@ -9,7 +9,7 @@ import { runHookCommand, runReportCommand } from "./hooks.js";
 
 const usage = `Maneki v2 CLI
 用法：
-  maneki setup <${watchdogHosts.join("|")}> [--uninstall|--check [--json]|--post-tool-use <command|mcp>]
+  maneki setup <${watchdogHosts.join("|")}> [--uninstall|--check [--json]|--post-tool-use <command|mcp|batch>]
   maneki setup-claude-usage [--uninstall|--print-command|--wrap]
   maneki claude-usage --token-file <path> [--port <n>]
   maneki pair <name> [--preset watchdog|bot|full | --scopes ...] [--config-dir <dir>] [--port <n>] [--mcp-config] [--unique-name]
