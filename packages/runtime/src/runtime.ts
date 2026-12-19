@@ -220,7 +220,7 @@ export async function startRuntime(options: RuntimeOptions): Promise<StartedRunt
       runtimeEpoch: ws.runtimeEpoch,
       settings: () => {
         const s = readAssistantSettings(assistantStore);
-        return { version: s.version, timeZone: s.timeZone };
+        return { version: s.version, timeZone: s.timeZone, frequency: assistant.routine.frequency };
       },
       historyEpoch: () => assistantStore.epoch(),
       dnd: () => dnd.get(),
@@ -252,6 +252,7 @@ export async function startRuntime(options: RuntimeOptions): Promise<StartedRunt
       onClientRevoked: (clientId) => {
         ws.revokeClient(clientId);
         assistant.companion?.revoke(clientId);
+        assistant.routine.revoke(clientId);
       },
     });
     cleanup.http = () => http.stop();

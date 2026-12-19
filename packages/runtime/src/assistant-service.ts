@@ -21,6 +21,7 @@ import {
 } from "@maneki-pet/core";
 import type { CompanionService } from "./companion-service.js";
 import { CompanionStore } from "./companion-store.js";
+import { DailyRoutine } from "./daily-routine.js";
 import { AssistantStore } from "./assistant-store.js";
 import {
   AssistantError,
@@ -80,6 +81,7 @@ export interface AssistantServiceOptions {
  */
 export class AssistantService {
   companion?: CompanionService;
+  readonly routine: DailyRoutine;
   private readonly store: AssistantStore;
   private readonly now: () => number;
   private readonly scheduler: ReminderScheduler;
@@ -95,6 +97,10 @@ export class AssistantService {
   constructor(private readonly deps: AssistantServiceOptions) {
     this.store = deps.store;
     this.now = deps.now ?? Date.now;
+    this.routine = new DailyRoutine(this.store, this.now, frequencyChanged => {
+      if (frequencyChanged) this.companion?.policyChanged();
+      deps.feed.publish("assistant.changed", { revision: this.store.revision(), routine: true });
+    });
     this.dailyReminders = new RecurringReminders(this.store, this.now, "daily");
     this.weekdayReminders = new RecurringReminders(this.store, this.now, "weekday");
     this.weeklyReminders = new RecurringReminders(this.store, this.now, "weekly");
@@ -117,8 +123,13 @@ export class AssistantService {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.routine.stop();
     await this.companion?.stop();
     await this.scheduler.stop();
+  }
+
+  checkRoutineClient(client: string) {
+    if (this.stopped || !this.deps.active(client)) throw new AssistantError(403, "desktop_scope_required");
   }
 
   wakeReminders(): void {

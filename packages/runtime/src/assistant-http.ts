@@ -29,6 +29,26 @@ export async function handleAssistantHttp(
     }
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     const path = url.pathname.slice("/v1/assistant".length);
+    if (path === "/routine" || path === "/weather/search" || path === "/weather/refresh") {
+      if (!client.scopes.includes(DESKTOP_SCOPE) && !client.scopes.includes(ADMIN_SCOPE))
+        throw new AssistantError(403, "desktop_scope_required");
+      if (url.search) throw new AssistantError(400, "routine_invalid");
+      if (req.method === "GET" && path === "/routine") {
+        send(200, service.routine.view());
+        return;
+      }
+      if (req.method !== (path === "/routine" ? "PUT" : "POST")) throw new AssistantError(404, "not_found");
+      const data = await readBody(1024);
+      if (!data) return;
+      // 慢请求可能在校验头部之后被撤销。联网前和交付前都要检查。
+      service.checkRoutineClient(client.clientId);
+      const value = path === "/routine" ? service.routine.update(client.clientId, data)
+        : path === "/weather/search" ? await service.routine.search(client.clientId, data)
+        : await service.routine.refresh(client.clientId, data);
+      service.checkRoutineClient(client.clientId);
+      send(200, value);
+      return;
+    }
     if (path.startsWith("/companion/") && service.companion && (await handleCompanionHttp(req, res, client, service.companion, readBody))) {
       return;
     }

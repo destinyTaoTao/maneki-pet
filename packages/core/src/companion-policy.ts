@@ -1,5 +1,7 @@
 import { companionLimits, type CompanionPreferences, type CompanionBudget, type CompanionStatus } from "./companion-types.js";
+import { routineFrequencyHours, type RoutineFrequency } from "./daily-routine.js";
 export interface CompanionPolicyInput {
+  frequency?: RoutineFrequency | undefined;
   nowMs: number;
   timeZone: string;
   preferences: CompanionPreferences;
@@ -52,7 +54,8 @@ export function evaluateCompanion(input: CompanionPolicyInput): {
   const warm = b.firstEligibleAt + companionLimits.minIntervalMs;
   if (now < warm)
     return block("warming_up", warm);
-  let at = b.lastAutomaticAttemptAt === null ? now : b.lastAutomaticAttemptAt + companionLimits.minIntervalMs;
+  const interval = routineFrequencyHours[input.frequency ?? "often"] * 3_600_000;
+  let at = b.lastAutomaticAttemptAt === null ? now : b.lastAutomaticAttemptAt + Math.max(interval, companionLimits.minIntervalMs);
   const rolling = b.attempts.filter(a => a.at > now - 86400000).sort((a, c) => a.at - c.at);
   if (rolling.length >= 4)
     at = Math.max(at, rolling[rolling.length - 4]!.at + 86400000);

@@ -40,3 +40,4 @@ export * from "./agent-reminder.js";
 export * from "./companion-types.js";
 export * from "./companion-policy.js";
 export * from "./companion-templates.js";
+export * from "./daily-routine.js";

@@ -6,13 +6,13 @@ import { CompanionLeases } from "../src/companion-leases.js";
 import { CompanionService } from "../src/companion-service.js";
 import { EventFeed } from "../src/events.js";
 
-function fixture() {
+function fixture(frequency: () => "often" | "normal" | "quiet" = () => "often") {
  let now=Date.UTC(2026,10,14,1), mono=0;
  const runtime=new RuntimeStore(":memory:"), db=runtime.assistantStore(), store=new CompanionStore(db), feed=new EventFeed(), epoch=randomUUID(), connectionId=randomUUID();
  store.initialize(now);
  let revision=0;
  const leases=new CompanionLeases({runtimeEpoch:epoch,now:()=>now,mono:()=>mono,scopes:()=>["assistant"],ownsConnection:()=>true,policyRevision:()=>revision});
- const service=new CompanionService({store,leases,feed,runtimeEpoch:epoch,now:()=>now,mono:()=>mono,settings:()=>({version:1,timeZone:"UTC"}),historyEpoch:()=>0,dnd:()=>false,timers:false});
+ const service=new CompanionService({store,leases,feed,runtimeEpoch:epoch,now:()=>now,mono:()=>mono,settings:()=>({version:1,timeZone:"UTC",frequency:frequency()}),historyEpoch:()=>0,dnd:()=>false,timers:false});
  const acquire=()=>service.acquire("alice",{protocolVersion:1,runtimeEpoch:epoch,connectionId,displayInstanceId:randomUUID(),state:{visible:true,busyReasons:[],activitySeq:0}});
  return {runtime,store,service,leases,feed,epoch,acquire,tick:(n:number)=>{now+=n;mono+=n;},jumpWall:(n:number)=>{now+=n;},setRevision:()=>revision++};
 }
@@ -181,4 +181,25 @@ it("a failed first warmup write is not retried on every renewal while health is 
   expect(f.store.readState().budget.firstEligibleAt).not.toBeNull();
   expect(events.mock.calls.filter(c=>c[0].kind==="assistant.companion.policy").map(c=>c[0].payload.healthy)).toEqual([false,true]);
  }finally{vi.restoreAllMocks();f.service.stop();f.runtime.close();}
+});
+
+it("三档频次只延长间隔，首次暖机和既有预算不会被重置", () => {
+  let frequency: "often" | "normal" | "quiet" = "quiet";
+  const f = fixture(() => frequency);
+  try {
+    const lease = f.acquire();
+    for (let i = 1; i <= 1440; i++) {
+      f.tick(5000);
+      f.service.renew("alice", { protocolVersion: 1, runtimeEpoch: f.epoch, leaseId: lease.leaseId, stateSeq: i,
+        state: { visible: true, busyReasons: [], activitySeq: 0 } });
+    }
+    const first = f.store.readState().budget;
+    expect(first.attempts).toHaveLength(1);
+    for (const [value, hours] of [["quiet", 8], ["normal", 4], ["often", 2]] as const) {
+      frequency = value;
+      f.service.policyChanged();
+      expect(f.service.status().nextEligibleAt).toBe(first.lastAutomaticAttemptAt! + hours * 3600_000);
+      expect(f.store.readState().budget.attempts).toEqual(first.attempts);
+    }
+  } finally { f.service.stop(); f.runtime.close(); }
 });

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { companionDayKey, companionLimits, companionTemplatesFor, evaluateCompanion, selectCompanionTemplate,
   type CompanionAcquireRequest, type CompanionRenewRequest, type CompanionReleaseRequest,
   type CompanionSayRequest, type CompanionSayResponse, type CompanionAckRequest, type CompanionReplyTo,
-  type CompanionCharacter, type CompanionReference, type CompanionUtterance, type CompanionStatus, type CompanionLease } from "@maneki-pet/core";
+  type RoutineFrequency, type CompanionCharacter, type CompanionReference, type CompanionUtterance, type CompanionStatus, type CompanionLease } from "@maneki-pet/core";
 import { AssistantError } from "./assistant-settings.js";
 import { CompanionClock } from "./companion-clock.js";
 import type { CompanionStore } from "./companion-store.js";
@@ -10,7 +10,7 @@ import type { CompanionLeases } from "./companion-leases.js";
 import type { EventFeed } from "./events.js";
 
 interface Deps { store:CompanionStore; leases:CompanionLeases; feed:EventFeed; runtimeEpoch:string;
-  settings:()=>{version:number;timeZone:string}; historyEpoch:()=>number; dnd:()=>boolean;
+  settings:()=>{version:number;timeZone:string;frequency?:RoutineFrequency}; historyEpoch:()=>number; dnd:()=>boolean;
   now?:()=>number; mono?:()=>number; timers?:boolean }
 interface Item { clientId:string; utterance:CompanionUtterance; createdMono:number; result?:"displayed"|"discarded"; invalid:boolean }
 interface ManualEntry { requestId:string; at:number; atMono:number; response:CompanionSayResponse }
@@ -76,7 +76,7 @@ export class CompanionService {
     const lease=this.deps.leases.selectEligible();
     const trusted=state?this.clock.sample(state.budget.lastTrustedWallAt).trusted:false;
     const currentHealth=!state?"storage_unavailable":!trusted?"clock_untrusted":"healthy";
-    const verdict=state?evaluateCompanion({nowMs:now,timeZone:settings.timeZone,preferences:state.preferences,budget:state.budget,dnd:this.deps.dnd(),storageHealthy:true,clockTrusted:trusted,displayAvailable:!!lease,contentAvailable:this.unavailableDay.get(lease?.character ?? "cat")!==companionDayKey(now,settings.timeZone)}):{allowed:false,reason:"storage_unavailable" as const,nextEligibleAt:null};
+    const verdict=state?evaluateCompanion({nowMs:now,frequency:settings.frequency,timeZone:settings.timeZone,preferences:state.preferences,budget:state.budget,dnd:this.deps.dnd(),storageHealthy:true,clockTrusted:trusted,displayAvailable:!!lease,contentAvailable:this.unavailableDay.get(lease?.character ?? "cat")!==companionDayKey(now,settings.timeZone)}):{allowed:false,reason:"storage_unavailable" as const,nextEligibleAt:null};
     const changed=this.health===undefined?currentHealth!=="healthy":this.health!==currentHealth;
     this.health=currentHealth;
     if(changed){this.revision++;this.invalidatePending();}
@@ -111,7 +111,7 @@ export class CompanionService {
       const {preferences,budget}=this.deps.store.readState();const sample=this.clock.sample(budget.lastTrustedWallAt);
       if(!sample.trusted)return this.fail(503,"companion_clock_untrusted");
       if(mode==="automatic"){
-        const decision=evaluateCompanion({nowMs:now,timeZone:settings.timeZone,preferences,budget,dnd:this.deps.dnd(),storageHealthy:true,clockTrusted:true,displayAvailable:true,contentAvailable:true});
+        const decision=evaluateCompanion({nowMs:now,frequency:settings.frequency,timeZone:settings.timeZone,preferences,budget,dnd:this.deps.dnd(),storageHealthy:true,clockTrusted:true,displayAvailable:true,contentAvailable:true});
         if(!decision.allowed)return this.fail(503,"companion_state_unavailable");
       }
       const day=companionDayKey(now,settings.timeZone);
