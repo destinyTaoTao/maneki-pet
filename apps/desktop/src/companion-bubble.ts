@@ -31,6 +31,11 @@ export class CompanionBubble {
     this.replace({utteranceId:utterance.utteranceId,text:utterance.text,mode:utterance.mode,utterance},6000);
     if(utterance.actionId)this.deps.playAction(utterance.actionId);return true;
   }
+  showDaily(id: string, text: string): boolean {
+    if (this.busy || this.current) return false;
+    this.replace({ utteranceId: id, text, mode: "automatic" }, 5000);
+    return true;
+  }
   showImportant(id:string,text:string):void {if(!this.busy&&this.current?.mode!=="manual")this.replace({utteranceId:id,text,mode:"important"},4000);}
   showWaiting(id: string, text: string, waiting: WaitingBubble): boolean {
     if (this.busy || this.current?.mode === "manual" ||

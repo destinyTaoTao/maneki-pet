@@ -28,7 +28,8 @@ export function createAssistantSession(
     onEvent(event) {
       companion.onEvent(event);
       if (event.kind === "assistant.reminder" && typeof event.payload.body === "string") onReminder(event.payload.body);
-      if (event.kind === "assistant.changed" || event.kind === "assistant.observations_changed" || event.kind === "dnd.changed")
+      if (event.kind === "assistant.changed" && event.payload.routine === true) notify("routine.changed");
+      else if (event.kind === "assistant.changed" || event.kind === "assistant.observations_changed" || event.kind === "dnd.changed")
         notify(event.kind);
     },
     onStateChange(connected) {
@@ -54,7 +55,7 @@ export function createAssistantSession(
     notify,
     ...sessionActions,
     invalidate() { snapshotRevision++; },
-    async companionCall(path: string, body?: unknown): Promise<unknown> {
+    async companionCall<T = unknown>(path: string, body?: unknown): Promise<T> {
       if (!connection.token) throw new AssistantClientError("assistant_credential_pairing_required");
       return assistantCall(connection.token, path, body);
     },

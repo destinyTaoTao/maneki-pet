@@ -4,6 +4,7 @@ mod assistant_window;
 mod autostart;
 mod desktop_credential;
 mod hotkey;
+mod desktop_scene;
 mod interaction;
 mod session_return;
 mod companion_power;
@@ -404,6 +405,8 @@ pub fn run() {
             session_return::focus_host_window,
             runtime_info,
             companion_window_visible,
+            desktop_scene::desktop_scene,
+            desktop_scene::move_pet,
             companion_power::companion_power_generation,
             music::music_playing,
             desktop_credential::desktop_client_token,

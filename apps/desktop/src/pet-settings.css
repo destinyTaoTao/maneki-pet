@@ -78,7 +78,7 @@
 }
 .assistant-panel[data-compact="true"] .settings-categories {
   display: flex;
-  flex: 2;
+  flex: 3;
   align-items: center;
 }
 .settings-categories::before { content: ""; width: 1px; height: 16px; background: var(--rule); }

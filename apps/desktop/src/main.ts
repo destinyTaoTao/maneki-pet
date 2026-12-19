@@ -6,7 +6,7 @@ import {
   type CompanionDisplayState,
   petStates,
   type PetState,
-  type ValidatedPetPack,
+  type ValidatedPetPack, type RoutineView,
 } from "@maneki-pet/core";
 
 import { invoke } from "@tauri-apps/api/core";
@@ -23,6 +23,8 @@ import { assistantText } from "./assistant-text.js";
 import { AssistantClientError, assistantToken, readUsage } from "./assistant-client.js";
 import { UsageAlerts, type UsageProvider } from "./usage-alerts.js";
 import { PetPlayer } from "./player.js";
+import { DailyCompanion } from "./daily-companion.js";
+import { hasDesktopScene, desktopScene } from "./desktop-scene.js";
 import { MusicDance } from "./music-dance.js";
 import { CompanionClient } from "./companion-client.js";
 import { bindCompanionInputFocus, canAnimateBubble, companionDisplayState, CompanionPresence } from "./companion-presence.js";
@@ -174,6 +176,7 @@ function syncProactiveAvailability(): void {
   if (companionIdle !== idle) {
     companionIdle = idle;
     if (presence) syncCompanionDisplay(presence);
+    if (!idle) companionBubble?.dropAutomatic();
   }
   if (!canAnimateBubble(presence, idle, reducedMotion.matches)) player.stopBubbleAction();
   setUsageAlertAvailability(ready && latestExpression !== "waiting_input");
@@ -249,16 +252,35 @@ function closeAssistant(): void {
   if (document.hasFocus()) petButton.focus();
   if (inline) layout.request("closed");
 }
+const daily = new DailyCompanion({
+  now: Date.now, storage: localStorage,
+  visible: () => nativeVisible && !document.hidden,
+  available: () => runtimeDnd === false && usageExpressionReady && latestExpression === "idle" &&
+    !companionPresence?.snapshot().busyReasons.length && status.dataset.visible !== "true" && !motion.active,
+  scene: readIdle => hasDesktopScene() ? desktopScene(readIdle) :
+    Promise.resolve({ fullscreen: !!document.fullscreenElement, idleSeconds: null }),
+  weather: version => assistantSession.companionCall<RoutineView>("/weather/refresh", { version }),
+  show: text => companionBubble?.showDaily(crypto.randomUUID(), text) ?? false,
+});
+let routineGeneration = 0;
+async function loadRoutine(): Promise<void> {
+  const request = ++routineGeneration;
+  const prefs = await assistantSession.companionCall<RoutineView>("/routine").catch(() => undefined);
+  if (request === routineGeneration) daily.apply(prefs);
+}
 const runtimeEvents = new RuntimeEventHub();
 const assistantSession = createAssistantSession(runtimeEvents, {
   say: sayCompanion,
   onReady: ready => {
     void companionClient?.connected(ready);
+    void loadRoutine();
     void overview.refresh();
   },
   onDisconnected: () => {
     overview.close();
     companionClient?.disconnected();
+    routineGeneration++;
+    daily.apply();
   },
   onEvent:(event)=>{
     if (event.kind === "assistant.observations_changed") {
@@ -269,6 +291,7 @@ const assistantSession = createAssistantSession(runtimeEvents, {
     else companionClient?.onEvent(event);
   },
 }, showBubble, change => {
+  if (change === "routine.changed") void loadRoutine();
   panelWindow.notify(change);
   inline?.notify(change);
 });
@@ -504,6 +527,7 @@ companionPresence=new CompanionPresence(state=>{
 const visibilityTimer = setInterval(() => {
   companionClient?.checkClock();
   void refreshCompanionVisibility().then(visible => {
+    void daily.tick();
     if (visible && music) {
       syncProactiveAvailability();
       void music.check();
@@ -529,6 +553,8 @@ window.addEventListener("pagehide", () => {
   visibilityGeneration++;
   layout.dispose();
   clearInterval(visibilityTimer);
+  routineGeneration++;
+  daily.apply();
   reducedMotion.removeEventListener("change", syncMotionPreference);
   companionPresence?.setVisible(false);
   setUsageAlertAvailability(false);

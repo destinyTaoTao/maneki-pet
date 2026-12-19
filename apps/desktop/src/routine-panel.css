@@ -1,0 +1,73 @@
+.assistant-panel .routine-field {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 1fr auto;
+  gap: 3px 10px;
+  padding: 11px 0;
+  margin: 0;
+  border-bottom: 1px solid var(--rule);
+}
+.assistant-panel .routine-field > strong { font-size: 14px; }
+.assistant-panel .routine-field > small { grid-column: 1; line-height: 1.55; text-wrap: pretty; }
+.assistant-panel .routine-field > :is(input, select) { grid-area: 1 / 2 / 3 / 3; margin: 0; }
+.assistant-panel .routine-field select {
+  background: var(--field);
+  color: var(--accent-strong, var(--accent));
+  border: 1px solid var(--rule);
+  padding: 7px 6px;
+  width: auto;
+  font-size: 13px;
+  border-radius: 9px;
+}
+.assistant-panel .routine-field input[type="checkbox"] {
+  appearance: none;
+  width: 38px;
+  height: 22px;
+  padding: 3px;
+  border-radius: 20px;
+  background: var(--muted);
+  border: 0;
+  cursor: pointer;
+}
+.routine-field input[type="checkbox"]::after {
+  content: "";
+  display: block;
+  width: 16px;
+  height: 16px;
+  background: white;
+  border-radius: 50%;
+}
+.assistant-panel .routine-field input[type="checkbox"]:checked { background: var(--accent); }
+.routine-field input[type="checkbox"]:checked::after { transform: translateX(16px); }
+.routine-field :is(input, select):disabled { opacity: .55; cursor: default; }
+.assistant-panel .routine-weather {
+  background: var(--tonal);
+  border-radius: 16px;
+  padding: 14px 16px;
+  margin: 16px 0 0;
+}
+.routine-weather > div:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  padding-bottom: 7px;
+}
+.assistant-panel .routine-weather h3 { margin: 0; font-size: 15px; }
+.routine-weather > div:first-child strong { color: var(--accent-strong, var(--accent)); font-size: 13px; overflow-wrap: anywhere; }
+.assistant-panel .routine-forecast { margin: 0 0 7px; font-size: 13px; }
+.assistant-panel .routine-search { display: flex; gap: 8px; align-items: center; margin: 9px 0; }
+.assistant-panel .routine-search input { min-width: 0; flex: 1; margin: 0; background: var(--field); }
+.assistant-panel .routine-search button { background: var(--accent); color: var(--on-accent); margin: 0; padding: 7px 15px; }
+.routine-weather > small { display: block; line-height: 1.6; margin: 7px 0 0; }
+.assistant-panel .routine-status { margin: 5px 0; font-size: 13px; color: var(--accent-strong, var(--accent)); }
+.routine-status:empty { display: none; }
+.routine-results { display: grid; gap: 5px; }
+.assistant-panel .routine-results button { text-align: left; margin: 0; padding: 8px; border-radius: 9px; overflow-wrap: anywhere; }
+.assistant-panel .routine-weather button:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 3px; }
+@media (max-width: 450px) {
+  .assistant-panel .routine-field { gap: 5px; }
+  .assistant-panel .routine-field > :is(select, input) { grid-row: 1; }
+  .assistant-panel .routine-field > small { grid-column: 1 / -1; }
+}

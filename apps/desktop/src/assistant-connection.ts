@@ -3,7 +3,7 @@ import { canShareEventStream, type RuntimeEventHub, type RuntimeEventSubscriber 
 import { connectEvents, ensureRuntime } from "./runtime-client.js";
 import { isTauriRuntime } from "./window-drag.js";
 
-export type PanelChange = "connected" | "disconnected" | "assistant.changed" | "assistant.observations_changed" | "dnd.changed";
+export type PanelChange = "routine.changed" | "connected" | "disconnected" | "assistant.changed" | "assistant.observations_changed" | "dnd.changed";
 export type AssistantFeed = RuntimeEventHub | { requestAccess(): Promise<void> };
 
 /** 主窗负责配对与事件流。独立看板只读取已有凭证，用主窗转来的变化通知刷新自己的快照。 */

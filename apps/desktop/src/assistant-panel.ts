@@ -15,6 +15,9 @@ import {
 } from "./session-return.js";
 import { observationHostLabel, sessionPhaseText } from "@maneki-pet/core";
 import { button, el, syncChildren } from "./panel-elements.js";
+import { hasDesktopScene } from "./desktop-scene.js";
+import { createRoutinePanel } from "./routine-panel.js";
+import { routineText } from "./routine-text.js";
 import { createHostConnections } from "./host-connections.js";
 import { createUsagePanel } from "./usage-panel.js";
 import type { UsageAlertSettings } from "./usage-card.js";
@@ -102,7 +105,8 @@ export function createAssistantPanel(
       return;
     }
     if (host.hidden) return;
-    if (change === "connected") void refreshVisible().catch(showError);
+    if (change === "routine.changed") void routine.refresh();
+    else if (change === "connected") void refreshVisible().catch(showError);
     else if (change === "dnd.changed") {
       if (tab === "settings") void refreshSettings().catch(showError);
     } else void refresh(change === "assistant.observations_changed" ? "sessions" : "all").catch(showError);
@@ -234,7 +238,8 @@ export function createAssistantPanel(
   }
 
   function syncLayout(): void {
-    const compact = !standalone && tab === "settings" && host.dataset.settingsPage !== "connections";
+    const compact = !standalone && tab === "settings" &&
+      host.dataset.settingsPage !== "connections" && host.dataset.settingsPage !== "routine";
     host.dataset.compact = String(compact);
     for (const key of ["usage", "agenda"] as const) {
       const control = tabButtons.get(key)!;
@@ -248,7 +253,7 @@ export function createAssistantPanel(
   function selectTab(name: View): void {
     if (tab !== name) notice.textContent = "";
     if (name !== "sessions") focusRequested = undefined;
-    if (name !== "settings") pet?.stopPreview();
+    if (name !== "settings") { pet?.stopPreview(); routine.hide(); }
     if (name !== "usage") usage.hide();
     tab = name;
     host.dataset.tab = name;
@@ -857,13 +862,22 @@ export function createAssistantPanel(
   connections.className = "pet-connections";
   connections.append(hosts.root, el("h2", t.pairedClients), partners);
   if (runtimeInfo) connections.append(runtimeInfo);
+  const routine = createRoutinePanel({
+    async token() {
+      await connect(true);
+      if (!connection.token) throw new AssistantClientError("runtime_unavailable");
+      return connection.token;
+    },
+    perform,
+    windows: hasDesktopScene(),
+  });
   function goBack(): void {
     if (fromBoard) {
       selectTab("sessions");
       (emptyBoard.hidden ? addHost : firstHost).focus();
       return;
     }
-    const origin = connections.hidden ? 0 : 1;
+    const origin = Math.max(0, sections.findIndex(item => !item.section.hidden));
     selectCategory("home");
     if (connection.token) void perform(refreshSettings);
     categoryButtons[origin]!.focus();
@@ -876,6 +890,7 @@ export function createAssistantPanel(
   categories.setAttribute("aria-label", t.settingsHome);
   const sections = [
     { section: appearanceBlock, label: t.wardrobe, id: "wardrobe" },
+    { section: routine.root, label: routineText.title, id: "routine" },
     { section: connections, label: t.connections, id: "connections" },
   ] as const;
   let fromBoard = false;
@@ -887,8 +902,8 @@ export function createAssistantPanel(
     hosts.heading.hidden = true;
     preferences.hidden = !home;
     host.dataset.settingsPage = id;
-    back.hidden = standalone ? home : id !== "connections";
-    if (tab === "settings") heading.textContent = id === "connections" ? t.integrations :
+    back.hidden = standalone ? home : id !== "connections" && id !== "routine";
+    if (tab === "settings") heading.textContent = id === "connections" ? t.integrations : id === "routine" ? routineText.heading :
       standalone && id === "wardrobe" ? t.appearanceTitle : t.settingsHome;
     const actions = categoryButtons[0]!;
     actions.textContent = !standalone && id === "wardrobe" ? t.shortcutLabels.back : t.wardrobe;
@@ -899,6 +914,8 @@ export function createAssistantPanel(
     });
     content.scrollTop = 0;
     syncLayout();
+    if (tab === "settings" && id === "routine") routine.show();
+    else routine.hide();
     if (tab === "settings" && id === "connections") {
       void hosts.refresh();
       if (connection.token) void perform(refreshSettings);
@@ -908,7 +925,7 @@ export function createAssistantPanel(
     const choice = button(label, () => {
       if (!standalone && id === "wardrobe" && !appearanceBlock.hidden) return goBack();
       selectCategory(id);
-      if (standalone || id === "connections") back.focus();
+      if (!back.hidden) back.focus();
       else choice.focus();
     });
     section.id = "pet-settings-" + id;
@@ -1111,7 +1128,7 @@ export function createAssistantPanel(
 
   async function refreshVisible(): Promise<void> {
     await refresh();
-    if (tab === "settings") await refreshSettings();
+    if (tab === "settings") await Promise.all([refreshSettings(), routine.refresh()]);
   }
 
   async function snoozeCompanion(): Promise<void> {
@@ -1221,6 +1238,7 @@ export function createAssistantPanel(
     },
     reuse: assistantSession.reuse,
     close(): void {
+      routine.hide();
       cancelRefresh();
       clientsGeneration++;
       pet?.stopPreview();
@@ -1240,6 +1258,7 @@ export function createAssistantPanel(
       hosts.resetView();
     },
     dispose(): void {
+      routine.hide();
       cancelRefresh();
       pet?.stopPreview();
       hosts.dispose();

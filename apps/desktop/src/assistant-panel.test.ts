@@ -1,3 +1,4 @@
+import type { RoutineView } from "@maneki-pet/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createAssistantSession } from "./assistant-session.js";
 import { createAssistantPanel } from "./assistant-panel.js";
@@ -77,6 +78,75 @@ beforeEach(() => {
 afterEach(() => {
   vi.resetAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("日常设置仅打开时读取，选择后才请求该城市预报，关闭后清空显示", async () => {
+  const place = { id: 300, name: "青城", country: "示例", region: "星洲" };
+  const forecast = { date: "2026-11-14", updatedAt: Date.now(), low: 3, high: 12, code: 61, precipitation: 70 };
+  let view: RoutineView = { version: 0, hourly: false, morning: false, frequency: "often", breakMinutes: 0, place: null, forecast: null };
+  call.mockImplementation(async (_token, path, body) => {
+    if (path === "/routine") {
+      if (body) {
+        expect(body.version).toBe(view.version);
+        view = { ...view, version: view.version + 1,
+          ...(body.frequency && { frequency: body.frequency }),
+          ...("placeId" in body && { place: body.placeId === 300 ? place : null, forecast: null }),
+        };
+        panel.notify("routine.changed");
+      }
+      return view;
+    }
+    if (path === "/weather/search") return [place];
+    if (path === "/weather/refresh") return view = { ...view, forecast };
+    return snapshot;
+  });
+  const { panel, host } = setup();
+  const node = (cls: string) => host.all().find(n => n.className === cls)!;
+  const click = (name: string) => host.all().find(n => n.textContent === name)!.dispatchEvent(new Event("click"));
+  try {
+    await panel.open("settings");
+    expect(call.mock.calls.some(([, path]) => path === "/routine")).toBe(false);
+    click("日常");
+    expect(host.dataset.settingsPage).toBe("routine");
+    await vi.waitFor(() => expect(node("routine-frequency")).toHaveProperty("disabled", false));
+    expect(node("routine-frequency").value).toBe("often");
+    node("routine-frequency").value = "quiet";
+    node("routine-frequency").dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(node("routine-frequency")).toHaveProperty("disabled", false));
+    expect(view.frequency).toBe("quiet");
+    node("routine-query").value = "青城";
+    expect(call.mock.calls.some(([, path]) => path.startsWith("/weather/"))).toBe(false);
+    node("routine-search").dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(node("routine-results").children).toHaveLength(1));
+    expect(call.mock.calls.some(([, path]) => path === "/weather/refresh")).toBe(false);
+    node("routine-results").children[0]!.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(node("routine-forecast").textContent).toContain("3–12°C"));
+    expect(call.mock.calls.find(([, path]) => path === "/weather/refresh")?.[2]).toEqual({ version: 2 });
+    click("关闭天气");
+    await vi.waitFor(() => expect(node("routine-forecast").textContent).toBe(""));
+    expect(view.place).toBeNull();
+    expect(node("routine-query").value).toBe("");
+    click(t.settingsBack);
+    expect(host.dataset.settingsPage).toBe("home");
+    expect(document.activeElement).toBe(host.all().find(n => n.textContent === "日常"));
+  } finally { panel.dispose(); }
+});
+
+it("旧 Runtime 无日常接口时禁用联网按钮，不影响原有设置和守夜", async () => {
+  call.mockImplementation(async (_token, path) => {
+    if (path === "/routine") throw new AssistantClientError("not_found", 404);
+    return snapshot;
+  });
+  const { panel, host } = setup();
+  try {
+    await panel.open("settings");
+    host.all().find(n => n.textContent === "日常")!.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(host.all().some(n => n.textContent.includes("请更新小招后台"))).toBe(true));
+    expect(host.all().find(n => n.className === "routine-query")).toHaveProperty("disabled", true);
+    host.all().find(n => n.textContent === "守夜")!.dispatchEvent(new Event("click"));
+    expect(host.dataset.tab).toBe("sessions");
+    expect(call.mock.calls.some(([, path]) => path.startsWith("/weather/"))).toBe(false);
+  } finally { panel.dispose(); }
 });
 
 it("三套形象按偏好加载不改变位置，旧形象和未知值回退到星夜小招", async () => {
