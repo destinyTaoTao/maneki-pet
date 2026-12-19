@@ -1,0 +1,611 @@
+{
+  "schemaVersion": 1,
+  "id": "starlight-neko",
+  "name": "星夜小招",
+  "version": "1.0.0",
+  "permissions": [],
+  "clips": {
+    "idle": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/idle.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/idle.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 36,
+          "framesPerSecond": 10
+        }
+      ]
+    },
+    "thinking": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/thinking.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/thinking.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 25,
+          "framesPerSecond": 10
+        }
+      ]
+    },
+    "working": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/working.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/working.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 25,
+          "framesPerSecond": 10
+        }
+      ]
+    },
+    "waiting": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/waiting.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/waiting.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 25,
+          "framesPerSecond": 10
+        }
+      ]
+    },
+    "celebrating": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/celebrating.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/celebrating.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 21,
+          "framesPerSecond": 10
+        }
+      ]
+    },
+    "error": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/error.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/error.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 24,
+          "framesPerSecond": 10
+        }
+      ]
+    },
+    "sleeping": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/sleeping.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/sleeping.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 36,
+          "framesPerSecond": 10
+        }
+      ]
+    },
+    "wave": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/wave.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/wave.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 18,
+          "framesPerSecond": 10
+        }
+      ]
+    },
+    "click-response": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/click-response.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/click-response.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 15,
+          "framesPerSecond": 10
+        }
+      ]
+    },
+    "nose-boop": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/nose-boop.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/nose-boop.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 15,
+          "framesPerSecond": 10
+        }
+      ]
+    },
+    "stretch": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/stretch.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/stretch.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 20,
+          "framesPerSecond": 10
+        }
+      ]
+    },
+    "knead": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/knead.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/knead.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 20,
+          "framesPerSecond": 10
+        }
+      ]
+    },
+    "rub-face": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/rub-face.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/rub-face.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 18,
+          "framesPerSecond": 10
+        }
+      ]
+    },
+    "scratch-ear": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/scratch-ear.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/scratch-ear.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 18,
+          "framesPerSecond": 10
+        }
+      ]
+    },
+    "head-tilt": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/head-tilt.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/head-tilt.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 16,
+          "framesPerSecond": 10
+        }
+      ]
+    },
+    "look-around": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/look-around.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/look-around.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 20,
+          "framesPerSecond": 10
+        }
+      ]
+    },
+    "clap": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/clap.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/clap.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 16,
+          "framesPerSecond": 10
+        }
+      ]
+    },
+    "jump": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/jump.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/jump.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 15,
+          "framesPerSecond": 10
+        }
+      ]
+    },
+    "dance": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/dance.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/dance.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 20,
+          "framesPerSecond": 10
+        }
+      ]
+    },
+    "spin": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/spin.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/spin.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 16,
+          "framesPerSecond": 10
+        }
+      ]
+    },
+    "yawn": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/yawn.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/yawn.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 20,
+          "framesPerSecond": 10
+        }
+      ]
+    },
+    "bow": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/bow.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/bow.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 18,
+          "framesPerSecond": 10
+        }
+      ]
+    },
+    "finger-heart": {
+      "sources": [
+        {
+          "renderer": "video-alpha",
+          "path": "assets/finger-heart.webm",
+          "mimeType": "video/webm"
+        },
+        {
+          "renderer": "spritesheet",
+          "path": "assets/finger-heart.webp",
+          "mimeType": "image/webp",
+          "frameWidth": 192,
+          "frameHeight": 192,
+          "frameCount": 18,
+          "framesPerSecond": 10
+        }
+      ]
+    }
+  },
+  "states": {
+    "idle": {
+      "clips": [
+        "idle"
+      ],
+      "weights": [
+        1
+      ]
+    },
+    "thinking": {
+      "clips": [
+        "thinking"
+      ],
+      "weights": [
+        1
+      ]
+    },
+    "working": {
+      "clips": [
+        "working"
+      ],
+      "weights": [
+        1
+      ]
+    },
+    "waiting_input": {
+      "clips": [
+        "waiting"
+      ],
+      "weights": [
+        1
+      ]
+    },
+    "celebrating": {
+      "clips": [
+        "celebrating"
+      ],
+      "weights": [
+        1
+      ]
+    },
+    "error": {
+      "clips": [
+        "error"
+      ],
+      "weights": [
+        1
+      ]
+    },
+    "sleeping": {
+      "clips": [
+        "sleeping"
+      ],
+      "weights": [
+        1
+      ]
+    }
+  },
+  "actions": [
+    {
+      "id": "wave",
+      "clips": [
+        "wave"
+      ],
+      "priority": 1,
+      "interruptible": true
+    },
+    {
+      "id": "click-response",
+      "clips": [
+        "click-response"
+      ],
+      "priority": 1,
+      "interruptible": true
+    },
+    {
+      "id": "nose-boop",
+      "clips": [
+        "nose-boop"
+      ],
+      "priority": 1,
+      "interruptible": true
+    },
+    {
+      "id": "stretch",
+      "clips": [
+        "stretch"
+      ],
+      "priority": 1,
+      "interruptible": true
+    },
+    {
+      "id": "knead",
+      "clips": [
+        "knead"
+      ],
+      "priority": 1,
+      "interruptible": true
+    },
+    {
+      "id": "rub-face",
+      "clips": [
+        "rub-face"
+      ],
+      "priority": 1,
+      "interruptible": true
+    },
+    {
+      "id": "scratch-ear",
+      "clips": [
+        "scratch-ear"
+      ],
+      "priority": 1,
+      "interruptible": true
+    },
+    {
+      "id": "head-tilt",
+      "clips": [
+        "head-tilt"
+      ],
+      "priority": 1,
+      "interruptible": true
+    },
+    {
+      "id": "look-around",
+      "clips": [
+        "look-around"
+      ],
+      "priority": 1,
+      "interruptible": true
+    },
+    {
+      "id": "clap",
+      "clips": [
+        "clap"
+      ],
+      "priority": 1,
+      "interruptible": true
+    },
+    {
+      "id": "jump",
+      "clips": [
+        "jump"
+      ],
+      "priority": 1,
+      "interruptible": true
+    },
+    {
+      "id": "dance",
+      "clips": [
+        "dance"
+      ],
+      "priority": 1,
+      "interruptible": true
+    },
+    {
+      "id": "spin",
+      "clips": [
+        "spin"
+      ],
+      "priority": 1,
+      "interruptible": true
+    },
+    {
+      "id": "yawn",
+      "clips": [
+        "yawn"
+      ],
+      "priority": 1,
+      "interruptible": true
+    },
+    {
+      "id": "bow",
+      "clips": [
+        "bow"
+      ],
+      "priority": 1,
+      "interruptible": true
+    },
+    {
+      "id": "finger-heart",
+      "clips": [
+        "finger-heart"
+      ],
+      "priority": 1,
+      "interruptible": true
+    }
+  ]
+}

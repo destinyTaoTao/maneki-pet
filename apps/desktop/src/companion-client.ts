@@ -16,16 +16,19 @@ interface Dependencies { call:Call; beforeShow?:()=>Promise<boolean>; show:(utte
 export class CompanionClient {
   private state:CompanionDisplayState={visible:false,busyReasons:[],activitySeq:0};
   private characterTemplates = false;
+  private starlightTemplates = false;
 
   // 旧 Runtime 严格校验 v1 字段。只在本次连接明确支持时附带角色。
   private stateForRuntime(state: CompanionDisplayState): CompanionDisplayState {
-    if (this.characterTemplates) return state;
+    if (this.characterTemplates) {
+      return state.character === "starlight" && !this.starlightTemplates ? { ...state, character: "cat" } : state;
+    }
     const { visible, busyReasons, activitySeq } = state;
     return { visible, busyReasons, activitySeq };
   }
 
   private matchesCharacter(value: CompanionUtterance): boolean {
-    return !this.characterTemplates || value.character === this.state.character;
+    return !this.characterTemplates || value.character === this.stateForRuntime(this.state).character;
   }
   private epoch=""; private connection=""; private instance="";
   private lease:CompanionLease|undefined; private deadline=0; private anchorMono=0; private anchorServer=0;
@@ -52,6 +55,7 @@ export class CompanionClient {
       if(generation!==this.generation||this.closed)return;
       if(status.protocolVersion!==1||status.runtimeEpoch!==this.epoch){this.deps.onUnavailable?.("companion_protocol_unsupported");return;}
       this.characterTemplates = status.characterTemplates === true;
+      this.starlightTemplates = status.starlightTemplates === true;
       const policy={runtimeEpoch:status.runtimeEpoch,policyRevision:status.policyRevision,settingsVersion:status.settingsVersion,historyEpoch:status.historyEpoch,dnd:status.dnd,companion:status.companion,healthy:status.companion!==null&&status.automaticBlock!=="storage_unavailable"&&status.automaticBlock!=="clock_untrusted"};
       this.applyPolicy(policy);this.instance=crypto.randomUUID();const submittedState={...this.state,busyReasons:[...this.state.busyReasons]};const start=this.deps.monoNow();this.lastClock={wall:this.deps.wallNow(),mono:start};
       const lease=await this.deps.call("/companion/display/acquire",{protocolVersion:1,runtimeEpoch:this.epoch,connectionId:this.connection,displayInstanceId:this.instance,state:this.stateForRuntime(submittedState)}) as CompanionLease;

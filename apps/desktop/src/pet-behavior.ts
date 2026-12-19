@@ -17,6 +17,14 @@ const standard: PetBehavior = {
 };
 
 const characters: Record<string, PetBehavior> = {
+  starlight: {
+    ...standard,
+    idleSeconds: 95,
+    idle: ["stretch", "head-tilt", "rub-face", "yawn"],
+    approach: ["wave", "finger-heart"],
+    tap: ["finger-heart", "click-response", "nose-boop", "wave"],
+    cheer: "clap",
+  },
   cat: {
     ...standard,
     idleSeconds: 110,

@@ -80,7 +80,7 @@ export class CompanionService {
     const changed=this.health===undefined?currentHealth!=="healthy":this.health!==currentHealth;
     this.health=currentHealth;
     if(changed){this.revision++;this.invalidatePending();}
-    const result:CompanionStatus={protocolVersion:1,characterTemplates:true,runtimeEpoch:this.deps.runtimeEpoch,serverNow:now,policyRevision:this.revision,settingsVersion:settings.version,historyEpoch:this.deps.historyEpoch(),dnd:this.deps.dnd(),companion:state?.preferences??null,automaticBlock:verdict.reason,nextEligibleAt:verdict.nextEligibleAt,limits:companionLimits};
+    const result:CompanionStatus={protocolVersion:1,characterTemplates:true,starlightTemplates:true,runtimeEpoch:this.deps.runtimeEpoch,serverNow:now,policyRevision:this.revision,settingsVersion:settings.version,historyEpoch:this.deps.historyEpoch(),dnd:this.deps.dnd(),companion:state?.preferences??null,automaticBlock:verdict.reason,nextEligibleAt:verdict.nextEligibleAt,limits:companionLimits};
     if(changed)this.publishPolicy(result,currentHealth==="healthy");
     return result;
   }

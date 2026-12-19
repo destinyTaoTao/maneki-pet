@@ -77,13 +77,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("首页只有猫、猴、龙，按偏好加载不改变位置，旧形象和未知值回退到猫", async () => {
-  const ids = ["mikan-cat", "momo-monkey", "taro-dragon"];
+it("四套形象按偏好加载不改变位置，旧形象和未知值回退到星夜小招", async () => {
+  const ids = ["starlight-neko", "mikan-cat", "momo-monkey", "taro-dragon"];
   for (const old of [null, "xiaozhao-default", "xiaozhao-white", "xiaozhao-black", "cloud-kitten", "mint-test", "invalid"]) {
     expect(preferredPackOrder(old)).toEqual(ids);
   }
-  expect(preferredPackOrder("taro-dragon")).toEqual(["taro-dragon", "mikan-cat", "momo-monkey"]);
-  expect(ids.map(petPortrait)).toEqual(["/variants/cat.png", "/variants/monkey.png", "/variants/dragon.png"]);
+  expect(preferredPackOrder("taro-dragon")).toEqual(["taro-dragon", "starlight-neko", "mikan-cat", "momo-monkey"]);
+  expect(ids.map(petPortrait)).toEqual(["/variants/starlight.png", "/variants/cat.png", "/variants/monkey.png", "/variants/dragon.png"]);
   const host = new PanelNode();
   const wardrobe = createPetWardrobe(id => wardrobe.select(id, id));
   const panel = createAssistantPanel(

@@ -39,6 +39,7 @@ function character(id: string, hour = 12) {
 }
 
 it.each([
+  ["starlight-neko", 95, "stretch", "wave", "finger-heart", "clap"],
   ["mikan-cat", 110, "stretch", "nose-boop", "click-response", "clap"],
   ["momo-monkey", 70, "scratch-ear", "wave", "wave", "jump"],
   ["taro-dragon", 85, "look-around", "head-tilt", "nose-boop", "clap"],

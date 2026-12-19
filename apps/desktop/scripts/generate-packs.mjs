@@ -197,7 +197,7 @@ if (args.length === 0) {
   // 当前角色随仓库提供，预构建只验证，绝不生成替代形象或改写旧资产。
   const { verifyBuiltinPacks } = await import("./lib/builtin-packs.mjs");
   verifyBuiltinPacks(join(publicRoot, "packs"));
-  console.log("Verified the three built-in animals and their portraits");
+  console.log("Verified the four built-in characters and their portraits");
 } else {
   // 旧占位生成器仅供显式指定目录的迁移和隔离测试使用。
   const scratch = mkdtempSync(join(tmpdir(), "maneki-placeholder-"));

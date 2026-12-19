@@ -35,6 +35,18 @@ it("切换角色后，即使租约尚未续期也丢弃上一只的手动台词"
   client.dispose();
   finishRenewal();
 });
+it("星夜小招只向声明支持它的 Runtime 发送对应角色", async () => {
+  const { client, call } = setup();
+  client.setDisplayState({ visible: true, busyReasons: [], activitySeq: 0, character: "starlight" });
+  for (const [supports, expected] of [[true, "starlight"], [false, "cat"]] as const) {
+    call.mockResolvedValueOnce({ ...status, characterTemplates: true, starlightTemplates: supports });
+    await client.connected({ connectionId: connection, runtimeEpoch: epoch });
+    expect(call.mock.lastCall![1].state.character).toBe(expected);
+    client.disconnected();
+  }
+  client.dispose();
+});
+
 it("旧 Runtime 仍收到精确的 v1 展示状态，新连接依据能力重新协商", async () => {
   const { client, call } = setup();
   const state = { visible: true, busyReasons: [], activitySeq: 0 };

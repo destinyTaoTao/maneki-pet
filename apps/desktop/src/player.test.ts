@@ -253,7 +253,7 @@ it("没有可用形象时恢复安全图，销毁后迟到的可见性回调不�
   const player = new PetPlayer({ replaceChildren } as unknown as HTMLElement, vi.fn());
   player.setVisible(false);
   player.setVisible(true);
-  expect(replaceChildren).toHaveBeenLastCalledWith(expect.objectContaining({ src: "/variants/cat.png" }));
+  expect(replaceChildren).toHaveBeenLastCalledWith(expect.objectContaining({ src: "/variants/starlight.png" }));
   player.dispose();
   player.setVisible(true);
   expect(replaceChildren).toHaveBeenLastCalledWith();

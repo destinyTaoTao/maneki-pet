@@ -1,46 +1,76 @@
-/* 形象和界面共用主题。素材未加载或上次偏好失效时沿用橘子猫配色。 */
-:root {
+/* 形象和界面共用主题。素材未加载或上次偏好失效时默认沿用星夜小招「星夜手账」配色。 */
+:root,
+:root[data-pet-theme="starlight"] {
+  --ink: #222842;
+  --muted: #5a658a;
+  --accent: #4c62b8;
+  --accent-strong: #394d9e;
+  --on-accent: #ffffff;
+  --focus: #384fa8;
+  --paper: #f8faff;
+  --field: #ffffff;
+  --tonal: #eaefff;
+  --rule: #d6dff5;
+  --scene: #e5ecfc;
+  --scene-accent: #f3ecff;
+  --light: #fff6d9;
+  --warning: #c84440;
+  --spark: #eab338;
+  --bubble-shadow: 0 8px 22px rgb(34 40 66 / 16%), 0 2px 6px rgb(76 98 184 / 10%);
+}
+:root[data-pet-theme="cat"] {
   --ink: #422c24;
   --muted: #77594a;
   --accent: #a54520;
-  --on-accent: #fff;
+  --accent-strong: #8d3516;
+  --on-accent: #ffffff;
   --focus: #8d3516;
   --paper: #fffaf3;
   --field: #fffdfa;
   --tonal: #ffe7cd;
   --rule: #e9d6c1;
   --scene: #ffe4b6;
+  --scene-accent: #fff1d6;
   --light: #ffebc6;
   --warning: #933816;
   --spark: #ed9229;
+  --bubble-shadow: 0 8px 22px rgb(66 44 36 / 14%), 0 2px 6px rgb(165 69 32 / 10%);
 }
 :root[data-pet-theme="monkey"] {
   --ink: #442b32;
   --muted: #80535b;
   --accent: #a43b53;
+  --accent-strong: #8c2a42;
+  --on-accent: #ffffff;
   --focus: #912844;
   --paper: #fff8f5;
   --field: #fffdfb;
   --tonal: #ffe3db;
   --rule: #efd1c7;
   --scene: #ffd9ca;
+  --scene-accent: #ffeae4;
   --light: #ffebd7;
   --warning: #952b36;
   --spark: #ec7565;
+  --bubble-shadow: 0 8px 22px rgb(68 43 50 / 14%), 0 2px 6px rgb(164 59 83 / 10%);
 }
 :root[data-pet-theme="dragon"] {
   --ink: #153c3e;
   --muted: #466a69;
   --accent: #096d64;
+  --accent-strong: #045952;
+  --on-accent: #ffffff;
   --focus: #035c57;
   --paper: #f5fcf9;
   --field: #fcfffc;
   --tonal: #d5f2e8;
   --rule: #c5ded7;
   --scene: #c6f0e6;
+  --scene-accent: #e4f8f0;
   --light: #e1f7df;
   --warning: #a34229;
   --spark: #34a897;
+  --bubble-shadow: 0 8px 22px rgb(21 60 62 / 14%), 0 2px 6px rgb(9 109 100 / 10%);
 }
 :root {
   /* 透明窗口上用实线和短投影分层，避免为大面积模糊保留额外的绘制表面。 */

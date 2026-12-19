@@ -27,7 +27,7 @@ export interface CompanionBudget {
   lastAutomaticTheme: string | null;
 }
 export type CompanionBusyReason = "input" | "drag" | "panel" | "important";
-export const companionCharacters = ["cat", "monkey", "dragon"] as const;
+export const companionCharacters = ["cat", "monkey", "dragon", "starlight"] as const;
 export type CompanionCharacter = typeof companionCharacters[number];
 export interface CompanionDisplayState {
   visible: boolean;
@@ -92,6 +92,7 @@ export interface CompanionPolicyEvent {
 export interface CompanionStatus extends Omit<CompanionPolicyEvent, "healthy"> {
   protocolVersion: 1;
   characterTemplates?: true;
+  starlightTemplates?: true;
   serverNow: number;
   automaticBlock: CompanionAutomaticBlock;
   nextEligibleAt: number | null;

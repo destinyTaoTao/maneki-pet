@@ -30,6 +30,7 @@ renders/
 apps/desktop/public/fallback.png
 apps/desktop/public/packs/*/
 !apps/desktop/public/packs/cloud-kitten/
+!apps/desktop/public/packs/starlight-neko/
 !apps/desktop/public/packs/mikan-cat/
 !apps/desktop/public/packs/momo-monkey/
 !apps/desktop/public/packs/taro-dragon/
@@ -59,6 +60,7 @@ apps/desktop/src-tauri/resources/
 
 apps/desktop/public/variants/*
 !apps/desktop/public/variants/cloud-kitten.png
+!apps/desktop/public/variants/starlight.png
 !apps/desktop/public/variants/cat.png
 !apps/desktop/public/variants/monkey.png
 !apps/desktop/public/variants/dragon.png

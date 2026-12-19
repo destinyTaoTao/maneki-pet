@@ -4,6 +4,7 @@ import { button, el } from "./panel-elements.js";
 import { uiText } from "./ui-text.js";
 
 const variants = new Map<string, CompanionCharacter>([
+  ["starlight-neko", "starlight"],
   ["mikan-cat", "cat"],
   ["momo-monkey", "monkey"],
   ["taro-dragon", "dragon"],
@@ -15,7 +16,7 @@ export function petVariantForPack(packId: string) {
 
 export function petPortrait(packId: string) {
   const variant = petVariantForPack(packId);
-  return `/variants/${variant === "custom" ? "cat" : variant}.png`;
+  return `/variants/${variant === "custom" ? "starlight" : variant}.png`;
 }
 
 // 只改变读取顺序，衣柜里的位置固定。旧偏好保留到用户亲自做选择。

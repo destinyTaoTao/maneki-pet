@@ -38,6 +38,32 @@ const catLines = [
 export const companionTemplates: readonly CompanionTemplate[] = catLines;
 type OtherCharacter = Exclude<CompanionCharacter, "cat">;
 const lines: Record<OtherCharacter, Record<typeof catLines[number]["id"], string>> = {
+  starlight: {
+    company_1: "我在这儿值星，铃铛先用爪子捂好。",
+    company_2: "桌角有一小块光，刚好够我坐下。",
+    company_3: "小招把星图摊平了。你慢慢想，我慢慢看。",
+    company_4: "我往旁边挪了半步，给你的灵感留个座。",
+    stretch_1: "抬头望一眼远处吧，我也转转耳朵。",
+    stretch_2: "伸个懒腰，差点够到北斗星的勺柄。",
+    stretch_3: "松松肩，给脖子也放个小假。",
+    stretch_4: "我把尾巴伸直，量了量窗外那束光。",
+    cheer_1: "给今天的小进展画一颗星，大小正合适。",
+    cheer_2: "刚捡到一颗流星，许愿的机会留给你。",
+    cheer_3: "手伸出来，接一颗亮晶晶的糖。",
+    cheer_4: "先走一小步也好。星座也是一点点连起来的。",
+    quiet_1: "铃铛收好啦。我在这儿听风。",
+    quiet_2: "让眼睛歇一小会儿，星星不会跑远。",
+    quiet_3: "我把星图翻到空白页，留给你发发呆。",
+    quiet_4: "轻轻合上手账，留一角月光当书签。",
+    play_1: "刚才那颗星眨了眼，我也眨回去了。",
+    play_2: "你说，把星星串成项链，会不会有点烫？",
+    play_3: "影子学我摇尾巴，居然一次都没慢过。",
+    play_4: "我给自己的脚印取了个名字，叫小爪座。",
+    greeting_1: "早呀，晨星把值班的小铃铛交给我了。",
+    greeting_2: "中午好，我把最暖和的窗台分你一半。",
+    greeting_3: "下午好，小招带着一杯星星冰茶来啦。",
+    greeting_4: "夜色正好。今天的最后一颗星，留给好梦。",
+  },
   monkey: {
     company_1: "桃桃来啦！我坐在这根树枝上，刚好能看见你。",
     company_2: "不用腾手招呼我，我正忙着剥一颗小栗子。",
@@ -94,7 +120,7 @@ const lines: Record<OtherCharacter, Record<typeof catLines[number]["id"], string
 function characterLines(character: OtherCharacter): readonly CompanionTemplate[] {
   return catLines.map(line => ({ ...line, id: `${character}_${line.id}`, text: lines[character][line.id] }));
 }
-const byCharacter = { cat: companionTemplates, monkey: characterLines("monkey"), dragon: characterLines("dragon") };
+const byCharacter = { cat: companionTemplates, monkey: characterLines("monkey"), dragon: characterLines("dragon"), starlight: characterLines("starlight") };
 
 export function companionTemplatesFor(character: CompanionCharacter = "cat"): readonly CompanionTemplate[] {
   return byCharacter[character];

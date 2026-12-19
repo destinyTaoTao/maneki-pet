@@ -7,7 +7,7 @@ import { build } from "vite";
 import { verifyDesktopDistribution } from "../scripts/lib/builtin-packs.mjs";
 
 const desktop = dirname(dirname(fileURLToPath(import.meta.url)));
-const ids = ["mikan-cat", "momo-monkey", "taro-dragon"];
+const ids = ["starlight-neko", "mikan-cat", "momo-monkey", "taro-dragon"];
 const readJson = path => JSON.parse(readFileSync(path, "utf8"));
 let root, dist;
 
@@ -30,11 +30,11 @@ afterAll(() => {
   if (root) rmSync(root, { recursive: true, force: true });
 });
 
-it("只打包三套必需角色和对应头像，旧角色、旧 fallback 和生成器暂存文件不进入产物", () => {
+it("只打包四套必需角色和对应头像，旧角色、旧 fallback 和生成器暂存文件不进入产物", () => {
   expect(readJson(join(desktop, "config/builtin-packs.json"))).toEqual(ids);
   expect(readJson(join(desktop, "config/optional-packs.json"))).toEqual([]);
-  expect(readdirSync(join(dist, "packs")).sort()).toEqual(ids);
-  expect(readdirSync(join(dist, "variants")).sort()).toEqual(["cat.png", "dragon.png", "monkey.png"]);
+  expect(readdirSync(join(dist, "packs")).sort()).toEqual([...ids].sort());
+  expect(readdirSync(join(dist, "variants")).sort()).toEqual(["cat.png", "dragon.png", "monkey.png", "starlight.png"]);
   expect(() => verifyDesktopDistribution(dist)).not.toThrow();
 });
 
@@ -50,9 +50,10 @@ it.each(["fallback.png", "packs/xiaozhao-default/pet-pack.json", "variants/cloud
 );
 
 it.each([
+  "packs/starlight-neko/pet-pack.json", "packs/starlight-neko/assets/idle.webm", "packs/starlight-neko/assets/waiting.webp",
   "packs/mikan-cat/pet-pack.json", "packs/momo-monkey/assets.manifest.json",
   "packs/taro-dragon/assets/working.webm", "packs/mikan-cat/assets/wave.webp",
-  "variants/cat.png", "variants/monkey.png", "variants/dragon.png",
+  "variants/starlight.png", "variants/cat.png", "variants/monkey.png", "variants/dragon.png",
 ])("拒绝缺失或等长替换的 %s", name => {
   const path = join(dist, name);
   const before = readFileSync(path);
