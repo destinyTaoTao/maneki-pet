@@ -1,6 +1,6 @@
 # Maneki 小招 · 迭代交接
 
-2026-12-20 · Windows x64 · 桌面版 `0.2.0-alpha.4` · dsh 插件 `0.4.2` · 本机试用
+2026-12-20 · Windows x64 · 桌面版 `0.2.0-alpha.5` · dsh 插件 `0.4.2` · 本机试用
 
 先确认实际启动的桌宠、插件与 `release.json` 里的提交号。同版本的本地试用包可能来自不同提交。产品目标见[路线图](roadmap.md)，接口和权限见[架构](architecture.md)，提交规则见 [AGENTS.md](../AGENTS.md)。
 
@@ -20,6 +20,7 @@
 | 头顶概览 | [概览](../apps/desktop/src/session-overview.ts)、[排序与同名区分](../apps/desktop/src/session-board.ts)、[样式](../apps/desktop/src/style.css) | 复用现有助手快照，不另起轮询。计数覆盖整份快照，前两项只列在线待答或进行中。连续忙碌时长从本地观察算起。 |
 | 窗口与鼠标 | [布局请求](../apps/desktop/src/assistant-layout.ts)、[原生锚点](../apps/desktop/src-tauri/src/window_layout.rs)、[轮廓采样](../apps/desktop/src/pet-interaction.ts)、[命中判断](../apps/desktop/src-tauri/src/interaction.rs) | 桌宠 300×360。Windows 副窗初始 520×648，最小 420×480。单窗回退保留紧凑 480×400、完整 760×640。靠边避让，拖动优先。只登记可见控件，保留透明间隙穿透，原生上限 20 个区域。 |
 | 动作与音乐 | [角色节奏](../apps/desktop/src/pet-behavior.ts)、[播放器](../apps/desktop/src/player.ts)、[预览](../apps/desktop/src/pet-motion.ts)、[音乐联动](../apps/desktop/src/music-dance.ts) | 星夜小招、桃桃猴、青团龙在空闲约 95、70、85 秒后的片尾回应。当地 23 时至次日 7 时间隔加倍。预览 3 秒，音乐默认关闭。 |
+| 自由漫游 | [路线](../apps/desktop/src/roam.ts)、[移动调度](../apps/desktop/src/desktop-motion.ts)、[原画与构建](../apps/desktop/scripts/build-roaming.mjs) | Windows 手动开启，动作和日常两处设置同步。步态首帧就绪再移动，朝向和点击轮廓一致。点播只在原地播放。 |
 | 观察和返回 | [Runtime 聚合](../packages/runtime/src/session-observations.ts)、[看板排序](../apps/desktop/src/session-board.ts)、[等待通知](../apps/desktop/src/waiting-notices.ts)、[定位](../apps/desktop/src/session-return.ts) | 区分来源、宿主和会话。Codex 优先使用可验证的线程入口。其他情况按[本机线索](../apps/desktop/src-tauri/src/session_return.rs)定位，断连后清掉进程提示，存在歧义时回看板或复制定位。 |
 | 宿主接入 | [CLI 接入](../packages/cli/src/setup.ts)、[Hook](../packages/cli/src/hooks.ts)、[dsh 插件](../apps/dsh-plugin/src/index.ts)、[适配器](../packages/adapters/dsh/src/dsh-adapter.ts) | Codex 首次默认 7 个命令 Hook，需在宿主审阅信任。dsh 只看主会话，按标识合并并行等待。发现本机命令不代表已接入。 |
 | 日常与游走 | [计时](../apps/desktop/src/daily-companion.ts)、[游走](../apps/desktop/src/desktop-motion.ts)、[天气](../packages/runtime/src/weather.ts) | 游走、天气、晨报、久坐和报时独立控制。测试长间隔、校时与城市跨日，勿扰与高优先级事件让主动展示暂停。 |
@@ -29,7 +30,8 @@
 
 ## 已验证到哪里
 
-- 全仓构建、类型检查、三套内置角色校验和 Tauri `--no-bundle` 通过。常规测试 671 项通过、2 项按条件跳过。Rust release 库 53 项通过、3 项默认忽略。本轮较早的构建另行启用两小时轻陪伴暖机、Windows 通知、官方 Codex 线程协议查询和 Windows 媒体接口检查，均通过，未执行物理休眠。
+- 全仓构建、类型检查、三套内置角色校验和 Tauri `--no-bundle` 通过。常规测试 697 项通过、2 项按条件跳过。Rust release 库 53 项通过、3 项默认忽略。本轮较早的构建另行启用两小时轻陪伴暖机、Windows 通知、官方 Codex 线程协议查询和 Windows 媒体接口检查，均通过，未执行物理休眠。
+- [自由漫游](roadmap.md#角色与桌面)在 Windows 单屏 150% 下经过实测。三套角色均可原地点播四个出游动作，视频和备用精灵图都能播放。自动走跑、拖动打断、重启恢复和两处开关同步已核对。跨屏、真实全屏和任务栏换边仍待验证。
 - SQLite v6 仍然兼容。首次建库与升级只在全部语句和版本记录成功后一并提交。[失败回滚、进程中断与前后耗时](roadmap.md#sqlite-首次初始化与恢复)已核对。
 - [一小时测试](roadmap.md#发行构建的短时内存)的后段曾连续 19 个样本超出 300 MiB，主要增量在 WebView2 的 GPU 进程。[只做四次换装](roadmap.md#单独复测换装)的稳定期未复现。两轮各有一次辅助功能重试，复测要同时记录打开命令、窗口创建与首次绘制。
 - 对照[实测](roadmap.md#本轮验证)时区分宿主记录的 Hook 时间、直接进程开销、WebView 首帧和通知调用。Codex 默认 7 个命令 Hook。使用 MCP 上报工具结束可降低延迟，每条桥连接需额外私有内存。
