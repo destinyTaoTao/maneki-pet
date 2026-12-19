@@ -20,10 +20,10 @@ it("列出形象时只读取两份 JSON，未选动作无需下载或解码", as
     return new Response(body);
   });
   vi.stubGlobal("fetch", fetchFile);
-  const loaded = await loadPack("mikan-cat");
+  const loaded = await loadPack("starlight-neko");
   expect(loaded.pack.states.idle.clips.length).toBeGreaterThan(0);
   expect(fetchFile.mock.calls.map(([path]) => path)).toEqual([
-    "/packs/mikan-cat/pet-pack.json", "/packs/mikan-cat/assets.manifest.json",
+    "/packs/starlight-neko/pet-pack.json", "/packs/starlight-neko/assets.manifest.json",
   ]);
 });
 

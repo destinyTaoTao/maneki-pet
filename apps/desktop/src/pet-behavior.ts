@@ -25,12 +25,6 @@ const characters: Record<string, PetBehavior> = {
     tap: ["finger-heart", "click-response", "nose-boop", "wave"],
     cheer: "clap",
   },
-  cat: {
-    ...standard,
-    idleSeconds: 110,
-    idle: ["stretch", "knead", "yawn", "rub-face"],
-    approach: ["nose-boop", "rub-face"],
-  },
   monkey: {
     idleSeconds: 70,
     idle: ["scratch-ear", "look-around", "stretch", "rub-face"],

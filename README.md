@@ -5,9 +5,9 @@
 Maneki（小招）是 Windows 上的多 Agent 桌面展示层。可以接入 Claude Code、Codex、Gemini CLI、GitHub Copilot CLI、Cursor、OpenCode 2、dsh 或 ZCode。守夜看板优先显示已上报的待答会话。你可以查看项目和会话定位，再回到对应宿主继续处理。
 
 <p align="center">
-  <img width="156" alt="橘子猫，橘叶发夹和虎斑尾" src="apps/desktop/public/variants/cat.png" />
+  <img width="156" alt="星夜小招，银发和月牙发夹" src="apps/desktop/public/variants/starlight.png" />
   <img width="156" alt="桃桃猴，系红发带的送信员" src="apps/desktop/public/variants/monkey.png" />
-  <img width="156" alt="青团龙，佩戴金角和云纹围巾" src="apps/desktop/public/variants/dragon.png" />
+  <img width="156" alt="青团龙，金角和青玉云纹外套" src="apps/desktop/public/variants/dragon.png" />
 </p>
 
 Windows 安装完成时选择打开小招，在「守夜」点击「前往接入宿主」。已有会话时点「接入 Agent」，也可打开「设置 → 连接」。连接页会标出本机发现的命令或配置文件。你可以逐个接入、检查和移除托管 Hook，查看最近的丢弃原因，或复制 Bot MCP 配置。命令行备选入口见 [安装版接入指南](docs/install-windows.md)。
@@ -40,7 +40,7 @@ corepack pnpm --filter @maneki-pet/desktop tauri build --no-bundle
 .\apps\desktop\src-tauri\target\release\maneki-desktop.exe
 ```
 
-三套角色媒体随仓库提供，常规构建不需要重新生成。只在修改角色原画或动作时使用 [生成脚本](apps/desktop/scripts/build-friends.mjs)，输出到独立目录，复核视频、精灵图和头像后同步[发布指纹](apps/desktop/recipes/animals-delivery-v2.json)。[第一版画稿与媒体](apps/desktop/recipes/animals-v1)及[对应指纹](apps/desktop/recipes/animals-delivery-v1.json)仅留作存档。更早的猫娘素材校验保留在 `node apps/desktop/scripts/validate-packs.mjs --legacy --packs-dir <目录>`。
+三套角色媒体随仓库提供，常规构建无需重新生成。星夜小招的离线配方见[星夜原画](apps/desktop/recipes/starlight-neko)。桃桃猴与青团龙使用[分镜原画](apps/desktop/recipes/star-guardians)和[离线合成脚本](apps/desktop/scripts/build-star-guardians.mjs)。本机准备好构建后的 core、Playwright、Chromium 与 FFmpeg 后，可设置 `MANEKI_PLAYWRIGHT` 指向 Playwright 包，执行 `node apps/desktop/scripts/build-star-guardians.mjs`。新素材只写入 `renders` 下独立目录。人工复核后再同步媒体和[发布指纹](apps/desktop/recipes/animals-delivery-v3.json)。[第一版](apps/desktop/recipes/animals-v1)和[第二版](apps/desktop/recipes/animals-v2)仅留档。
 
 当前源码预览版本为 `0.2.0-alpha.3`。从旧预览切换前，先通过旧桌宠托盘退出后台，再成套运行当前桌宠和 Runtime。
 
@@ -53,11 +53,11 @@ corepack pnpm --filter @maneki-pet/desktop tauri build --no-bundle
 桌宠启动本机 Runtime，默认监听 `127.0.0.1:18100`。空闲时轻点小招，它会按形象轮换回应。思考、工作或待答时，轻点直接打开守夜看板。右键或聚焦后按 Shift+F10 可打开快捷菜单，托盘可找回窗口或切换勿扰。关闭桌宠视图后，Runtime 继续调度已保存的提醒。通过托盘的退出入口可关闭 Runtime。
 
 - **守夜**展示宿主、项目、会话阶段及摘要，优先显示在线且等待输入的会话。
-- 让鼠标在小招身上停一会儿，橘子猫会凑近碰鼻，桃桃猴会招手，青团龙会歪头。连点时当前动作放完再接一次回应。空闲时它们偶尔会伸懒腰、挠耳朵或四处张望，夜里动作更少。
+- 让鼠标在小招身上停一会儿，星夜小招会招手或比心，桃桃猴会挥手，青团龙会歪头。连点时当前动作放完再接一次回应。空闲时它们偶尔会伸懒腰、挠耳朵或四处张望，夜里动作更少。
 - 任务完成时小招有空会庆祝，明确失败时会歪头或张望。Codex 中断或关闭会话不会触发庆祝。开启系统「减少动态效果」后，状态动画停在静帧，仍可手动点播。
 - 已配对的本机 Bot 也能共用小招的桌面形象，通过 MCP 显示气泡、播放动作、查简报或安排提醒。
 - **提醒与待办**可管理桌面的待办和单次提醒。外部客户端可通过 MCP 管理自己安排的单次和重复提醒。
-- 右键小招 → **全部设置**，点上方头像换成橘子猫、桃桃猴或青团龙。四个常用开关就在它身边，鼠标悬停或用 Tab 聚焦可看说明。切换后自动记住选择，原来的勿扰、碎碎念、音乐和登录启动偏好都保留。搭配新版 Runtime 时，每位角色各有 24 句专属台词，换装后也可以从右键菜单点「来一句」。旧形象默认显示为橘子猫。
+- 右键小招 → **全部设置**，点上方头像换成星夜小招、桃桃猴或青团龙。四个常用开关就在它身边，鼠标悬停或用 Tab 聚焦可看说明。切换后自动记住选择，原来的勿扰、碎碎念、音乐和登录启动偏好都保留。搭配新版 Runtime 时，每位角色各有 24 句专属台词，换装后也可以从右键菜单点「来一句」。已退役的形象自动回到星夜小招，不覆盖原偏好。
 - **设置 → 动作**可以点播招手、踩奶、比心等 16 个动作，也能预览 7 种状态。预览 3 秒后回到当前状态，收到新会话状态时立即切回。通过「连接」管理宿主接入、客户端授权和运行状态。
 - 在快捷操作中点**输入快捷指令**即可输入，按 Esc 收起并保留草稿。可试「哪个会话在等我」「待办：明天交周报」「半小时后提醒我休息」或「来一句」。
 

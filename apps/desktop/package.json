@@ -13,7 +13,7 @@
     "prepare:packs": "node scripts/validate-packs.mjs",
     "import:pack": "node scripts/install-pack.mjs",
     "build:catgirl-pack": "node scripts/build-catgirl-pack.mjs",
-    "generate:icons": "node scripts/generate-packs.mjs && tauri icon public/variants/cat.png",
+    "generate:icons": "node scripts/generate-packs.mjs && tauri icon public/variants/starlight.png",
     "tauri": "tauri"
   },
   "dependencies": {

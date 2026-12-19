@@ -5,7 +5,6 @@ import { uiText } from "./ui-text.js";
 
 const variants = new Map<string, CompanionCharacter>([
   ["starlight-neko", "starlight"],
-  ["mikan-cat", "cat"],
   ["momo-monkey", "monkey"],
   ["taro-dragon", "dragon"],
 ] as const);

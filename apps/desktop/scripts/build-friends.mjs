@@ -89,7 +89,7 @@ async function ffmpeg(args, input) {
   return (await job).stdout;
 }
 
-async function encode(video, png) {
+export async function encodeAlphaVideo(video, png, videoSize = size) {
   await ffmpeg([
     "-threads", "1", "-f", "image2pipe", "-framerate", String(fps), "-c:v", "png", "-i", "pipe:0",
     "-an", "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-crf", "18", "-b:v", "0",
@@ -99,7 +99,7 @@ async function encode(video, png) {
   // FFmpeg 默认 VP9 解码器可能丢弃透明平面，显式用 libvpx 检查实际像素。
   const alpha = await ffmpeg(["-c:v", "libvpx-vp9", "-i", video, "-vf", "alphaextract",
     "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "pipe:1"]);
-  if (alpha.length !== size * size || !alpha.includes(0) || !alpha.includes(255)) {
+  if (alpha.length !== videoSize * videoSize || !alpha.includes(0) || !alpha.includes(255)) {
     throw new Error("视频缺少透明或不透明像素 " + video);
   }
 }
@@ -118,7 +118,7 @@ async function buildPack(browser, root, species, renderFriend) {
       const png = images.png.map(frame => Buffer.from(frame, "base64"));
       if (clip === "idle") writeFileSync(join(root, "variants", species + ".png"), png[0]);
       writeFileSync(join(dir, sheet.path), Buffer.from(images.webp, "base64"));
-      await encode(join(dir, video.path), png);
+      await encodeAlphaVideo(join(dir, video.path), png);
       for (const { path } of [video, sheet]) {
         const bytes = readFileSync(join(dir, path));
         files.push({ path, bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") });
@@ -127,6 +127,10 @@ async function buildPack(browser, root, species, renderFriend) {
   } finally {
     await page.close();
   }
+  writePackMetadata(dir, pack, files);
+}
+
+export function writePackMetadata(dir, pack, files) {
   const manifest = { schemaVersion: 1, algorithm: "sha256", files };
   const checked = validatePetPack(pack, manifest);
   if (!checked.success) throw new Error(JSON.stringify(checked.errors));
@@ -135,7 +139,7 @@ async function buildPack(browser, root, species, renderFriend) {
   console.log(pack.name, files.length, "个媒体文件", files.reduce((sum, file) => sum + file.bytes, 0), "字节");
 }
 
-function validateOutput(dir, pack) {
+export function validateOutput(dir, pack) {
   const actual = readPackJson(join(dir, "pet-pack.json"));
   const manifest = readPackJson(join(dir, "assets.manifest.json"));
   if (!validatePetPack(actual, manifest).success || actual.id !== pack.id || actual.name !== pack.name ||
@@ -224,6 +228,7 @@ export async function buildFriends(root, renderFriend, replace = false) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const { values } = parseArgs({ options: { "public-dir": { type: "string" }, replace: { type: "boolean" } } });
   const { renderFriend } = await import("./lib/friend-art.mjs");
-  const dir = resolve(values["public-dir"] ?? join(import.meta.dirname, "..", "public"));
+  const dir = resolve(values["public-dir"] ?? join(import.meta.dirname, "..", "..", "..", "renders", "friends-v2"));
+  if (dir === resolve(import.meta.dirname, "..", "public")) throw new Error("旧版画稿只可输出到候选目录");
   await buildFriends(dir, renderFriend, values.replace);
 }

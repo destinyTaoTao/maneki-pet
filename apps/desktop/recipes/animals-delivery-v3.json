@@ -1,0 +1,23 @@
+[
+  {
+    "id": "starlight-neko",
+    "avatar": "starlight.png",
+    "packDescriptorSha256": "ad8f234f93efeb77ecc897ca56867d8cde08108d62a2196bf4615aec61f9dc94",
+    "assetsManifestSha256": "8b92439592b4225bd7b8e552f383f9ebf9980bb756d70728ee4050cb0cfa7e33",
+    "avatarSha256": "d3efef791a91fc5c14671e04eceb07e592d350bf931fe8dd224c06f8d3626d8c"
+  },
+  {
+    "id": "momo-monkey",
+    "avatar": "monkey.png",
+    "packDescriptorSha256": "925d6926a35ca26dfdf405298f48c4d7ddc891e99529fc6690a798b8f54583a8",
+    "assetsManifestSha256": "ca640914cb559fb64c10dfa06bdbc6bec0192c40df18bd115e63a37baa9da55d",
+    "avatarSha256": "eb492db573326d0328698293519d392033246c3a1f46f745a5fa66ad75240b7d"
+  },
+  {
+    "id": "taro-dragon",
+    "avatar": "dragon.png",
+    "packDescriptorSha256": "2c6d736e7f94de46e83d1255c1a2892b02c0ab45f1e68ae3b2f120737b553e5d",
+    "assetsManifestSha256": "24414aa6c8e5bb6c9d64737d6491c64a6ab825543556ad73d518ed721cf79016",
+    "avatarSha256": "ae47da61b5abb336528eb4b15bfa983894572c453613b498cbd3f3f1d8aa27d9"
+  }
+]

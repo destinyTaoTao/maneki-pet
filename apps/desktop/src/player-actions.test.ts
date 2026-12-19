@@ -40,7 +40,7 @@ function character(id: string, hour = 12) {
 
 it.each([
   ["starlight-neko", 95, "stretch", "wave", "finger-heart", "clap"],
-  ["mikan-cat", 110, "stretch", "nose-boop", "click-response", "clap"],
+  ["custom-pack", 90, "stretch", undefined, "click-response", "clap"],
   ["momo-monkey", 70, "scratch-ear", "wave", "wave", "jump"],
   ["taro-dragon", 85, "look-around", "head-tilt", "nose-boop", "clap"],
 ] as const)("%s 按角色在片尾回应靠近、空闲、轻点和完成", (id, seconds, idle, nearby, tap, cheer) => {
@@ -147,7 +147,7 @@ it("一串轻点最多追加一次不同的回应，不抢占工作或让旧动�
 });
 
 it("多个待答不会连续打断招手，勿扰只停自动招手，减少动态效果保留主动点播", () => {
-  const { player, current, render } = character("mikan-cat");
+  const { player, current, render } = character("starlight-neko");
   player.setState("waiting_input");
   player.waveWhileWaiting();
   const count = render.mock.calls.length;

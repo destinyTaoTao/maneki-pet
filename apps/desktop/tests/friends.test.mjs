@@ -9,7 +9,7 @@ import { buildFriends, friendPack } from "../scripts/build-friends.mjs";
 import { renderFriend } from "../scripts/lib/friend-art.mjs";
 import { imageDimensions, withinPixelBudget } from "../src/media-budget.ts";
 
-const root = join(import.meta.dirname, "..", "public");
+const root = join(import.meta.dirname, "..", "recipes", "animals-v2");
 const actions = [
   "wave", "click-response", "nose-boop", "stretch", "knead", "rub-face", "scratch-ear",
   "head-tilt", "look-around", "clap", "jump", "dance", "spin", "yawn", "bow", "finger-heart",
@@ -44,7 +44,7 @@ it.each([
   const manifest = JSON.parse(readFileSync(join(dir, "assets.manifest.json"), "utf8"));
   expect(pack).toEqual(friendPack(species));
   expect(pack).toMatchObject({ schemaVersion: 1, version: "2.0.0", id, name, permissions: [] });
-  const original = JSON.parse(readFileSync(join(root, "../recipes/animals-v1/packs", id, "pet-pack.json"), "utf8"));
+  const original = JSON.parse(readFileSync(join(root, "../animals-v1/packs", id, "pet-pack.json"), "utf8"));
   expect({ ...original, version: "2.0.0" }).toEqual(pack);
   expect(validatePetPack(pack, manifest).success).toBe(true);
   expect(Object.keys(pack.states)).toEqual(petStates);

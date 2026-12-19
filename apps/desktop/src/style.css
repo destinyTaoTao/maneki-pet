@@ -18,59 +18,41 @@
   --spark: #eab338;
   --bubble-shadow: 0 8px 22px rgb(34 40 66 / 16%), 0 2px 6px rgb(76 98 184 / 10%);
 }
-:root[data-pet-theme="cat"] {
-  --ink: #422c24;
-  --muted: #77594a;
-  --accent: #a54520;
-  --accent-strong: #8d3516;
-  --on-accent: #ffffff;
-  --focus: #8d3516;
-  --paper: #fffaf3;
-  --field: #fffdfa;
-  --tonal: #ffe7cd;
-  --rule: #e9d6c1;
-  --scene: #ffe4b6;
-  --scene-accent: #fff1d6;
-  --light: #ffebc6;
-  --warning: #933816;
-  --spark: #ed9229;
-  --bubble-shadow: 0 8px 22px rgb(66 44 36 / 14%), 0 2px 6px rgb(165 69 32 / 10%);
-}
 :root[data-pet-theme="monkey"] {
-  --ink: #442b32;
-  --muted: #80535b;
-  --accent: #a43b53;
-  --accent-strong: #8c2a42;
+  --ink: #412532;
+  --muted: #7d535c;
+  --accent: #b23c42;
+  --accent-strong: #8f2730;
   --on-accent: #ffffff;
-  --focus: #912844;
-  --paper: #fff8f5;
-  --field: #fffdfb;
-  --tonal: #ffe3db;
-  --rule: #efd1c7;
-  --scene: #ffd9ca;
-  --scene-accent: #ffeae4;
-  --light: #ffebd7;
-  --warning: #952b36;
-  --spark: #ec7565;
-  --bubble-shadow: 0 8px 22px rgb(68 43 50 / 14%), 0 2px 6px rgb(164 59 83 / 10%);
+  --focus: #922637;
+  --paper: #fff9f6;
+  --field: #fffefe;
+  --tonal: #ffe7e1;
+  --rule: #efcfc9;
+  --scene: #fbe2dc;
+  --scene-accent: #fff0df;
+  --light: #fff4d4;
+  --warning: #932933;
+  --spark: #df8d2a;
+  --bubble-shadow: 0 8px 22px rgb(76 37 43 / 15%), 0 2px 6px rgb(174 57 64 / 10%);
 }
 :root[data-pet-theme="dragon"] {
-  --ink: #153c3e;
-  --muted: #466a69;
-  --accent: #096d64;
-  --accent-strong: #045952;
+  --ink: #192e44;
+  --muted: #496774;
+  --accent: #116b66;
+  --accent-strong: #06524e;
   --on-accent: #ffffff;
-  --focus: #035c57;
-  --paper: #f5fcf9;
-  --field: #fcfffc;
-  --tonal: #d5f2e8;
-  --rule: #c5ded7;
-  --scene: #c6f0e6;
-  --scene-accent: #e4f8f0;
-  --light: #e1f7df;
-  --warning: #a34229;
-  --spark: #34a897;
-  --bubble-shadow: 0 8px 22px rgb(21 60 62 / 14%), 0 2px 6px rgb(9 109 100 / 10%);
+  --focus: #145452;
+  --paper: #f6fcfb;
+  --field: #ffffff;
+  --tonal: #def3ee;
+  --rule: #c8e1dc;
+  --scene: #d8eee9;
+  --scene-accent: #e5edfc;
+  --light: #fff6d7;
+  --warning: #ad3f3c;
+  --spark: #db9a39;
+  --bubble-shadow: 0 8px 22px rgb(25 46 68 / 15%), 0 2px 6px rgb(14 102 104 / 10%);
 }
 :root {
   /* 透明窗口上用实线和短投影分层，避免为大面积模糊保留额外的绘制表面。 */

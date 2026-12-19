@@ -20,7 +20,7 @@ if (legacy) {
   validateLegacyPacks(packsRoot);
 } else {
   verifyBuiltinPacks(packsRoot);
-  console.log("Validated the four built-in characters and their portraits");
+  console.log("Validated the three built-in characters and their portraits");
 }
 
 function validateLegacyPacks(packsRoot) {
