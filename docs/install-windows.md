@@ -2,13 +2,20 @@
 
 Maneki 在 Windows 10/11 x64 上使用 WebView2。安装器提供桌宠与本机 Runtime，首次从开始菜单打开 Maneki 后，可用托盘打开守夜面板。
 
+拿到完整试用包后先解压，在 `INSTALL.zh-CN.md` 所在目录打开 PowerShell，执行下面两行。逐一核对输出与 `SHA256SUMS.txt` 里的对应条目。如果文件不一致，请停止安装。校验值用于检查文件是否完整，试用包未签名，请确认来源可信。
+
+```powershell
+Get-FileHash -Algorithm SHA256 -Path .\Maneki_*_x64-setup.exe, .\maneki-pet-dsh-plugin-*.tgz | Format-List Path, Hash
+Get-Content -LiteralPath .\SHA256SUMS.txt
+```
+
 1. 升级前，通过旧版托盘退出助理，确认后台停止，再备份 `%APPDATA%\com.manekipet.desktop\runtime`。备份包含本机凭证。安装器会拒绝覆盖仍在运行的版本。
 2. 运行本包内的安装器。桌宠与 Runtime 随安装器一起升级。安装器按当前用户安装，系统安全提示由用户处理。
 3. 在安装结束页选择「Open Maneki to choose your agents」打开守夜看板，也可以稍后从托盘打开。在「守夜」点击「前往接入宿主」或「接入 Agent」。仅打开面板不会写入任何宿主配置。选择宿主接入后，让宿主跑一次任务，再到「守夜」查看会话状态。
 
 ## 选一只小招
 
-右键桌宠打开「全部设置」，也可以聚焦后按 Shift+F10。点击上方头像切换星夜小招、桃桃猴或青团龙。首次使用和旧版已退役的选择都显示星夜小招，手动选角后记住新偏好。当前形象会同步到桌宠、看板、气泡和本地台词。已接入的 Agent、提醒和开关保持不变。
+右键桌宠打开「全部设置」，也可以聚焦后按 Shift+F10。点击上方头像切换形象。星夜小招配「星夜手账」，桃桃猴配「桃花来信」，青团龙配「青玉云笺」。首次使用和旧版已退役的选择都显示星夜小招，手动选角后记住新偏好。当前形象会同步到桌宠、看板、气泡和本地台词。已接入的 Agent、提醒和开关保持不变。
 
 - **常用设置**可切换勿扰、自动碎碎念、随音乐起舞和登录启动。鼠标悬停或用 Tab 聚焦可看说明。按住小招可以拖动，透明间隙会把点击交给桌面。
 - **动作**可点播 16 个动作，也可预览 7 种状态。预览在本机播放 3 秒，收到新任务会提前结束。Esc 逐层返回，右上角关闭按钮收起看板。
@@ -48,6 +55,8 @@ Cursor 使用用户目录下的 `.cursor/hooks.json`，已有文件需为版本 
 
 OpenCode 2 会在用户配置的 `plugins` 目录安装 `maneki-watchdog.js`。默认位置是 `~/.config/opencode/plugins`，设置了 `OPENCODE_CONFIG_DIR` 或 `XDG_CONFIG_HOME` 时，需让两端使用相同的绝对路径。前者优先，后者使用其下的 `opencode` 目录。重启 OpenCode 服务，在项目里运行一次任务后检查守夜看板。插件仅处理[主会话执行事件](https://opencode.ai/docs/build/plugins/server/)，不读取消息正文。若同名文件并非小招管理或已被手动修改，小招会保留原文件并停止写入。
 
+旧版 OpenCode 插件可继续使用。若需要区分同名项目，在「设置 → 连接」更新插件并重启 OpenCode。新版只附带项目的直接父目录名。接入命令会先备份原来的托管插件。
+
 Cursor 和 OpenCode 只提供进度与结果。两者均可在命令后加 `--check` 查看配置，加 `--uninstall` 移除托管项。移除后重新加载对应宿主。
 
 以下命令为本机 Bot 单独配对，并将 stdio MCP 配置复制到剪贴板。请为不同 Bot 使用不同名称。省略 `| Set-Clipboard` 可直接查看配置。
@@ -72,7 +81,9 @@ Claude Code 完成回合后的空闲消息不会触发招手。若怀疑漏报�
 
 ### 可选 · 降低 Codex 密集工具调用延迟
 
-已在 Codex `0.172.0` 验证。默认接入使用命令 Hook。支持 `mcp_tool` Hook 的版本可以把每次工具结束的上报交给已连接的 stdio MCP 进程。此选项为已连接的 Codex 会话增加一个常驻桥进程。Windows 隔离安装版的单次采样中，0、1、3 条桥连接时，小招相关进程合计约 257、286、345 MiB。并行使用多个会话且需要满足 300 MiB 预算时，请保留默认命令模式。
+已在 Codex `0.172.0` 和 `0.177.1` 验证。默认接入使用命令 Hook。支持 `mcp_tool` Hook 的版本可以把每次工具结束的上报交给已连接的 stdio MCP 进程。此选项为已连接的 Codex 会话增加一个常驻桥进程。Windows 隔离安装版的单次采样中，0、1、3 条桥连接时，小招相关进程合计约 257、286、345 MiB。并行使用多个会话且需要满足 300 MiB 预算时，请保留默认命令模式。
+
+在 `0.177.1` 上用本机模型替身和真实提问对照了两轮。1 或 3 个并行会话下，宿主记录的单次 `PostToolUse` p95 从命令模式的 457–507 ms 降至 MCP 模式的 5–6 ms，每条桥连接增加约 31–33 MiB。这里计入了宿主处理时间。工具密集、重视连续响应时可选 MCP。
 
 Codex `0.172.0` 在启用 `memories.disable_on_external_context` 时，会把执行过 MCP Hook 的线程视为含外部上下文。依赖这项记忆策略时可保留命令 Hook。 [Codex 0.172.0 实现](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/core/src/hook_runtime.rs#L900-L920)
 
