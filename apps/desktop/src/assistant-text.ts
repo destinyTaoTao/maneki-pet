@@ -14,6 +14,9 @@ export const assistantText = {
 
   sessions: "守夜",
   groupLabel: "会话分组",
+  sessionHotkey: { primary: "Ctrl+Alt+M", alternate: "Ctrl+Alt+Shift+M", unavailable: "快捷键不可用" },
+  sessionHotkeyHint: "优先回到最新待答，没有待答时切回进行中的会话",
+  sessionHotkeyUnavailable: "仍可点击气泡或从看板返回宿主",
   byPhase: "按状态",
   byHost: "按宿主",
   sessionGroups: ["待回应", "进行中", "其余在线", "离线"],

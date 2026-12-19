@@ -678,6 +678,28 @@ it("大量已完成和离线记录不会挤走活跃会话，统计按截断前�
   } finally { panel.dispose(); }
 });
 
+it.each([
+  ["primary", "Ctrl+Alt+M"],
+  ["alternate", "Ctrl+Alt+Shift+M"],
+  ["unavailable", "快捷键不可用"],
+  ["unsupported", ""],
+  ["future", ""],
+])("看板只提示实际生效的宿主快捷键 · %s", async (registered, expected) => {
+  invokeNative.mockImplementation(async command => command === "session_hotkey" ? registered : false);
+  call.mockResolvedValue({ ...snapshot, observations: [{
+    host: "dsh", clientId: "client", sourceId: "hook", connected: true,
+    sessions: [{ sessionId: "s1", projectName: "river", phase: "waiting_input", observedAt: 10 }],
+  }] });
+  const { host, panel } = setup();
+  try {
+    await panel.open();
+    const hint = host.all().find(node => node.className === "session-hotkey")!;
+    expect(hint.hidden).toBe(!expected);
+    expect(hint.textContent).toBe(expected);
+    expect(invokeNative.mock.calls.filter(([name]) => name === "session_hotkey")).toHaveLength(1);
+  } finally { panel.dispose(); }
+});
+
 it("切窗前重读轮次，新等待替换旧卡片时不切宿主也不确认", async () => {
   invokeNative.mockImplementation(async command => command === "can_focus_host_window");
   const reply = (selectionId: string) => ({ ...snapshot, observations: [{

@@ -399,6 +399,7 @@ pub fn run() {
             watchdog_detection::detect_watchdog_hosts,
             assistant_control::uninstall_watchdog,
             assistant_control::bot_mcp_config,
+            hotkey::session_hotkey,
             session_return::can_return_to_codex,
             session_return::return_to_codex,
             session_return::can_focus_host_window,

@@ -209,6 +209,20 @@ export function createAssistantPanel(
   }
   const byPhase = groupButton(t.byPhase, "phase");
   const byHost = groupButton(t.byHost, "host");
+  const shortcut = el("small");
+  shortcut.className = "session-hotkey";
+  shortcut.hidden = true;
+  groupSwitch.append(shortcut);
+  function updateShortcut(): void {
+    void invoke<unknown>("session_hotkey").catch(() => undefined).then(key => {
+      if (disposed) return;
+      const known = key === "primary" || key === "alternate" || key === "unavailable";
+      shortcut.hidden = !known;
+      shortcut.textContent = known ? t.sessionHotkey[key] : "";
+      shortcut.title = key === "unavailable" ? t.sessionHotkeyUnavailable : t.sessionHotkeyHint;
+      shortcut.setAttribute("aria-label", [shortcut.title, shortcut.textContent].join(" "));
+    });
+  }
   function updateGroupSwitch() {
     byPhase.setAttribute("aria-pressed", String(grouping === "phase"));
     byHost.setAttribute("aria-pressed", String(grouping === "host"));
@@ -1210,6 +1224,7 @@ export function createAssistantPanel(
       host.hidden = false;
       // 先展示本机设置，配对和数据读取仍等后台启动结束。
       connection.prepare();
+      updateShortcut();
       void canReturnToCodex().then((available) => {
         if (disposed || codexReturnAvailable === available) return;
         codexReturnAvailable = available;

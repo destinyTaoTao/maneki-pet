@@ -305,6 +305,13 @@
   gap: 3px;
   margin: 4px 0 1px;
 }
+.session-group-switch .session-hotkey {
+  margin-left: auto;
+  align-self: center;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
 .assistant-panel .session-group-switch button {
   margin: 0;
   border: 1px solid transparent;
