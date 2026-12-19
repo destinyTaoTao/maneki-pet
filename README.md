@@ -18,7 +18,7 @@ Windows 安装完成时选择打开小招，在「守夜」点击「前往接入
 
 ## Windows 首次试用
 
-本轮面向 Windows x64，桌面版 `0.2.0-alpha.4`，dsh 插件 `0.4.2`。使用本机试用包时先按[安装指南](docs/install-windows.md)核对校验文件。插件单独安装。默认保留命令 Hook，桌宠不会替你确认操作。
+本轮面向 Windows x64，桌面版 `0.2.0-alpha.5`，dsh 插件 `0.4.2`。使用本机试用包时先按[安装指南](docs/install-windows.md)核对校验文件。插件单独安装。默认保留命令 Hook，桌宠不会替你确认操作。
 
 1. 安装后进入守夜看板，点「前往接入宿主」，选择实际使用的 Agent。按页面提示在宿主里确认接入。只有收到事件才会出现会话。
 2. 在宿主中发起一次需要你选择的任务。等小招招手，点待答气泡或按 **Ctrl+Alt+M**。主键被占用时，看板会提示备用键 **Ctrl+Alt+Shift+M** 或快捷键不可用。没有唯一窗口时从看板核对项目和会话。
@@ -37,9 +37,9 @@ corepack pnpm --filter @maneki-pet/desktop tauri build --no-bundle
 .\apps\desktop\src-tauri\target\release\maneki-desktop.exe
 ```
 
-三套角色媒体随仓库提供，常规构建无需重新生成。星夜小招的离线配方见[星夜原画](apps/desktop/recipes/starlight-neko)。桃桃猴与青团龙使用[分镜原画](apps/desktop/recipes/star-guardians)和[离线合成脚本](apps/desktop/scripts/build-star-guardians.mjs)。本机准备好构建后的 core、Playwright、Chromium 与 FFmpeg 后，可设置 `MANEKI_PLAYWRIGHT` 指向 Playwright 包，执行 `node apps/desktop/scripts/build-star-guardians.mjs`。新素材只写入 `renders` 下独立目录。人工复核后再同步媒体和[发布指纹](apps/desktop/recipes/animals-delivery-v3.json)。[第一版](apps/desktop/recipes/animals-v1)和[第二版](apps/desktop/recipes/animals-v2)仅留档。
+三套角色媒体随仓库提供，常规构建无需重新生成。星夜小招的离线配方见[星夜原画](apps/desktop/recipes/starlight-neko)。桃桃猴与青团龙使用[分镜原画](apps/desktop/recipes/star-guardians)和[离线合成脚本](apps/desktop/scripts/build-star-guardians.mjs)。本机准备好构建后的 core、Playwright、Chromium 与 FFmpeg 后，可设置 `MANEKI_PLAYWRIGHT` 指向 Playwright 包，执行 `node apps/desktop/scripts/build-star-guardians.mjs`。三位角色的[出游分镜](apps/desktop/recipes/roaming)由 `node apps/desktop/scripts/build-roaming.mjs` 合成，保留[上一版](apps/desktop/recipes/animals-delivery-v3.json)的全部状态、动作和头像。两个脚本都只写入 `renders` 下的独立目录。复核画面后再同步媒体和[发布指纹](apps/desktop/recipes/animals-delivery-v4.json)。[第一版](apps/desktop/recipes/animals-v1)和[第二版](apps/desktop/recipes/animals-v2)仅留档。
 
-当前源码预览版本为 `0.2.0-alpha.4`。从旧预览切换前，先通过旧桌宠托盘退出后台，再成套运行当前桌宠和 Runtime。
+当前源码预览版本为 `0.2.0-alpha.5`。从旧预览切换前，先通过旧桌宠托盘退出后台，再成套运行当前桌宠和 Runtime。
 
 体验守夜可以先接入 [Codex](#一键接入-agent) 和 [dsh](#dsh)，在两个项目里并行工作。
 
@@ -55,8 +55,9 @@ corepack pnpm --filter @maneki-pet/desktop tauri build --no-bundle
 - 已配对的本机 Bot 也能共用小招的桌面形象，通过 MCP 显示气泡、播放动作、查简报或安排提醒。
 - **提醒与待办**可管理桌面的待办和单次提醒。外部客户端可通过 MCP 管理自己安排的单次和重复提醒。
 - 右键小招 → **全部设置**，点上方头像换成星夜小招、桃桃猴或青团龙。四个常用开关就在它身边，鼠标悬停或用 Tab 聚焦可看说明。切换后自动记住选择，原来的勿扰、碎碎念、音乐和登录启动偏好都保留。搭配新版 Runtime 时，每位角色各有 24 句专属台词，换装后也可以从右键菜单点「来一句」。已退役的形象自动回到星夜小招，不覆盖原偏好。
-- **设置 → 日常**可以开启整点报时、久坐提醒或 Windows 桌面游走，也能调整自动碎碎念间隔。天气默认关闭，手动选城后才查询城市预报，天气晨报单独开启。[数据来源与关闭方法](docs/install-windows.md#选一只小招)。
-- **设置 → 动作**可以点播招手、踩奶、比心等 16 个动作，也能预览 7 种状态。预览 3 秒后回到当前状态，收到新会话状态时立即切回。通过「连接」管理宿主接入、客户端授权和运行状态。宿主卡片会分别标出检测线索、托管配置、观察权限和实际上报情况。
+- **让小招自己走走。** 在 Windows 右键桌宠，打开「全部设置 → 动作」，将「桌面游走」改为「自由漫游」，收起看板。空闲时小招会在当前屏幕内散步、小跑，歇脚时偶尔蹦跳或远眺。按住就能拖到别处，选回「手动拖动」可关闭。默认保持手动，工作、待答、全屏、勿扰或系统减少动态效果时暂停。
+- **设置 → 日常**也能选择游走方式、开启整点报时和久坐提醒，或调整自动碎碎念间隔。天气默认关闭，手动选城后才查询城市预报，天气晨报单独开启。[数据来源与关闭方法](docs/install-windows.md#选一只小招)。
+- **设置 → 动作**里有 20 个动作和 7 种状态。「出游」里的散步、小跑、蹦跳、远眺可原地点播。预览最多 3 秒，收到新会话状态时立即切回。通过「连接」管理宿主接入、客户端授权和运行状态。宿主卡片会分别标出检测线索、托管配置、观察权限和实际上报情况。
 - 在快捷操作中点**输入快捷指令**即可输入，按 Esc 收起并保留草稿。可试「哪个会话在等我」「待办：明天交周报」「半小时后提醒我休息」或「来一句」。
 
 ## 一条配对命令，一个 MCP 服务
