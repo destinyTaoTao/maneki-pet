@@ -206,7 +206,12 @@ it("隔离 HTTP 拒绝普通助手、设置与观察授权，桌面和管理权�
         }
       }
     }
-    expect((await request("desktop", "/routine")).status).toBe(200);
+    for (const path of ["/routine", "/snapshot"]) {
+      const response = await request("desktop", path);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      await response.text();
+    }
     const changed = await request("desktop", "/routine", "PUT", { version: 0, frequency: "quiet" });
     expect(await changed.json()).toMatchObject({ frequency: "quiet", version: 1 });
     expect((await request(runtime.rootToken, "/routine", "PUT", { version: 0, hourly: true })).status).toBe(409);

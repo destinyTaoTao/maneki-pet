@@ -78,7 +78,7 @@ export async function localCall<T>(
   let response: Response;
   try {
     response = await fetch(base + path, {
-      method,
+      method, cache: "no-store",
       headers: {
         authorization: `Bearer ${token}`,
         "content-type": "application/json",

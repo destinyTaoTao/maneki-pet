@@ -196,6 +196,7 @@ export class LocalHttpApi {
       return;
     }
 
+    if (url.startsWith("/v1/assistant/")) res.setHeader("cache-control", "no-store");
     const client = this.authenticate(req, res);
     if (!client) return;
 
