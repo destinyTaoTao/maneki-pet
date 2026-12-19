@@ -115,7 +115,9 @@ dsh 插件只观察主会话，跳过显式标记为子代理的事件，宿主�
 
 快照中的会话可带同样的 `projectParent`。当旧 Runtime 拒绝包含此字段的上报时，内置 Hook 和 dsh 插件会用原有字段重试。支持该字段的 Runtime 在快照成功响应中返回 `X-Maneki-Project-Parent: 1`，已降级的 dsh 在 Runtime 升级并重新接收快照后恢复父目录上报。看板与概览对同名项目显示可用的 `父目录/项目名`，包括来自不同宿主的同名项目。同一宿主同目录的并行会话加短 ID，遇到标识重合时用更长的标识或来源区分。
 
-Windows 看板对 Codex 规范 UUID 会话优先提供绑定官方 Codex 包族与固定线程 URI 格式的精确返回；打开成功仅表示 Windows 接受交接，不能证明宿主已展示会话。对其他在线宿主（或 Codex 协议不可用时），原生壳提供只读 L1 一键切窗命令 `focus_host_window`：先按内存态 `focusHint.pid` 沿本机进程树向上（最多 12 层）匹配白名单内的可见顶层窗口，未命中时再按 `focusHint.app` / `host` 对应的本机受限进程名白名单（Windows Terminal、VS Code、Cursor、Windsurf、Codex、dsh 及常见终端）结合 `projectName` 匹配窗口标题，仅恢复最小化并切至前台，不启动新进程、不注入输入或操作宿主界面。无可靠线索、同等候选有歧义、目标已失效或前台切换失败时自动回退至守夜看板与复制定位。Windows 桌面壳同时尽力注册全局快捷键 `Ctrl+Alt+M`（被占用时静默降级，不阻断启动），触发后直接定位当前最优先的在线待答会话（无待答时退回活跃会话或打开守夜看板）。非 Windows 平台此两项能力静默降级，仍保留看板与复制定位。
+Windows 看板对 Codex 规范 UUID 会话优先提供绑定官方 Codex 包族与固定线程 URI 格式的精确返回；打开成功仅表示 Windows 接受交接，不能证明宿主已展示会话。对其他在线宿主（或 Codex 协议不可用时），原生壳提供只读 L1 一键切窗命令 `focus_host_window`：先按内存态 `focusHint.pid` 沿本机进程树向上（最多 12 层）匹配白名单内的可见顶层窗口，未命中时再按 `focusHint.app` / `host` 对应的本机受限进程名白名单（Windows Terminal、VS Code、Cursor、Windsurf、Codex、dsh 及常见终端）结合 `projectName` 匹配窗口标题，仅恢复最小化并切至前台，不启动新进程、不注入输入或操作宿主界面。无可靠线索、同等候选有歧义、目标已失效或前台切换失败时自动回退至守夜看板与复制定位。
+
+Windows 桌面壳在运行期间优先注册全局快捷键 `Ctrl+Alt+M`，仅遇到系统报告该键已被注册时再试 `Ctrl+Alt+Shift+M`。只持有一个组合键，退出释放，无持久化设置。触发后定位当前最优先的在线待答会话，无待答时退回活跃会话或打开守夜看板。桌面只读命令 `session_hotkey` 返回 `primary`、`alternate`、`unavailable` 或 `unsupported`，看板按实际注册结果提示。注册失败不弹窗、不阻断启动，不改其他程序的键位。非 Windows 平台不注册也不显示快捷键，仍保留看板与复制定位。
 
 ### 4.3 跨 Agent 开工简报（`GET /v1/briefing`，需 `briefing`）
 
