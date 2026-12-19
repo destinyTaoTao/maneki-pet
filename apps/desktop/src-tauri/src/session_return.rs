@@ -135,19 +135,19 @@ fn preferred_exes(
     host: &str,
     app: Option<&str>,
 ) -> (&'static [&'static str], &'static [&'static str]) {
-    match app {
-        Some("cursor") => (&["cursor.exe"], &["cursor.exe"]),
-        Some("vscode") => (
+    match app.unwrap_or(host) {
+        "cursor" => (&["cursor.exe"], &["cursor.exe"]),
+        "vscode" => (
             &["code.exe", "code - insiders.exe"],
             &["code.exe", "code - insiders.exe"],
         ),
-        Some("windsurf") => (&["windsurf.exe"], &["windsurf.exe"]),
-        Some("windows-terminal") => (&["windowsterminal.exe"], TERMINAL_EXES),
-        Some("codex") => (
+        "windsurf" => (&["windsurf.exe"], &["windsurf.exe"]),
+        "windows-terminal" => (&["windowsterminal.exe"], TERMINAL_EXES),
+        "codex" => (
             &["codex.exe"],
             &["codex.exe", "windowsterminal.exe", "code.exe", "cursor.exe"],
         ),
-        Some("dsh") => (
+        "dsh" => (
             &["dsh.exe", "dsh-desktop.exe", "deepseek-harness.exe"],
             &[
                 "dsh.exe",
@@ -156,24 +156,75 @@ fn preferred_exes(
                 "windowsterminal.exe",
             ],
         ),
-        Some("terminal") => (TERMINAL_EXES, IDE_AND_TERMINAL_EXES),
-        _ => match host {
-            "cursor" => (&["cursor.exe"], &["cursor.exe"]),
-            "codex" => (
-                &["codex.exe"],
-                &["codex.exe", "windowsterminal.exe", "code.exe", "cursor.exe"],
-            ),
-            "dsh" => (
-                &["dsh.exe", "dsh-desktop.exe", "deepseek-harness.exe"],
-                &[
-                    "dsh.exe",
-                    "dsh-desktop.exe",
-                    "deepseek-harness.exe",
-                    "windowsterminal.exe",
-                ],
-            ),
-            _ => (TERMINAL_EXES, IDE_AND_TERMINAL_EXES),
-        },
+        "terminal" => (TERMINAL_EXES, IDE_AND_TERMINAL_EXES),
+        _ => (TERMINAL_EXES, IDE_AND_TERMINAL_EXES),
+    }
+}
+
+// 只去掉宿主标题段，项目段里真正叫 code、cursor 的目录仍可定位。
+fn project_title<'a>(exe: &str, title: &'a str) -> &'a str {
+    let names: &[&str] = match exe {
+        "code.exe" | "code - insiders.exe" => &[
+            "visual studio code - insiders",
+            "visual studio code insiders",
+            "visual studio code",
+            "vs code",
+        ],
+        "cursor.exe" => &["cursor"],
+        "windsurf.exe" => &["windsurf"],
+        "codex.exe" => &["codex"],
+        "dsh.exe" | "dsh-desktop.exe" | "deepseek-harness.exe" => &[
+            "deepseek harness desktop",
+            "deepseek harness",
+            "dsh desktop",
+            "dsh",
+        ],
+        _ => &[
+            "windows terminal",
+            "windows powershell",
+            "powershell",
+            "command prompt",
+            "命令提示符",
+            "终端",
+            "wezterm",
+            "conemu",
+        ],
+    };
+    const SEPARATORS: [&str; 5] = [" - ", " — ", " – ", " | ", " · "];
+    let title = title.trim();
+    let title = ["administrator: ", "管理员: ", "管理员："]
+        .iter()
+        .find_map(|prefix| title.strip_prefix(*prefix))
+        .unwrap_or(title)
+        .trim_start();
+    let title = title
+        .strip_suffix(" [administrator]")
+        .or_else(|| title.strip_suffix(" [管理员]"))
+        .unwrap_or(title);
+    let stem = exe.strip_suffix(".exe").unwrap_or(exe);
+    let mut project = title;
+    for label in names.iter().copied().chain([stem, exe]) {
+        if title == label {
+            return "";
+        }
+        if let Some(head) = title.strip_suffix(label) {
+            if let Some(prefix) = SEPARATORS.iter().find_map(|sep| head.strip_suffix(*sep)) {
+                project = prefix.trim();
+                break;
+            }
+        }
+        if let Some(tail) = title.strip_prefix(label) {
+            if let Some(suffix) = SEPARATORS.iter().find_map(|sep| tail.strip_prefix(*sep)) {
+                project = suffix.trim();
+                break;
+            }
+        }
+    }
+    match project {
+        "welcome" | "欢迎" | "欢迎使用" | "untitled" | "无标题" | "new window" | "新建窗口" => {
+            ""
+        }
+        _ => project,
     }
 }
 
@@ -206,7 +257,9 @@ fn pick_best_window(
             continue;
         }
         let title = cand.title.to_ascii_lowercase();
-        let title_hit = project.as_deref().is_some_and(|p| title_matches(&title, p));
+        let title_hit = project
+            .as_deref()
+            .is_some_and(|p| title_matches(project_title(exe, &title), p));
         let is_primary = primary.contains(&exe);
         let score = if let Some(depth) = ancestor_pids.iter().position(|&pid| pid == cand.pid) {
             1000 - depth * 10 + usize::from(title_hit) * 5 + usize::from(is_primary)
@@ -633,6 +686,79 @@ mod tests {
         };
         // 忽略无关浏览器标题，准确选中匹配项目名的 Cursor 窗口。
         assert_eq!(pick_best_window(&windows, &[888], &req, 999), Some(2));
+    }
+
+    #[test]
+    fn title_lookup_ignores_app_names_and_neutral_pages_but_keeps_real_projects() {
+        for (exe, project, title) in [
+            ("code.exe", "code", "Welcome - Visual Studio Code"),
+            ("code.exe", "welcome", "Welcome - Visual Studio Code"),
+            (
+                "code - insiders.exe",
+                "studio",
+                "other - Visual Studio Code - Insiders",
+            ),
+            (
+                "code.exe",
+                "code",
+                "README.md — unrelated — Visual Studio Code [Administrator]",
+            ),
+            ("cursor.exe", "Cursor", "other-repo - Cursor"),
+            ("windsurf.exe", "windsurf", "Windsurf"),
+            ("codex.exe", "codex", "Codex"),
+            ("codex.exe", "codex", "Codex - other"),
+            ("code.exe", "code", "Visual Studio Code — other"),
+            (
+                "windowsterminal.exe",
+                "powershell",
+                "管理员: Windows PowerShell",
+            ),
+            ("pwsh.exe", "powershell", "Administrator: PowerShell"),
+            ("dsh-desktop.exe", "dsh", "other | dsh"),
+            ("windowsterminal.exe", "terminal", "Windows Terminal"),
+            ("pwsh.exe", "powershell", "PowerShell"),
+        ] {
+            let req = HostFocusRequest {
+                host: "claude-code".into(),
+                project_name: Some(project.into()),
+                pid: None,
+                focus_pid_at: None,
+                app: None,
+            };
+            let windows = vec![cand(101, exe, title)];
+            assert_eq!(
+                pick_best_window(&windows, &[], &req, 999),
+                None,
+                "{exe}: {title}"
+            );
+            // 源自经验证的进程链时，仍能返回没有项目标题的窗口。
+            assert_eq!(pick_best_window(&windows, &[101], &req, 999), Some(0));
+        }
+        for (exe, project, title) in [
+            ("code.exe", "code", "src.ts - code - Visual Studio Code"),
+            ("cursor.exe", "cursor", "cursor - Cursor"),
+            ("cursor.exe", "River", "Cursor — River"),
+            ("codex.exe", "codex", "D:\\work\\codex - Codex"),
+            (
+                "windowsterminal.exe",
+                "terminal",
+                "C:\\work\\terminal - PowerShell",
+            ),
+        ] {
+            let req = HostFocusRequest {
+                host: "claude-code".into(),
+                project_name: Some(project.into()),
+                pid: None,
+                focus_pid_at: None,
+                app: None,
+            };
+            let windows = vec![cand(101, exe, title)];
+            assert_eq!(
+                pick_best_window(&windows, &[], &req, 999),
+                Some(0),
+                "{title}"
+            );
+        }
     }
 
     #[test]
