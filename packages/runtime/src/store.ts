@@ -36,6 +36,7 @@ export class RuntimeStore {
     try {
       this.migrate();
     } catch (error) {
+      // 关闭连接时 SQLite 会撤回尚未提交的事务。若引擎已自行回滚，保留原始失败原因。
       this.db.close();
       throw error;
     }
@@ -57,6 +58,9 @@ export class RuntimeStore {
       if (this.dbPath !== ":memory:") {
         copyFileSync(this.dbPath, `${this.dbPath}.bak-${current}`);
       }
+      // 整次初始化只提交一次，防止建表成功但版本记录失败后无法重试。
+      this.db.exec("BEGIN IMMEDIATE");
+      const record = this.db.prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)");
       if (current < 1) {
         this.db.exec(`
           CREATE TABLE clients (
@@ -83,7 +87,7 @@ export class RuntimeStore {
             value TEXT NOT NULL
           );
         `);
-        this.db.prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?)").run(new Date().toISOString());
+        record.run(1, new Date().toISOString());
       }
       if (current < 2) {
         this.db.exec(`
@@ -98,52 +102,25 @@ export class RuntimeStore {
             updated_at TEXT NOT NULL
           );
         `);
-        this.db.prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (2, ?)").run(new Date().toISOString());
+        record.run(2, new Date().toISOString());
       }
       if (current < 3) {
-        this.db.exec("BEGIN IMMEDIATE");
-        try {
-          this.db.exec("ALTER TABLE broker_tasks ADD COLUMN client_id TEXT");
-          this.db.prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (3, ?)").run(new Date().toISOString());
-          this.db.exec("COMMIT");
-        } catch (error) {
-          this.db.exec("ROLLBACK");
-          throw error;
-        }
+        this.db.exec("ALTER TABLE broker_tasks ADD COLUMN client_id TEXT");
+        record.run(3, new Date().toISOString());
       }
       if (current < 4) {
-        this.db.exec("BEGIN IMMEDIATE");
-        try {
-          this.db.exec(ASSISTANT_SCHEMA);
-          this.db.prepare("INSERT INTO schema_migrations(version,applied_at) VALUES(4,?)").run(new Date().toISOString());
-          this.db.exec("COMMIT");
-        } catch (error) {
-          this.db.exec("ROLLBACK");
-          throw error;
-        }
+        this.db.exec(ASSISTANT_SCHEMA);
+        record.run(4, new Date().toISOString());
       }
       if (current < 5) {
-        this.db.exec("BEGIN IMMEDIATE");
-        try {
-          this.db.exec("CREATE TABLE assistant_voice_requests(client_id TEXT NOT NULL,request_id TEXT NOT NULL,hash TEXT NOT NULL,epoch INTEGER NOT NULL,status TEXT NOT NULL,code TEXT,PRIMARY KEY(client_id,request_id))");
-          this.db.prepare("INSERT INTO schema_migrations(version,applied_at) VALUES(5,?)").run(new Date().toISOString());
-          this.db.exec("COMMIT");
-        } catch (error) {
-          this.db.exec("ROLLBACK");
-          throw error;
-        }
+        this.db.exec("CREATE TABLE assistant_voice_requests(client_id TEXT NOT NULL,request_id TEXT NOT NULL,hash TEXT NOT NULL,epoch INTEGER NOT NULL,status TEXT NOT NULL,code TEXT,PRIMARY KEY(client_id,request_id))");
+        record.run(5, new Date().toISOString());
       }
       if (current < 6) {
-        this.db.exec("BEGIN IMMEDIATE");
-        try {
-          this.db.exec("ALTER TABLE assistant_reminders ADD COLUMN seen_at INTEGER");
-          this.db.prepare("INSERT INTO schema_migrations(version,applied_at) VALUES(6,?)").run(new Date().toISOString());
-          this.db.exec("COMMIT");
-        } catch (error) {
-          this.db.exec("ROLLBACK");
-          throw error;
-        }
+        this.db.exec("ALTER TABLE assistant_reminders ADD COLUMN seen_at INTEGER");
+        record.run(6, new Date().toISOString());
       }
+      this.db.exec("COMMIT");
     } catch (error) {
       if (error instanceof MigrationError) {
         throw error;

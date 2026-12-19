@@ -22,6 +22,64 @@ afterEach(() => {
 });
 
 describe("RuntimeStore SQLite 单一拥有者", () => {
+  it.each([1, 2, 6])("首次建库写入版本 %i 失败时不留半套表，排除故障后可重试", (version) => {
+    const path = join(makeTempDir(), "runtime.db");
+    const seed = new DatabaseSync(path);
+    try {
+      seed.exec(`
+        CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+        CREATE TRIGGER stop_initialization BEFORE INSERT ON schema_migrations
+          WHEN NEW.version=${version} BEGIN SELECT RAISE(ABORT,'initialization_failed'); END;
+      `);
+    } finally { seed.close(); }
+
+    expect(() => new RuntimeStore(path)).toThrow(/initialization_failed/);
+    const failed = new DatabaseSync(path);
+    try {
+      expect(failed.prepare("SELECT version FROM schema_migrations").all()).toEqual([]);
+      const tables = failed.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").all();
+      expect(tables.map(row => row.name)).toEqual(["schema_migrations"]);
+      failed.exec("DROP TRIGGER stop_initialization");
+    } finally { failed.close(); }
+
+    new RuntimeStore(path).close();
+    const reopened = new DatabaseSync(path, { readOnly: true });
+    try {
+      const applied = reopened.prepare("SELECT version FROM schema_migrations ORDER BY version").all();
+      expect(applied.map(row => row.version)).toEqual([1, 2, 3, 4, 5, 6]);
+    } finally { reopened.close(); }
+  });
+
+  it("升级途中 SQLite 自行回滚后保留原始错误、旧版本和原始备份", () => {
+    const path = join(makeTempDir(), "runtime.db");
+    const seed = new RuntimeStore(path);
+    try { seed.kvSet("kept", "before"); } finally { seed.close(); }
+    const old = new DatabaseSync(path);
+    try {
+      old.exec(`
+        ALTER TABLE assistant_reminders DROP COLUMN seen_at;
+        DROP TABLE assistant_voice_requests;
+        DELETE FROM schema_migrations WHERE version >= 5;
+        CREATE TRIGGER stop_upgrade BEFORE INSERT ON schema_migrations
+          WHEN NEW.version=6 BEGIN SELECT RAISE(ROLLBACK,'upgrade_failed'); END;
+      `);
+    } finally { old.close(); }
+
+    expect(() => new RuntimeStore(path)).toThrow(/upgrade_failed/);
+    for (const file of [path, `${path}.bak-4`]) {
+      const db = new DatabaseSync(file, { readOnly: true });
+      try {
+        expect(db.prepare("SELECT MAX(version) AS v FROM schema_migrations").get()?.v).toBe(4);
+        expect(db.prepare("SELECT value FROM runtime_kv WHERE key='kept'").get()?.value).toBe("before");
+        expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='assistant_voice_requests'").get()).toBeUndefined();
+      } finally { db.close(); }
+    }
+    const repaired = new DatabaseSync(path);
+    try { repaired.exec("DROP TRIGGER stop_upgrade"); } finally { repaired.close(); }
+    const upgraded = new RuntimeStore(path);
+    try { expect(upgraded.kvGet("kept")).toBe("before"); } finally { upgraded.close(); }
+  });
+
   it("v4 到 v5 升级先备份，保留历史与设置且可清除历史",()=>{
     const dbPath=join(makeTempDir(),"runtime.db"),seed=new RuntimeStore(dbPath),personal=seed.assistantStore();
     const seq=personal.append("user","保留历史");personal.createRequest("client","original","hash",seq);seed.kvSet("dnd","1");seed.close();
