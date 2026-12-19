@@ -43,6 +43,7 @@ interface Session {
   fallback: boolean;
   timeout?: ReturnType<typeof setTimeout>;
   next?: PanelRequest;
+  pendingMotion?: MotionMode;
 }
 
 /** 原生创建与页面注册可能以任意顺序完成。只在两者都成功后交付一次草稿。 */
@@ -111,13 +112,18 @@ export function createPanelWindow(owner: Owner, transport: PanelTransport = nati
         initialize(session);
         break;
       case "shown":
-        if (session.phase === "closing") return;
+        if (session.phase !== "opening" && session.phase !== "visible") return;
         clearTimeout(session.timeout);
         session.phase = "visible";
         draft = undefined;
         owner.preparing(false);
         compact = message.compact;
         owner.shown(compact);
+        if (session.pendingMotion !== undefined) {
+          const mode = session.pendingMotion;
+          delete session.pendingMotion;
+          owner.motion(mode);
+        }
         break;
       case "closing":
         clearTimeout(session.timeout);
@@ -148,7 +154,10 @@ export function createPanelWindow(owner: Owner, transport: PanelTransport = nati
       case "preview": owner.preview(message.pack, message.preview); break;
       case "restore": owner.restore(); break;
       case "motion":
-        if (session.phase === "visible" && isMotionMode(message.mode)) owner.motion(message.mode);
+        if (!isMotionMode(message.mode)) return;
+        // present_panel 返回前表单可能已可操作。仅在同一次打开确认显示后应用最后一次选择。
+        if (session.phase === "opening") session.pendingMotion = message.mode;
+        else if (session.phase === "visible") owner.motion(message.mode);
         break;
       case "setting": owner.setting(message.name, message.enabled); break;
     }

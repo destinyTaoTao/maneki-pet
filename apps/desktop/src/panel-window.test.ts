@@ -174,7 +174,40 @@ it("授权结果只返回状态，手动气泡只发送错误码，关闭后隔�
   expect(port.send).toHaveBeenCalledTimes(3);
 });
 
-it("副窗只能选择五种本地游走模式，浏览器传入的坐标和非法枚举不会转交", async () => {
+it("显示确认到达前快速切换游走选项，显示后只应用最后一次有效选择", async () => {
+  const { window, emit, owner } = fixture();
+  window.open({ target: "settings" });
+  emit({ kind: "ready" });
+  await settle();
+  emit({ kind: "motion", mode: "patrol" });
+  emit({ kind: "motion", mode: "roam" });
+  emit({ kind: "motion", mode: "fake" } as unknown as FromPanel);
+  expect(owner.motion).not.toHaveBeenCalled();
+  emit({ kind: "shown", compact: false });
+  emit({ kind: "shown", compact: false });
+  expect(owner.motion).toHaveBeenCalledExactlyOnceWith("roam");
+});
+
+it("初始化前和未显示就关闭的副窗都不能留下待应用的游走偏好", async () => {
+  const { window, emit, owner } = fixture();
+  window.open({ target: "settings" });
+  emit({ kind: "motion", mode: "roam" });
+  emit({ kind: "shown", compact: false });
+  emit({ kind: "ready" });
+  await settle();
+  emit({ kind: "motion", mode: "patrol" });
+  emit({ kind: "closing", revision: 0 });
+  emit({ kind: "shown", compact: false });
+  emit({ kind: "closed", draft });
+  emit({ kind: "destroyed" });
+  window.open({ target: "settings" });
+  emit({ kind: "ready" }, 2);
+  await settle();
+  emit({ kind: "shown", compact: false }, 2);
+  expect(owner.motion).not.toHaveBeenCalled();
+});
+
+it("副窗只能选择六种本地游走模式，浏览器传入的坐标和非法枚举不会转交", async () => {
   const { window, emit, owner } = fixture();
   window.open({ target: "settings" });
   emit({ kind: "ready" });
@@ -184,7 +217,9 @@ it("副窗只能选择五种本地游走模式，浏览器传入的坐标和非�
   expect(owner.motion).not.toHaveBeenCalled();
   emit({ kind: "motion", mode: "peek" });
   expect(owner.motion).toHaveBeenCalledExactlyOnceWith("peek");
+  emit({ kind: "motion", mode: "roam", x: 200, y: 300 } as FromPanel);
+  expect(owner.motion).toHaveBeenLastCalledWith("roam");
   emit({ kind: "closing", revision: 0 });
   emit({ kind: "motion", mode: "patrol" });
-  expect(owner.motion).toHaveBeenCalledTimes(1);
+  expect(owner.motion).toHaveBeenCalledTimes(2);
 });
