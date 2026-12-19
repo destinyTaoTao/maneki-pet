@@ -75,7 +75,11 @@ export function createManekiClient(options: UnifiedClientOptions) {
 
     // ---- Observe ----
     reportSession: async (event: SessionObservationEventInput, signal?: AbortSignal): Promise<ObservedSession> => {
-      const body = await exchange("POST", "/v1/observations/event", event, signal ? { signal } : undefined);
+      const body = await exchange("POST", "/v1/observations/event", (headers) => {
+        if (headers["x-maneki-focus-hint"] === "1") return event;
+        const { focusHint: _local, ...compatible } = event;
+        return compatible;
+      }, signal ? { signal } : undefined);
       return body.session as ObservedSession;
     },
 

@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
-import { Agent, request, type IncomingMessage } from "node:http";
+import { Agent, request, type IncomingHttpHeaders, type IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 import { basename } from "node:path";
 
@@ -118,11 +118,14 @@ function sendOnAgent(
   });
 }
 
+// 需要向后兼容的上报可在同连接的身份校验完成后再确定可选字段。
+type TransportPayload = object | ((headers: Readonly<IncomingHttpHeaders>) => object);
+
 export interface TransportExchange {
   (
     method: "GET" | "POST",
     path: string,
-    payload?: unknown,
+    payload?: TransportPayload,
     options?: { signal?: AbortSignal; maxBytes?: number; expectedStatuses?: number[] },
   ): Promise<Record<string, unknown>>;
   credential(): PairedCredential;
@@ -144,7 +147,7 @@ export function createTransport(options: ManekiClientOptions): TransportExchange
   const exchange = async (
     method: "GET" | "POST",
     path: string,
-    payload?: unknown,
+    payload?: TransportPayload,
     callOptions?: { signal?: AbortSignal; maxBytes?: number; expectedStatuses?: number[] },
   ): Promise<Record<string, unknown>> => {
     const cred = readPairedCredential(options.tokenFile);
@@ -180,7 +183,8 @@ export function createTransport(options: ManekiClientOptions): TransportExchange
         throw new ManekiClientError("无法验证 Runtime 身份或客户端凭证已失效");
       }
 
-      const bodyText = payload === undefined ? undefined : JSON.stringify(payload);
+      const requestBody = typeof payload === "function" ? payload(healthRes.response.headers) : payload;
+      const bodyText = requestBody === undefined ? undefined : JSON.stringify(requestBody);
       const headers: Record<string, string> =
         bodyText === undefined
           ? {}

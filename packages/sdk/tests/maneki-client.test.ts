@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { ServerResponse } from "node:http";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { clientCredential, revokeNamedClient, startRuntime } from "@maneki-pet/runtime";
 import { createManekiClient, ManekiClientError } from "../src/index.js";
 
@@ -98,6 +99,42 @@ describe("Maneki v2 unified SDK", () => {
     await revokeNamedClient(dir, runtime.port, "full-agent");
     await expect(client.getBriefing()).rejects.toBeInstanceOf(ManekiClientError);
     expect(runtime.observations.snapshot()).toHaveLength(0);
+  });
+
+  it("按本次健康检查选择是否发送 PID，旧版能保留父目录和 SessionEnd 终态", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "maneki-sdk-compat-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const runtime = await startRuntime({ configDir: dir, port: 0 });
+    cleanups.push(() => runtime.stop());
+    await clientCredential(dir, runtime.port, "clients/observer", "observer", "observe", true);
+    const client = createManekiClient({ tokenFile: join(dir, "clients", "observer.json") });
+    const report = vi.spyOn(runtime.observations, "reportEvent");
+    const original = ServerResponse.prototype.setHeader;
+    let advertise = true;
+    // 仅模拟旧版本没有能力响应头，仍用真实连接与逐次身份验证。
+    const header = vi.spyOn(ServerResponse.prototype, "setHeader").mockImplementation(function (
+      this: ServerResponse, name, value,
+    ) {
+      if (name.toLowerCase() === "x-maneki-focus-hint" && !advertise) return this;
+      return original.call(this, name, value);
+    });
+    try {
+      const event = { host: "codex", projectName: "repo", projectParent: "one", focusHint: { pid: 987 } } as const;
+      const live = await client.reportSession({ ...event, sessionId: "live", phase: "working" });
+      expect(live).not.toHaveProperty("focusHint");
+      expect(report.mock.calls[0]?.[1]).toMatchObject(event);
+      advertise = false;
+      await client.reportSession({ ...event, sessionId: "old", phase: "completed" });
+      const ended = await client.reportSession({ ...event, sessionId: "old", phase: "cancelled", eventKind: "session_ended" });
+      expect(ended).toMatchObject({ phase: "completed", projectParent: "one" });
+      expect(report.mock.calls[1]?.[1]).not.toHaveProperty("focusHint");
+      expect(report.mock.calls[2]?.[1]).not.toHaveProperty("focusHint");
+      expect(report.mock.calls[2]?.[1]).toMatchObject({ eventKind: "session_ended", projectParent: "one" });
+      advertise = true;
+      await client.reportSession({ ...event, sessionId: "new", phase: "working" });
+      expect(report.mock.calls[3]?.[1]).toMatchObject(event);
+      expect(report).toHaveBeenCalledTimes(4);
+    } finally { header.mockRestore(); }
   });
 
   it("未授权的 scope 明确返回 403", async () => {

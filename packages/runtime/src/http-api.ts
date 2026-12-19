@@ -654,6 +654,7 @@ export class LocalHttpApi {
       }
     }
     res.setHeader("cache-control", "no-store");
+    if (clientProof && this.deps.observations) res.setHeader("x-maneki-focus-hint", "1");
     this.sendJson(res, 200, {
       status: "ok",
       version: this.deps.version,
