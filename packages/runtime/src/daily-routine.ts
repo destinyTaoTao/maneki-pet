@@ -152,7 +152,8 @@ export class DailyRoutine {
       return this.view();
     }).catch(error => {
       if (controller.signal.aborted) throw new AssistantError(409, "routine_conflict");
-      this.nextRead = this.now() + 5 * 60_000;
+      // 这里只限制主动重试，主窗的自动晨报仍至少间隔五分钟。
+      this.nextRead = this.now() + 30_000;
       throw error;
     }).finally(() => {
       if (this.refreshing?.controller === controller) this.refreshing = undefined;

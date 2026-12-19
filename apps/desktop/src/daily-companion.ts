@@ -106,7 +106,7 @@ export class DailyCompanion {
           this.lastMorning = day;
           this.remember("maneki.lastMorning", day);
         }
-      } else if (hourly && local(new Date(this.deps.now())).hour === hour) {
+      } else if (hourly && Math.floor(this.deps.now() / 60_000) === Math.floor(now / 60_000)) {
         this.deps.show(t.hour(date.getHours()));
       }
     } catch {

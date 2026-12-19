@@ -82,7 +82,7 @@ export function createRoutinePanel(deps: {
   const notice = el("p");
   notice.className = "routine-status";
   notice.setAttribute("role", "status");
-  weather.append(heading, forecast, buttons, morningRow, consent, search, notice, results, el("small", t.sources));
+  weather.append(heading, forecast, notice, buttons, morningRow, consent, search, results, el("small", t.sources));
   root.append(row(t.frequency, t.frequencyHint, frequency), row(t.hourly, t.hourlyHint, hourly), breaks, weather);
 
   let value: RoutineView | undefined;
@@ -109,8 +109,9 @@ export function createRoutinePanel(deps: {
   }
 
   const code = (error: unknown) => error instanceof AssistantClientError ? error.code : "";
-  function failure(error: unknown) {
-    notice.textContent = t.errors[code(error)] ?? t.failure;
+  function failure(error: unknown, reading = false) {
+    notice.textContent = reading && ["weather_unavailable", "weather_busy"].includes(code(error)) ?
+      t.retryWeather : t.errors[code(error)] ?? t.failure;
   }
   function cancel() {
     generation++;
@@ -214,7 +215,7 @@ export function createRoutinePanel(deps: {
       }
     } catch (error) {
       if (generation !== current) return;
-      failure(error);
+      failure(error, kind === "refresh");
       if (kind === "refresh") stale = true;
       if (code(error) === "routine_conflict") deferredRead = true;
     } finally {

@@ -36,6 +36,7 @@ export const routineText = {
   noResults: "未找到城市，试试完整的城市名或拼音。",
   refresh: "刷新天气",
   refreshing: "正在获取预报…",
+  retryWeather: "这次未能更新，30 秒后可重试。",
   clear: "关闭天气",
   morning: "天气晨报",
   morningHint: "早上 7–10 点首次空闲时查询并显示一次。",

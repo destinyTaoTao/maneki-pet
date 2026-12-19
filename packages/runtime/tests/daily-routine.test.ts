@@ -101,9 +101,14 @@ it("搜索只发送城市名，归属和有效期独立，缓存与预报不含�
   await expect(r.refresh("a", { version: 1 })).rejects.toMatchObject({ code: "weather_unavailable" });
   expect(r.view()).toEqual(one);
   await expect(r.refresh("a", { version: 1 })).rejects.toMatchObject({ status: 429 });
+  advance(29_999);
+  await expect(r.refresh("a", { version: 1 })).rejects.toMatchObject({ status: 429 });
+  expect(send).toHaveBeenCalledTimes(4);
+  advance(1);
+  expect((await r.refresh("a", { version: 1 })).forecast?.updatedAt).toBe(start + 600_000 + hour + 30_000);
   advance(24 * hour);
   expect(r.view().forecast).toBeNull();
-  expect(send).toHaveBeenCalledTimes(4);
+  expect(send).toHaveBeenCalledTimes(5);
 });
 
 it.each(["disable", "revoke", "stop", "switch"])("在途结果在 %s 后无法回填", async action => {
