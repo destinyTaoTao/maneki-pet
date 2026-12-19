@@ -93,6 +93,7 @@ it("短进程使用认证连接上报窗口，缺失凭证、字段和无效 std
   }
 });
 
+// Windows 会顺序启动多次安装 CLI 和 Git Bash。单进程有独立上限，整组按多命令集成测试计时。
 it("接入保留已有状态栏，显式合并后仍显示原输出，卸载还原原命令", async () => {
   const dir = mkdtempSync(join(tmpdir(), "maneki claude config-"));
   const profile = join(dir, "claude");
@@ -108,7 +109,7 @@ it("接入保留已有状态栏，显式合并后仍显示原输出，卸载还�
     MANEKI_RUNTIME_PORT: String(runtime.port),
     ...(process.platform === "win32" && existsSync(bash) ? { CLAUDE_CODE_GIT_BASH_PATH: bash } : {}),
   };
-  const setup = (...args: string[]) => run(process.execPath, [cli, "setup-claude-usage", ...args], { env });
+  const setup = (...args: string[]) => run(process.execPath, [cli, "setup-claude-usage", ...args], { env, timeout: 5_000, windowsHide: true });
   try {
     await expect(setup()).rejects.toThrow("已保留现有 Claude Code 状态栏");
     expect(readFileSync(file, "utf8")).toBe(originalText);
@@ -142,7 +143,7 @@ it("接入保留已有状态栏，显式合并后仍显示原输出，卸载还�
     await runtime.stop();
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}, 15_000);
 
 it.skipIf(process.platform !== "win32")("PowerShell 状态栏直接传递 UTF-8 输入且不等待宿主结束输入", async () => {
   const dir = mkdtempSync(join(tmpdir(), "maneki powershell usage-"));
@@ -156,7 +157,7 @@ it.skipIf(process.platform !== "win32")("PowerShell 状态栏直接传递 UTF-8 
     MANEKI_CONFIG_DIR: join(dir, "runtime"),
     MANEKI_RUNTIME_PORT: String(runtime.port),
   };
-  const setup = (...args: string[]) => run(process.execPath, [cli, "setup-claude-usage", ...args], { env });
+  const setup = (...args: string[]) => run(process.execPath, [cli, "setup-claude-usage", ...args], { env, timeout: 5_000, windowsHide: true });
   try {
     await setup();
     const settings = JSON.parse(readFileSync(file, "utf8"));
