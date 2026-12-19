@@ -2,12 +2,12 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
-import { isObservationProjectName } from "@maneki-pet/core";
+import { isObservationProjectName, isObservationProjectParent } from "@maneki-pet/core";
 import { clientCredential } from "@maneki-pet/runtime/client-management";
 import { createManekiClient, readPairedCredential } from "@maneki-pet/sdk";
 import { readBoundedStdin } from "./bounded-stdin.js";
 import { defaultConfigDir } from "./client.js";
-import { HOOK_TIMEOUT_MS } from "./hooks.js";
+import { HOOK_TIMEOUT_MS, reportHookSession } from "./hooks.js";
 import { cliInvocation } from "./invocation.js";
 import { isManagedOpenCodePlugin, openCodePlugin } from "./opencode-plugin.js";
 import { defaultPort } from "./pair.js";
@@ -29,16 +29,20 @@ export async function runOpenCodeEvent(rest: string[]): Promise<void> {
         !port || !/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535) return;
     const body = await readBoundedStdin(2048);
     if (!body) return;
-    const { sessionId, projectName, phase, observedAt } = JSON.parse(body);
+    const { sessionId, projectName, projectParent, phase, observedAt } = JSON.parse(body);
     if (typeof sessionId !== "string" || !/^ses[A-Za-z0-9_.:-]{1,157}$/.test(sessionId) ||
         typeof projectName !== "string" || !isObservationProjectName(projectName) ||
+        (projectParent !== undefined && (typeof projectParent !== "string" || !isObservationProjectParent(projectParent))) ||
         typeof phase !== "string" || !Object.hasOwn(summaries, phase) ||
         !Number.isSafeInteger(observedAt) || observedAt <= 0 || observedAt > Date.now()) return;
     const credential = readPairedCredential(tokenFile);
     if (credential.name !== name || credential.scopes.length !== 1 || credential.scopes[0] !== "observe") return;
     const client = createManekiClient({ tokenFile, baseUrl: "http://127.0.0.1:" + port, timeoutMs: HOOK_TIMEOUT_MS });
     const state = phase as keyof typeof summaries;
-    await client.reportSession({ host: "opencode", sessionId, projectName, phase: state, observedAt, summary: summaries[state] });
+    await reportHookSession(client, {
+      host: "opencode", sessionId, projectName, ...(projectParent && { projectParent }),
+      phase: state, observedAt, summary: summaries[state],
+    }, undefined);
   } catch {
     // 输入有误、宿主已退出或 Runtime 不在线时，插件不产生输出。
   } finally {

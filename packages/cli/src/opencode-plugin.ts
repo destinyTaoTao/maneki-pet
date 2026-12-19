@@ -1,27 +1,39 @@
 import { basename, isAbsolute } from "node:path";
 
-const marker = "// Maneki OpenCode 2 watchdog v1\nconst target = ";
+type Template = 1 | 2;
+const marker = (version: Template) => `// Maneki OpenCode 2 watchdog v${version}\nconst target = `;
 
-/** 静态模块仅注入 JSON 值，保持源码版和安装版生成的插件主体完全一致。 */
-export function openCodePlugin(node: string, cli: string, tokenFile: string, port: number): string {
-  return marker + JSON.stringify([node, cli, tokenFile, port]) + body;
+/** 静态模块仅注入 JSON 值。v1 只用于逐字节识别旧版，实际安装始终写 v2。 */
+export function openCodePlugin(node: string, cli: string, tokenFile: string, port: number, version: Template = 2): string {
+  return marker(version) + JSON.stringify([node, cli, tokenFile, port]) + body(version);
 }
 
 /** 不执行已有模块。按它声明的原参数重建，逐字节检查后才允许升级或移除。 */
 export function isManagedOpenCodePlugin(bytes: Buffer): boolean {
   const text = bytes.toString("utf8");
-  if (!text.startsWith(marker) || !text.endsWith(body)) return false;
+  const version = text.startsWith(marker(1)) ? 1 : 2;
+  const prefix = marker(version);
+  const suffix = body(version);
+  if (!text.startsWith(prefix) || !text.endsWith(suffix)) return false;
   try {
-    const [node, cli, tokenFile, port] = JSON.parse(text.slice(marker.length, -body.length));
+    const [node, cli, tokenFile, port] = JSON.parse(text.slice(prefix.length, -suffix.length));
     return [node, cli, tokenFile].every(value => typeof value === "string" && isAbsolute(value)) &&
       basename(tokenFile) === "opencode-watchdog.json" && Number.isInteger(port) && port >= 1 && port <= 65535 &&
-      bytes.equals(Buffer.from(openCodePlugin(node, cli, tokenFile, port)));
+      bytes.equals(Buffer.from(openCodePlugin(node, cli, tokenFile, port, version)));
   } catch { return false; }
 }
 
-const body = String.raw`;
+// 独立插件不能加载工作区包，先在宿主内去掉路径，CLI 再用领域规则复核。
+const parentHint = String.raw`
+    const folder = dirname(location.directory);
+    const label = basename(folder).trim();
+    const projectParent = folder !== parse(folder).root && label && label.length <= 64 &&
+      !/[\\/:\x00-\x1f\x7f-\x9f]/.test(label) && label !== "." && label !== ".." &&
+      !/^[\\/]{2}[?.][\\/]|[\\/]\.{1,2}(?:[\\/]|$)/.test(location.directory) ? label : undefined;`;
+
+const body = (version: Template) => String.raw`;
 import { execFile } from "node:child_process";
-import { basename, isAbsolute } from "node:path";
+import { basename, isAbsolute${version === 2 ? ", dirname, parse" : ""} } from "node:path";
 
 const phases = {
   "session.execution.started": "thinking",
@@ -39,7 +51,7 @@ export default {
     const location = ctx.location;
     if (typeof location?.directory !== "string" || !isAbsolute(location.directory)) return;
     const projectName = basename(location.directory).trim().slice(0, 80);
-    if (!projectName || /[\\/\x00-\x1f\x7f-\x9f]/.test(projectName)) return;
+    if (!projectName || /[\\/\x00-\x1f\x7f-\x9f]/.test(projectName)) return;${version === 2 ? parentHint : ""}
     const controller = new AbortController();
     const { signal } = controller;
     const recent = new Map();
@@ -76,7 +88,7 @@ export default {
           env: { SystemRoot: process.env.SystemRoot },
         }, () => resolve());
         child.stdin?.on("error", () => {});
-        child.stdin?.end(JSON.stringify({ sessionId, phase, observedAt, projectName }));
+        child.stdin?.end(JSON.stringify({ sessionId, phase, observedAt, projectName${version === 2 ? ", projectParent" : ""} }));
       });
     }
 

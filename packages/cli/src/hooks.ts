@@ -242,7 +242,7 @@ export async function reportHookSession(
   signal?: AbortSignal,
   focusHint?: SessionFocusHint,
 ) {
-  const projectParent = observationProjectParent(cwd);
+  const projectParent = observationProjectParent(cwd) ?? event.projectParent;
   const resolvedHint = focusHint ?? event.focusHint;
   if (projectParent || event.eventKind || resolvedHint) {
     try {

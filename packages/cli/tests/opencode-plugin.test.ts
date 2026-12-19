@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { EventEmitter, on } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,6 +7,8 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import { startRuntime } from "@maneki-pet/runtime";
+import { ManekiClientError } from "@maneki-pet/sdk";
+import { reportHookSession } from "../src/hooks.js";
 import { openCodePlugin } from "../src/opencode-plugin.js";
 
 const exec = promisify(execFile);
@@ -70,6 +73,101 @@ it("只在用户目录安装插件，保留修改过的文件，升级及移除�
   env.OPENCODE_CONFIG_DIR = "relative";
   await expect(setup()).rejects.toThrow("绝对路径");
 }, 20_000);
+
+it("可从原样 v1 备份升级或移除，拒绝变化过的旧模板", async () => {
+  const { file, plugins, token, setup, check, start } = fixture();
+  const runtime = await start();
+  // 固定升级前的整个文件，防止修改新模板时一并放宽旧文件的识别。
+  expect(createHash("sha256").update(openCodePlugin("node", "cli", "token", 1234, 1)).digest("hex"))
+    .toBe("9891a9ab14fbc27927465ac672dcfcce43466d3fedfd8df9b6e4af7d4db31f3e");
+  const legacy = openCodePlugin(process.execPath, cli, token, runtime.port, 1);
+  await setup();
+  expect(readFileSync(file, "utf8")).not.toBe(legacy);
+  writeFileSync(file, legacy + "// 本机修改");
+  await expect(setup()).rejects.toThrow("已被修改");
+  await expect(setup("--uninstall")).rejects.toThrow("已被修改");
+  expect(readFileSync(file, "utf8")).toBe(legacy + "// 本机修改");
+  writeFileSync(file, legacy);
+  expect(await check()).toMatchObject({ configured: false, staleManaged: true });
+  await setup();
+  expect(readFileSync(file, "utf8")).toBe(openCodePlugin(process.execPath, cli, token, runtime.port));
+  const backup = readdirSync(plugins).filter(name => name.endsWith(".bak"));
+  expect(backup).toHaveLength(1);
+  expect(readFileSync(join(plugins, backup[0]!), "utf8")).toBe(legacy);
+  writeFileSync(file, legacy);
+  await setup("--uninstall");
+  expect(existsSync(file)).toBe(false);
+  expect(existsSync(token)).toBe(true);
+}, 16_000);
+
+it("同名项目只带有效直接父目录，忽略根目录、过长或含点的路径与共享服务进程", async () => {
+  const { home, file, setup, start } = fixture();
+  const runtime = await start();
+  await setup();
+  const { default: plugin } = await import("data:text/javascript;base64," + readFileSync(file).toString("base64"));
+  const cases: [string, string | undefined][] = [
+    [join(home, "甲组", "sample"), "甲组"], [join(home, "乙组", "sample"), "乙组"],
+    [resolve(home, "/sample"), undefined], [join(home, "a".repeat(65), "sample"), undefined],
+    [home + "/PRIVATE/../hidden/sample", undefined],
+  ];
+  if (process.platform === "win32") cases.push(
+    [String.raw`\\server\share\sample`, undefined],
+    [String.raw`\\?\C:\hidden\sample`, undefined],
+  );
+  for (const [i, [directory, parent]] of cases.entries()) {
+    const location = { directory };
+    const sessionID = "ses_parent_" + i;
+    const events = new EventEmitter();
+    async function* subscribe({ signal }: { signal: AbortSignal }) {
+      for await (const [event] of on(events, "status", { signal })) yield event;
+    }
+    const stop = plugin.setup({ app: { version: "2.5.1" }, location, event: { subscribe },
+      session: { get: async () => ({ id: sessionID, location }) } });
+    cleanups.push(stop);
+    events.emit("status", { type: "session.execution.started", created: Date.now(),
+      durable: { aggregateID: sessionID, seq: 1 }, data: { sessionID } });
+    const row = () => runtime.observations.snapshot().flatMap(source => source.sessions).find(x => x.sessionId === sessionID);
+    await vi.waitFor(() => expect(row()).toBeDefined(), { timeout: 2500 });
+    expect(row()?.projectName).toBe("sample");
+    expect(row()?.projectParent).toBe(parent);
+    expect(row()?.focusHint).toBeUndefined();
+    expect(JSON.stringify(row())).not.toContain("PRIVATE");
+    stop();
+  }
+}, 20_000);
+
+it("内部命令复核父目录，兼容没有目录提示的 v1 事件", async () => {
+  const { token, setup, start } = fixture();
+  const runtime = await start();
+  await setup();
+  const emit = (projectParent?: unknown) => new Promise<void>((done, fail) => {
+    const child = execFile(process.execPath, [cli, "opencode-event", token, String(runtime.port)],
+      { windowsHide: true, timeout: 3500 }, (error, stdout, stderr) => {
+        if (error || stdout || stderr) fail(error ?? Error("OpenCode 观察命令应静默"));
+        else done();
+      });
+    child.stdin!.end(JSON.stringify({
+      sessionId: "ses_input", projectName: "source", projectParent, phase: "working", observedAt: Date.now(),
+    }));
+  });
+  const sessions = () => runtime.observations.snapshot().flatMap(source => source.sessions);
+  for (const value of ["D:/PRIVATE", "..", "a\nb", 2]) await emit(value);
+  expect(sessions()).toEqual([]);
+  await emit();
+  expect(sessions()).toMatchObject([{ sessionId: "ses_input", sequence: 1 }]);
+  expect(sessions()[0]?.projectParent).toBeUndefined();
+  await emit("backend");
+  expect(sessions()).toMatchObject([{ sessionId: "ses_input", sequence: 2, projectParent: "backend" }]);
+}, 15_000);
+
+it("旧 Runtime 拒绝 OpenCode 的父目录时只重发一次原事件", async () => {
+  const event = {
+    host: "opencode", sessionId: "ses_legacy", projectName: "source", phase: "completed", observedAt: 100,
+  } as const;
+  const reportSession = vi.fn().mockRejectedValueOnce(new ManekiClientError("unknown field", 400)).mockResolvedValue({});
+  await reportHookSession({ reportSession }, { ...event, projectParent: "backend" }, undefined);
+  expect(reportSession.mock.calls.map(([body]) => body)).toEqual([{ ...event, projectParent: "backend" }, event]);
+});
 
 it("运行生成的插件，按位置过滤、会话去重，单次失败不阻塞后续阶段，卸载取消订阅与查询", async () => {
   const { home, file, setup, start } = fixture();
