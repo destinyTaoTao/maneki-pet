@@ -443,6 +443,54 @@ it("把等待中的宿主置顶并按纯文本显示摘要", async () => {
   } finally { panel.dispose(); }
 });
 
+it("按状态与宿主分组时只统计当前列表，保留各组顺序和展开项，不重读快照", async () => {
+  const row = (phase: string, observedAt: number) => ({
+    sessionId: String(observedAt), projectName: "river", phase, observedAt,
+  });
+  call.mockResolvedValue({ ...snapshot, observations: [
+    { host: "codex", sourceId: "a", connected: true, sessions: [row("waiting_input", 5), row("completed", 4)] },
+    { host: "dsh", sourceId: "b", connected: true, sessions: [row("thinking", 7), row("waiting_input", 2)] },
+    { host: "codex", sourceId: "c", connected: false, sessions: [row("working", 8)] },
+  ] });
+  const { host, panel } = setup();
+  try {
+    await panel.open();
+    const labels = () => host.all().filter(node => node.className === "session-group").map(node => node.textContent);
+    const phases = () => host.all().filter(node => node.dataset.phase).map(node => node.dataset.phase);
+    expect(labels()).toEqual(["待回应 · 2", "进行中 · 1", "其余在线 · 1", "离线 · 1"]);
+    const calls = call.mock.calls.length;
+    const actions = () => host.all().filter(node => node.className === "session-actions");
+    const more = actions()[1]!.children.at(-1)! as PanelNode & { open: boolean };
+    more.open = true;
+    const byHost = host.all().find(node => node.textContent === "按宿主")!;
+    byHost.focus();
+    byHost.dispatchEvent(new Event("click"));
+    expect(document.activeElement).toBe(byHost);
+    expect(byHost.attributes["aria-pressed"]).toBe("true");
+    expect(labels()).toEqual(["Codex · 3", "dsh · 2"]);
+    expect(phases()).toEqual(["waiting_input", "completed", "offline", "waiting_input", "thinking"]);
+    expect(actions()[3]!.children.at(-1)).toHaveProperty("open", true);
+    host.all().find(node => node.textContent === "按状态")!.dispatchEvent(new Event("click"));
+    expect(phases()).toEqual(["waiting_input", "waiting_input", "thinking", "completed", "offline"]);
+    expect(call).toHaveBeenCalledTimes(calls);
+  } finally { panel.dispose(); }
+});
+
+it("结束和离线的 Codex 条目只给复制入口，不发起切窗", async () => {
+  const session = { sessionId: "019deabc-0000-7000-abcd-000000000000", projectName: "project", observedAt: 123 };
+  call.mockResolvedValue({ ...snapshot, observations: [
+    { host: "codex", sourceId: "a", connected: true, sessions: [{ ...session, phase: "completed" }] },
+    { host: "codex", sourceId: "b", connected: false, sessions: [{ ...session, phase: "waiting_input" }] },
+  ] });
+  invokeNative.mockResolvedValue(true);
+  const { host, panel } = setup();
+  try {
+    await panel.open();
+    const primary = host.all().filter(node => node.className === "session-primary");
+    expect(primary.map(node => node.textContent)).toEqual([t.copyLocation, t.copyLocation]);
+  } finally { panel.dispose(); }
+});
+
 it("大量已完成和离线记录不会挤走活跃会话，统计按截断前的快照计算", async () => {
   vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
   const row = (phase: string, observedAt: number) => ({ sessionId: String(observedAt), phase, observedAt, projectName: "sample" });
@@ -458,6 +506,8 @@ it("大量已完成和离线记录不会挤走活跃会话，统计按截断前�
     await panel.open();
     const phases = host.all().filter(node => node.dataset.phase).map(node => node.dataset.phase);
     expect(phases).toHaveLength(20);
+    expect(host.all().filter(node => node.className === "session-group").map(node => node.textContent))
+      .toEqual(["待回应 · 1", "进行中 · 2", "其余在线 · 17"]);
     expect(phases.slice(0, 4)).toEqual(["waiting_input", "thinking", "working", "completed"]);
     expect(host.all().some(node => node.textContent === "1 个待回应 · 2 个进行中 · 共 24 个会话")).toBe(true);
     host.all().find(node => node.textContent === "接入 Agent")!.dispatchEvent(new Event("click"));

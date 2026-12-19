@@ -298,6 +298,42 @@
   font-size: 13px;
 }
 .session-toolbar button { margin: 0; color: var(--accent); }
+.session-toolbar > strong { flex: 1; min-width: min(205px, 100%); }
+.session-group-switch {
+  display: flex;
+  flex-basis: 100%;
+  gap: 3px;
+  margin: 4px 0 1px;
+}
+.assistant-panel .session-group-switch button {
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: 1em;
+  padding: 4px 12px;
+  font-size: 12px;
+  color: var(--muted);
+  background: transparent;
+}
+.assistant-panel .session-group-switch button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.assistant-panel .session-group-switch button:hover { border-color: var(--accent); }
+.assistant-panel .session-group {
+  margin: 13px 0 4px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--accent);
+}
+.session-group::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: currentColor;
+  opacity: .18;
+}
 .session-empty { margin: clamp(16px, 9vh, 68px) auto; max-width: 26em; text-align: center; }
 .session-empty h2 { margin: 0; font-size: 19px; }
 .session-empty p { margin: 10px auto 18px; max-width: 22em; line-height: 1.8; white-space: pre-line; }

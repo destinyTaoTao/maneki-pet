@@ -1,4 +1,4 @@
-import type { ObservedSession, SessionObservationSource } from "@maneki-pet/core";
+import { observationHostLabel, type ObservedSession, type SessionObservationSource } from "@maneki-pet/core";
 import { assistantText } from "./assistant-text.js";
 
 function priority(source: SessionObservationSource, session: ObservedSession): number {
@@ -27,6 +27,29 @@ export function sessionBoard(sources: SessionObservationSource[], selected?: Obs
 }
 
 export type SessionRow = ReturnType<typeof sessionBoard>["rows"][number];
+
+export type SessionGrouping = "phase" | "host";
+
+/** 截断后再分组。按首条记录的优先级排列各组，组内保留原顺序。定位项单独置顶。 */
+export function groupSessions(visible: SessionRow[], mode: SessionGrouping, selected?: ObservedSession) {
+  const groups = new Map<string | number, SessionRow[]>();
+  for (const row of visible) {
+    if (row.session === selected) continue;
+    const key = mode === "phase" ? row.rank : row.host;
+    const group = groups.get(key);
+    if (group) group.push(row);
+    else groups.set(key, [row]);
+  }
+  const items: { row: SessionRow; heading?: string }[] = [];
+  const pinned = selected && visible.find(row => row.session === selected);
+  if (pinned) items.push({ row: pinned });
+  for (const rows of groups.values()) {
+    const first = rows[0]!;
+    const label = mode === "phase" ? assistantText.sessionGroups[first.rank]! : observationHostLabel[first.host];
+    rows.forEach((row, i) => items.push(i ? { row } : { row, heading: assistantText.groupCount(label, rows.length) }));
+  }
+  return items;
+}
 
 /** 始终用整份看板消歧，概览收成两行后仍能分辨同名目录、同仓库和不同来源。 */
 export function sessionLocation(row: SessionRow, rows: SessionRow[]) {

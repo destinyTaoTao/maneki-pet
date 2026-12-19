@@ -13,6 +13,11 @@ export const assistantText = {
   companionSnoozedUntil: "暂停至",
 
   sessions: "守夜",
+  groupLabel: "会话分组",
+  byPhase: "按状态",
+  byHost: "按宿主",
+  sessionGroups: ["待回应", "进行中", "其余在线", "离线"],
+  groupCount: (label: string, count: number) => `${label} · ${count}`,
   viewUsage: "查看用量",
   usageTitle: "订阅用量",
   usageOverview: "总览",

@@ -6,7 +6,7 @@ import {
 import { assistantText as t } from "./assistant-text.js";
 import { petVariantForPack } from "./pet-wardrobe.js";
 import type { MusicDance } from "./music-dance.js";
-import { sessionBoard, sessionLocation } from "./session-board.js";
+import { groupSessions, sessionBoard, sessionLocation, type SessionGrouping } from "./session-board.js";
 import * as runtime from "./runtime-client.js";
 import { isTauriRuntime } from "./window-drag.js";
 import {
@@ -187,7 +187,29 @@ export function createAssistantPanel(
   const counts = el("strong");
   const addHost = button(t.addHost, showConnections);
   addHost.hidden = !isTauriRuntime();
-  sessionToolbar.append(counts, addHost);
+  let grouping: SessionGrouping = "phase";
+  const groupSwitch = el("div");
+  groupSwitch.className = "session-group-switch";
+  groupSwitch.setAttribute("role", "group");
+  groupSwitch.setAttribute("aria-label", t.groupLabel);
+  function groupButton(label: string, mode: SessionGrouping) {
+    const control = button(label, () => {
+      if (mode === grouping) return;
+      grouping = mode;
+      updateGroupSwitch();
+      renderSessions();
+    });
+    groupSwitch.append(control);
+    return control;
+  }
+  const byPhase = groupButton(t.byPhase, "phase");
+  const byHost = groupButton(t.byHost, "host");
+  function updateGroupSwitch() {
+    byPhase.setAttribute("aria-pressed", String(grouping === "phase"));
+    byHost.setAttribute("aria-pressed", String(grouping === "host"));
+  }
+  updateGroupSwitch();
+  sessionToolbar.append(counts, addHost, groupSwitch);
   sessionToolbar.hidden = true;
   const emptyBoard = el("div");
   emptyBoard.className = "session-empty";
@@ -570,6 +592,10 @@ export function createAssistantPanel(
     const selected = selectedWait && findCurrentSession(sources, selectedWait);
     const { rows, visible, waiting, active: running, partial } = sessionBoard(sources, selected);
     sessionToolbar.hidden = !rows.length;
+    if (!rows.length && (active === byPhase || active === byHost)) {
+      if (unavailable || !snapshot) close.focus();
+      else firstHost.focus();
+    }
     emptyBoard.hidden = unavailable || !snapshot || rows.length > 0;
     counts.textContent = t.sessionCounts(waiting, running, rows.length);
     if (tab === "sessions" && !host.hidden) {
@@ -600,13 +626,18 @@ export function createAssistantPanel(
       others.push(summary);
     } else otherSessions = undefined;
     const boardVisible = () => !host.hidden && tab === "sessions";
-    for (const row of visible) {
+    for (const { row, heading } of groupSessions(visible, grouping, selected)) {
       const { source, session, host } = row;
       const { clientId, sourceId } = source;
       const key = JSON.stringify([clientId, sourceId, host, session.sessionId]);
       const old = prior.get(key);
       const dest = otherSessions && session !== selected ? others : content;
-      const canReturn = source.connected && codexReturnAvailable && isCodexSession(host, session.sessionId);
+      if (heading) {
+        const title = el("h3", heading);
+        title.className = "session-group";
+        dest.push(title);
+      }
+      const canReturn = row.rank <= 1 && codexReturnAvailable && isCodexSession(host, session.sessionId);
       const canFocus = source.connected && hostFocusAvailable && row.rank <= 1;
       const location = sessionLocation(row, rows);
       // 包含操作所用的序号和选择标识。来源、轮次、分组或位置变化时不能沿用旧按钮闭包。

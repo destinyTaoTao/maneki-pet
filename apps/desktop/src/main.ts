@@ -214,6 +214,7 @@ async function refreshCompanionVisibility():Promise<boolean> {
 }
 let inline: ReturnType<typeof createAssistantPanel> | undefined;
 let inlineRevision = 0;
+let pendingInlineDraft: AssistantDraft | undefined;
 let openingPanels = 0;
 const isPanelHidden = () => assistantHost.hidden && !panelWindow.active;
 function syncPanelBusy(): void {
@@ -275,6 +276,7 @@ const assistantSession = createAssistantSession(runtimeEvents, {
 // 副窗不可用才加载单窗看板。它和副窗一样仅复用主窗的凭证和变化通知。
 async function openInline({ target, waiting, message }: PanelRequest, draft?: AssistantDraft) {
   const request = ++inlineRevision;
+  if (draft) pendingInlineDraft = draft;
   openingPanels++;
   syncPanelBusy();
   try {
@@ -292,7 +294,10 @@ async function openInline({ target, waiting, message }: PanelRequest, draft?: As
       inline.setCompanionAvailability(companionAvailability);
       if (selectedPack) inline.setPetAppearance(selectedPack);
     }
-    if (draft) inline.restoreDraft(draft);
+    if (pendingInlineDraft) {
+      inline.restoreDraft(pendingInlineDraft);
+      pendingInlineDraft = undefined;
+    }
     app!.dataset.assistantOpen = "true";
     await inline.open(target, waiting, message);
   } catch (error) {
