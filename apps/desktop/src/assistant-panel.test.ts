@@ -1087,6 +1087,50 @@ it("从看板按需识别宿主，探测失败不影响手动接入，旧结果�
   } finally { panel.dispose(); }
 });
 
+it("发现命令、配置、授权和相同客户端实际上报分别判断，刷新失败时不沿用授权结果", async () => {
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+  invokeNative.mockImplementation(async command => {
+    if (command === "watchdog_status") return { configured: true, installedEvents: 4, totalEvents: 4, mode: "command" };
+    if (command === "detect_watchdog_hosts") return { codex: "command" };
+    return undefined;
+  });
+  const client = { name: "codex-watchdog", clientId: "watch", scopes: ["observe"], revokedAt: null };
+  const reports = (clientId: string, connected = true) => ({ ...snapshot, observations: [
+    { host: "codex", clientId, sourceId: "test", connected, sessions: [] },
+  ] });
+  local.mockResolvedValue({ clients: [client] });
+  const { host, panel } = setup();
+  const click = (label: string) => host.all().find(node => node.textContent === label)!.dispatchEvent(new Event("click"));
+  const line = () => host.all().find(node => node.className === "host-proof")!.textContent;
+  const expectLine = (expected: string) => vi.waitFor(() => expect(line()).toBe(expected));
+  try {
+    await panel.open();
+    click(t.openConnections);
+    await expectLine("已授权 · 等待上报");
+    expect(host.all().some(n => n.textContent === t.hostDetected.command)).toBe(true);
+    expect(host.all().some(n => n.textContent.includes("已配置 4/4"))).toBe(true);
+    call.mockResolvedValue(reports("other"));
+    click(t.reload);
+    await expectLine("已授权 · 仅其他来源上报");
+    call.mockResolvedValue(reports("watch"));
+    click(t.reload);
+    await expectLine("已授权 · 已收到上报");
+    call.mockResolvedValue(reports("watch", false));
+    click(t.reload);
+    await expectLine("已授权 · 上报已中断");
+    call.mockResolvedValue(snapshot);
+    local.mockResolvedValue({ clients: [{ ...client, revokedAt: "2026-12-01" }, { ...client, scopes: ["express"] }] });
+    click(t.reload);
+    await expectLine("授权已撤销 · 暂无上报");
+    local.mockRejectedValue(new AssistantClientError("runtime_unavailable"));
+    click(t.reload);
+    await expectLine("授权状态未知 · 暂无上报");
+    expect(invokeNative).not.toHaveBeenCalledWith("setup_watchdog", expect.anything());
+    panel.close();
+    expect(line()).toBe("");
+  } finally { panel.dispose(); }
+});
+
 it("独立展示宿主的读取错误、部分配置和丢弃原因", async () => {
   vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
   invokeNative.mockImplementation(async (command, args) => {

@@ -1042,12 +1042,19 @@ export function createAssistantPanel(
       renderPreferences();
     }
     if (!showingConnections()) return;
-    const result = await localCall<{ clients: PairedClient[] }>(connection.token, "/clients");
+    const result = await localCall<{ clients: PairedClient[] }>(connection.token, "/clients").catch(error => {
+      if (!disposed && generation === clientsGeneration && showingConnections()) {
+        hosts.updateClients();
+        partners.replaceChildren();
+      }
+      throw error;
+    });
     if (disposed || generation !== clientsGeneration || !showingConnections()) return;
     const externalScopes = ["observe", "express", "briefing", "remind"];
     const clients = result.clients.filter((client) =>
       client.scopes.length > 0 && client.scopes.every((scope) => externalScopes.includes(scope)));
 
+    hosts.updateClients(clients);
     partners.replaceChildren();
     if (!clients.length) partners.append(el("p", t.noClients));
     for (const client of clients) {

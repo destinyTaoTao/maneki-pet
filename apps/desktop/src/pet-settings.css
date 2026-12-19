@@ -335,6 +335,9 @@
 }
 .pet-connections .host-connection p { margin: 3px 0 0; }
 .host-connection :is(p, small):empty { display: none; }
+.host-proof { color: var(--muted); }
+.host-proof[data-state="connected"] { color: var(--accent); font-weight: 600; }
+.host-proof[data-state="revoked"] { color: var(--warning); }
 .host-detection, .dsh-status { display: inline-block; margin-inline-start: 8px; color: var(--muted); font-size: 12px; }
 .dsh-guide { grid-column: 1 / -1; padding-block: 2px; }
 .pet-connections .dsh-guide p { line-height: 1.65; }

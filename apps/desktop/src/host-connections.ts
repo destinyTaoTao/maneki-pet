@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { watchdogHosts, observationHostLabel, type WatchdogHost, type SessionObservationSource } from "@maneki-pet/core";
-import { AssistantClientError } from "./assistant-client.js";
+import { AssistantClientError, type PairedClient } from "./assistant-client.js";
 import { assistantText as t } from "./assistant-text.js";
 import { button, el } from "./panel-elements.js";
 import { isTauriRuntime } from "./window-drag.js";
@@ -62,13 +62,45 @@ export function createHostConnections(
     const info = el("div");
     const hint = el("span");
     hint.className = "host-detection";
-    info.append(el("strong", name), hint, status, el("small", t.hostHints[host]), diagnostic);
+    const proof = el("small");
+    proof.className = "host-proof";
+    const help = el("small", t.hostHints[host]);
+    info.append(el("strong", name), hint, status, proof, help, diagnostic);
     const controls = el("div");
     controls.append(setup, remove);
     card.className = "host-connection";
     card.append(info, controls);
-    return { host, name, card, hint, status, diagnostic, setup, remove, installLabel, readable: false, revision: 0 };
+    return {
+      host, name, card, hint, status, proof, help, diagnostic, setup, remove, installLabel, readable: false, revision: 0,
+      managed: false, configured: false, authorization: "unknown" as keyof typeof t.watchAuthorization,
+      authorized: new Set<string>(), reports: [] as Pick<SessionObservationSource, "clientId" | "connected">[],
+    };
   });
+  // 配置、客户端授权和收到会话是三份独立证据。只保留本机白名单上报客户端的 ID。
+  type Row = typeof watchdogs[number];
+  function showProof(row: Row): void {
+    const live = row.reports.filter(report => report.connected);
+    const owned = row.reports.filter(report => row.authorized.has(report.clientId));
+    const confirmed = owned.some(report => report.connected);
+    const authorization = row.authorization;
+    const state = confirmed ? "connected" : owned.length ? "offline" : live.length ?
+      (authorization === "unknown" ? "unverified" : "other") : authorization === "allowed" ? "pending" : "none";
+    const useful = row.managed || row.reports.length > 0 || authorization === "allowed" || authorization === "revoked";
+    row.proof.textContent = useful ? t.watchAuthorization[authorization] + " · " + t.watchReport[state] : "";
+    row.proof.dataset.state = confirmed ? "connected" : authorization;
+    row.help.textContent = authorization === "revoked" ? t.reauthorize(row.host) :
+      row.configured && authorization === "allowed" && !confirmed ? t.hostSetupDone[row.host] : t.hostHints[row.host];
+  }
+  function updateClients(clients?: PairedClient[]): void {
+    for (const row of watchdogs) {
+      const group = clients?.filter(client => client.name === row.host + "-watchdog" &&
+        client.scopes.length === 1 && client.scopes[0] === "observe");
+      row.authorized.clear();
+      for (const client of group ?? []) if (!client.revokedAt) row.authorized.add(client.clientId);
+      row.authorization = !group ? "unknown" : row.authorized.size ? "allowed" : group.length ? "revoked" : "none";
+      showProof(row);
+    }
+  }
   let detectionRevision = 0;
   let checks = Promise.resolve();
   // 离开连接页只放弃尚未启动的只读检查和过期结果，不中断用户已提交的配置变更。
@@ -89,7 +121,8 @@ export function createHostConnections(
     // 每次检查会启动一个短命 CLI。预先标记所有待查行，限制并行数，忽略已过期的响应。
     const pending = watchdogs.filter(row => !changedHost || changedHost === row.host).map(row => {
       const revision = ++row.revision;
-      row.readable = false;
+      row.readable = row.managed = row.configured = false;
+      showProof(row);
       row.setup.disabled = row.remove.disabled = true;
       row.status.textContent = t.checkingHosts;
       row.diagnostic.textContent = "";
@@ -101,7 +134,10 @@ export function createHostConnections(
         const state = await onboarding<WatchdogStatus>("watchdog_status", { host: row.host });
         if (revision !== row.revision || !canCheck()) return;
         const managed = state.installedEvents > 0 || state.legacyPreToolUse || state.staleManaged;
-        row.status.textContent = managed ? configuredStatus(row.host, state) : "";
+        row.managed = Boolean(managed);
+        row.configured = state.configured && !state.staleManaged && !state.legacyPreToolUse;
+        row.status.textContent = managed ? configuredStatus(row.host, state) : t.notConfigured;
+        showProof(row);
         if (state.lastDrop) {
           row.diagnostic.textContent = `${t.lastHookDrop} ${new Date(state.lastDrop.at).toLocaleString("zh-CN")} · ${t.dropReasons[state.lastDrop.reason]}`;
         }
@@ -189,6 +225,12 @@ export function createHostConnections(
   guide.setAttribute("aria-expanded", "false");
   dsh.append(dshInfo, guide, dshSteps);
   function updateSources(sources: SessionObservationSource[]): void {
+    for (const row of watchdogs) {
+      row.reports = sources.filter(source => source.host === row.host ||
+        (!source.host && source.sessions.some(session => session.host === row.host)))
+        .map(({ clientId, connected }) => ({ clientId, connected }));
+      showProof(row);
+    }
     const reports = sources.filter(source => source.host === "dsh" ||
       (!source.host && source.sessions.some(row => (row.host ?? "dsh") === "dsh")));
     const connected = reports.some(report => report.connected);
@@ -204,15 +246,25 @@ export function createHostConnections(
   manualHosts.append(el("summary", t.moreHosts), el("p", t.zcodeHelp), el("p", t.otherHelp));
   const bot = el("details");
   bot.append(el("summary", t.botHelp), el("p", t.botHint), botLabel, copyBot);
+  const recovery = el("details");
+  recovery.append(el("summary", t.rollbackTitle), el("p", t.rollbackHelp), el("p", t.revokeHelp));
   const integrationHeading = el("h2", t.integrations);
-  integrations.append(integrationHeading, el("p", t.integrationHint), ...watchdogs.flatMap(({ card, host }) => host === "codex" ? [card, dsh] : [card]), manualHosts, bot);
+  integrations.append(integrationHeading, el("p", t.integrationHint), recovery, ...watchdogs.flatMap(({ card, host }) => host === "codex" ? [card, dsh] : [card]), manualHosts, bot);
 
   return {
     root: integrations,
     heading: integrationHeading,
     refresh: refreshWatchdogs,
-    updateSources,
+    updateSources, updateClients,
     resetView(): void {
+      for (const row of watchdogs) {
+        row.authorized.clear();
+        row.authorization = "unknown";
+        row.reports = [];
+        row.proof.textContent = "";
+        row.help.textContent = t.hostHints[row.host];
+      }
+      recovery.open = false;
       dshSteps.hidden = true;
       guide.setAttribute("aria-expanded", "false");
       manualHosts.open = false;
