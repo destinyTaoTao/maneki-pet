@@ -94,9 +94,10 @@ Runtime 在内存中维护按 `clientId + sourceId` 隔离的会话观察表，�
   - `focusHint`：可选本机内存态切窗线索对象 `{ pid?, app? }`，用于 Windows L1 一键聚焦宿主窗口：
     - `pid`：可选正整数（`1..4294967295`），由 Hook 短进程直接取 `process.ppid`（零子进程开销），仅用于本机进程树向上匹配已有可见窗口；
     - `app`：可选固定枚举 `windows-terminal | vscode | cursor | windsurf | codex | dsh | terminal`，仅根据本机环境变量或宿主标识推导；
-    - 仅存 Runtime 内存观察表（同会话后续事件省略时保留既有线索，随租约过期清除），**不落盘、不写入诊断日志、不向 `/v1/briefing` 或外部 MCP 暴露**。旧 Runtime 拒绝此字段时，Hook CLI 自动剥离后重试一次。
+    - 仅存 Runtime 内存观察表（同会话后续事件省略时保留既有线索，随租约过期清除），**不落盘、不写入诊断日志、不向 `/v1/briefing` 或外部 MCP 暴露**。SDK 复用同连接的健康检查。身份校验成功后，仅在本次 `GET /v1/health` 响应头含 `x-maneki-focus-hint: 1` 时，才为 `/v1/observations/event` 传入该字段。不缓存能力，不新增探测，不改变身份校验或授权。老版本没有该头，保留原有的父目录与会话关停语义。对仍拒绝扩展的更早版本，Hook CLI 仅在 400 后重试一次基础事件。
+    - 快照来源显式离线或心跳租约到期时清除该来源全部会话的 `focusHint` 和 `focusPidAt`，保留最后阶段与项目文本。为避免 WebView 缓存已失效的定位信息与日常偏好，`/v1/assistant/*` 响应统一设置 `Cache-Control: no-store`，桌面请求禁用 HTTP 缓存。
     - dsh 插件在 Windows 仅对已通过 `POST /v1/observations/sessions` 的 202 响应头 `x-maneki-focus-hint: 1` 声明能力的 Runtime 随后续快照发送宿主进程自身 PID 和相同规则推断的应用枚举。旧版不发，能力消失立即降级，400 时去掉可选扩展重试至多一次，沿用既有快照超时。
-    - 携带 PID 时 Runtime 在桌面快照行附加只读 `focusPidAt`（该 PID 的观测时间与本机接收时间取较早者，UTC 毫秒）。后续事件未更新 PID 时沿用原时刻，外部输入不可指定，不向事件回执、简报或日志提供。原生 `focus_host_window` 接收该可选字段并核对进程创建时间，缺少时刻、进程已重建或父进程晚于子进程时不采信该段链。仍可独立按白名单进程与项目标题定位。仅应用名、空白欢迎页或中性标题不能单独作为定位依据。
+    - 携带 PID 时 Runtime 在桌面快照行附加只读 `focusPidAt`（该 PID 的观测时间与本机接收时间取较早者，UTC 毫秒）。后续事件未更新 PID 时沿用原时刻，外部输入不可指定，不向事件回执、简报或日志提供。原生 `focus_host_window` 接收该可选字段并核对进程创建时间，缺少时刻、进程已重建或父进程晚于子进程时不采信该段链。仍可独立按白名单进程与项目标题定位。仅应用名、空白欢迎页或中性标题不能单独作为定位依据。标题匹配前排除对应的应用标题后缀，保留项目段内真实出现的同名目录。
   - `phase`：`thinking | working | waiting_input | completed | failed | cancelled`（必填）
   - `summary`：可选纯文本，最多 120 字符，移除控制字符，展示时严格按纯文本转义
   - `observedAt`：可选 UTC 毫秒（缺省由 Runtime 取当前时钟；不得超前超过 60 秒）
