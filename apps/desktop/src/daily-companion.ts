@@ -1,6 +1,8 @@
 import type { RoutineView } from "@maneki-pet/core";
 import { routineText as t } from "./routine-text.js";
 
+const MAX_SAMPLE_GAP_MS = 45_000;
+
 type DailyDisplay = {
   now(): number;
   visible(): boolean;
@@ -57,7 +59,7 @@ export class DailyCompanion {
       this.resetBreak();
       return false;
     }
-    this.elapsed = this.lastSample && delta >= 0 && delta <= 45_000 ? this.elapsed + delta : 0;
+    this.elapsed = this.lastSample && delta >= 0 && delta <= MAX_SAMPLE_GAP_MS ? this.elapsed + delta : 0;
     this.lastSample = now;
     if (this.elapsed < minutes * 60_000) return false;
     this.elapsed = 0;
@@ -86,13 +88,21 @@ export class DailyCompanion {
     try {
       const scene = await this.deps.scene(sample);
       if (!current()) return;
-      const due = sample && this.rest(now, prefs.breakMinutes, scene.idleSeconds);
+      // 原生调用可能跨过睡眠、校时或晨报时段，不能沿用请求开始时的判断。
+      const checkedAt = this.deps.now();
+      if (checkedAt < now || checkedAt - now > MAX_SAMPLE_GAP_MS) {
+        this.resetBreak();
+        return;
+      }
+      const due = sample && this.rest(checkedAt, prefs.breakMinutes, scene.idleSeconds);
       if (scene.fullscreen || !this.deps.available()) return;
       if (due) {
         this.deps.show(t.stand(prefs.breakMinutes));
-        this.nextWeather = now + 60_000;
+        this.nextWeather = checkedAt + 60_000;
       } else if (weather) {
-        this.nextWeather = now + 5 * 60_000;
+        const checked = local(new Date(checkedAt));
+        if (checked.day !== day || !checked.morning) return;
+        this.nextWeather = checkedAt + 5 * 60_000;
         const { forecast, place, version, morning: enabled } = await this.deps.weather(prefs.version);
         if (!forecast || !place || !enabled || version !== prefs.version || place.id !== prefs.place?.id ||
             !current() || !this.deps.available()) return;

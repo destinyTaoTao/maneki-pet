@@ -229,7 +229,14 @@ export function createRoutinePanel(deps: {
     } catch (error) {
       if (generation !== current) return;
       failure(error, kind === "refresh");
-      if (kind === "refresh") stale = true;
+      if (kind === "refresh") {
+        stale = true;
+        // 跨城市午夜后旧读数可能已失效。只重读 Runtime 当日缓存，不再请求天气服务。
+        if (value?.forecast) {
+          value = { ...value, forecast: null };
+          deferredRead = true;
+        }
+      }
       if (code(error) === "routine_conflict") deferredRead = true;
     } finally {
       if (generation === current) {

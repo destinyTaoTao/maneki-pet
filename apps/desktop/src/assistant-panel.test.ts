@@ -159,6 +159,37 @@ it("展开中跨过重置点会退为上次用量，不额外请求，关闭后�
   } finally { vi.useRealTimers(); }
 });
 
+it.each([true, false])("天气刷新失败后以城市本地日期核对缓存，仍属当天 %s", async sameDay => {
+  const place = { id: 300, name: "青城", country: "示例", region: "星洲" };
+  const forecast = { date: "2026-11-14", updatedAt: Date.now(), low: 3, high: 12, code: 61, precipitation: 70 };
+  let view: RoutineView = { version: 1, hourly: false, morning: false, frequency: "often", breakMinutes: 0, place, forecast };
+  let reads = 0;
+  call.mockImplementation(async (_token, path) => {
+    if (path === "/routine") { reads++; return view; }
+    if (path === "/weather/refresh") {
+      if (!sameDay) view = { ...view, forecast: null };
+      throw new AssistantClientError("weather_unavailable");
+    }
+    return snapshot;
+  });
+  const { panel, host } = setup();
+  const node = (cls: string) => host.all().find(n => n.className === cls)!;
+  const click = (name: string) => host.all().find(n => n.textContent === name)!.dispatchEvent(new Event("click"));
+  try {
+    await panel.open("settings");
+    click("日常");
+    await vi.waitFor(() => expect(node("routine-forecast").textContent).toContain("3–12°C"));
+    const before = reads;
+    click("刷新天气");
+    await vi.waitFor(() => expect(reads).toBe(before + 1));
+    await vi.waitFor(() => expect(node("routine-status").textContent).toContain("30 秒"));
+    expect(node("routine-forecast").textContent).toContain(sameDay ? forecast.date : "还没有今天的预报");
+    if (sameDay) expect(node("routine-forecast").textContent).toContain("上次");
+    else expect(node("routine-forecast").textContent).not.toContain("3–12°C");
+    expect(call.mock.calls.filter(([, path]) => path === "/weather/refresh")).toHaveLength(1);
+  } finally { panel.dispose(); }
+});
+
 it("日常设置仅打开时读取，选择后才请求该城市预报，关闭后清空显示", async () => {
   const place = { id: 300, name: "青城", country: "示例", region: "星洲" };
   const forecast = { date: "2026-11-14", updatedAt: Date.now(), low: 3, high: 12, code: 61, precipitation: 70 };

@@ -13,7 +13,7 @@ Maneki 在 Windows 10/11 x64 上使用 WebView2。安装器提供桌宠与本机
 - **常用设置**可切换勿扰、自动碎碎念、随音乐起舞和登录启动。鼠标悬停或用 Tab 聚焦可看说明。按住小招可以拖动，透明间隙会把点击交给桌面。
 - **动作**可点播 16 个动作，也可预览 7 种状态。预览在本机播放 3 秒，收到新任务会提前结束。Esc 逐层返回，右上角关闭按钮收起看板。
 - **日常**可调整自动碎碎念的最短间隔，开启整点报时、久坐提醒和桌面游走。默认手动拖动，可选落地弹跳、任务栏巡逻、靠边探头或趴在窗口上。收起看板后生效，工作、全屏和勿扰期间暂停。鼠标靠近探头的角色或从托盘找回桌宠可使它回到屏幕内。
-- **今日天气**默认关闭。搜索会把城市名发给 Open-Meteo，选定城市后按城市中心坐标查询，不读取设备位置。可单独开启早上 7–10 点的天气晨报。「关闭天气」清除所选城市和预报缓存。天气数据来自 [Open-Meteo](https://open-meteo.com/)，地名来自 [GeoNames](https://www.geonames.org/)，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 展示并对气温取整。预览版使用[非商业服务](https://open-meteo.com/en/terms)。
+- **天气预报**默认关闭。预报日期按所选城市显示，更新时刻按设备时间显示。搜索会把城市名发给 Open-Meteo，选定城市后按城市中心坐标查询，不读取设备位置。可单独开启早上 7–10 点的天气晨报。「关闭天气」清除所选城市和预报缓存。天气数据来自 [Open-Meteo](https://open-meteo.com/)，地名来自 [GeoNames](https://www.geonames.org/)，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 展示并对气温取整。预览版使用[非商业服务](https://open-meteo.com/en/terms)。
 
 ## 接入 Agent 与本机 Bot
 

@@ -82,6 +82,33 @@ it("久坐不按挂起时间累计，五分钟无输入重置，整点重叠只�
   expect(other.show.mock.calls[1]![0]).toContain("30 分钟");
 });
 
+it.each([3600_000, -15_000])("读取桌面时跳变 %d 毫秒不补发久坐提醒，并重新计时", async jump => {
+  const f = create({ breakMinutes: 30 });
+  await f.client.tick();
+  await f.advance(15_000, 119);
+  f.scene.mockImplementationOnce(async () => {
+    await f.advance(jump);
+    return { fullscreen: false, idleSeconds: 0 };
+  });
+  await f.advance(15_000);
+  expect(f.show).not.toHaveBeenCalled();
+  await f.advance(15_000, 120);
+  expect(f.show).not.toHaveBeenCalled();
+  await f.advance(15_000);
+  expect(f.show).toHaveBeenCalledOnce();
+});
+
+it("场景返回时已经过了早上十点，不再请求天气", async () => {
+  const f = create({ morning: true, place: city });
+  f.scene.mockImplementationOnce(async () => {
+    await f.advance(2000);
+    return { fullscreen: false, idleSeconds: 0 };
+  });
+  await f.advance(122 * minute - 1000);
+  expect(f.weather).not.toHaveBeenCalled();
+  expect(f.show).not.toHaveBeenCalled();
+});
+
 it("晨报到首次空闲才查询，和整点互斥；相同版本的缓存变更不吞掉展示", async () => {
   const f = create({ morning: true, hourly: true, place: city });
   f.state.available = false;
