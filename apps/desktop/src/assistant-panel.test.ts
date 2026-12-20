@@ -232,11 +232,12 @@ it("日常设置仅打开时读取，选择后才请求该城市预报，关闭�
     expect(call.mock.calls.some(([, path]) => path === "/routine")).toBe(false);
     click("日常");
     expect(host.dataset.settingsPage).toBe("routine");
-    await vi.waitFor(() => expect(node("routine-frequency")).toHaveProperty("disabled", false));
-    expect(node("routine-frequency").value).toBe("often");
-    node("routine-frequency").value = "quiet";
-    node("routine-frequency").dispatchEvent(new Event("change"));
-    await vi.waitFor(() => expect(node("routine-frequency")).toHaveProperty("disabled", false));
+    const freqGroup = () => host.all().find(n => n.className.includes("routine-frequency"))!;
+    const freqBtn = (val: string) => freqGroup().children.find(n => n.dataset.value === val)!;
+    await vi.waitFor(() => expect(freqBtn("often")).toHaveProperty("disabled", false));
+    expect(freqBtn("often").attributes["aria-pressed"]).toBe("true");
+    freqBtn("quiet").dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(freqBtn("quiet").attributes["aria-pressed"]).toBe("true"));
     expect(view.frequency).toBe("quiet");
     node("routine-query").value = "青城";
     expect(call.mock.calls.some(([, path]) => path.startsWith("/weather/"))).toBe(false);
@@ -326,14 +327,21 @@ it("Windows 的动作页可直接启用自由漫游，日常页与它同步，�
     const choices = host.all().filter(n => n.attributes["aria-label"] === "桌面游走");
     expect(choices).toHaveLength(2);
     const first = choices[0]!;
-    expect(first.children.map(n => n.value)).toEqual(["off", "roam", "bounce", "patrol", "peek", "perch"]);
-    first.value = "roam";
-    first.dispatchEvent(new Event("change"));
+    expect(first.children.map(n => n.dataset.value)).toEqual(["off", "roam", "bounce", "patrol", "peek", "perch"]);
+    first.children.find(n => n.dataset.value === "roam")!.dispatchEvent(new Event("click"));
     expect(setMode).toHaveBeenCalledExactlyOnceWith("roam");
-    expect(choices[1]!.value).toBe("roam");
+    expect(choices[1]!.children.find(n => n.dataset.value === "roam")!.attributes["aria-pressed"]).toBe("true");
     current.mockReturnValue("off");
     panel.syncMotionPreference();
-    expect(choices.map(n => n.value)).toEqual(["off", "off"]);
+    expect(choices.map(g => g.children.find(n => n.attributes["aria-pressed"] === "true")?.dataset.value)).toEqual(["off", "off"]);
+
+    // 独立副窗采用单层分段导航，直接切换形象/动作/日常/连接，无需“返回常用设置”。
+    expect(host.all().find(n => n.className === "settings-back")!.hidden).toBe(true);
+    click("形象");
+    expect(host.dataset.settingsPage).toBe("home");
+    click("连接");
+    expect(host.dataset.settingsPage).toBe("connections");
+    expect(host.all().find(n => n.className === "settings-back")!.hidden).toBe(true);
   } finally { picker.stop(); panel.dispose(); }
 });
 
@@ -1345,19 +1353,21 @@ it("独立设置页在配对完成前就能进入动作，首次连接完成不�
     expect(host.dataset.compact).toBe("false");
     expect(layout).toHaveBeenLastCalledWith(false);
     const preferences = host.all().find(n => n.className === "pet-preferences")!;
-    const actions = preferences.all().find(n => n.textContent === t.wardrobe)!;
+    const categories = host.all().find(n => n.className === "settings-categories")!;
+    const actions = categories.all().find(n => n.textContent === t.wardrobe)!;
+    const home = categories.all().find(n => n.textContent === t.settingsAppearanceTab)!;
     actions.dispatchEvent(new Event("click"));
     const back = host.all().find(n => n.className === "settings-back")!;
     expect(host.dataset.settingsPage).toBe("wardrobe");
-    expect(back.hidden).toBe(false);
-    expect(document.activeElement).toBe(back);
+    expect(back.hidden).toBe(true);
+    expect(document.activeElement).toBe(actions);
     gate.resolve(undefined);
     await opened;
-    expect(document.activeElement).toBe(back);
-    expect(host.dataset.settingsPage).toBe("wardrobe");
-    back.dispatchEvent(new Event("click"));
-    expect(preferences.hidden).toBe(false);
     expect(document.activeElement).toBe(actions);
+    expect(host.dataset.settingsPage).toBe("wardrobe");
+    home.dispatchEvent(new Event("click"));
+    expect(preferences.hidden).toBe(false);
+    expect(document.activeElement).toBe(home);
     expect(layout).not.toHaveBeenCalledWith(true);
     expect(connectEvents).not.toHaveBeenCalled();
   } finally { panel.dispose(); }

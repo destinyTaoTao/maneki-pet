@@ -42,7 +42,7 @@
   --floor: max(9px, 3vh);
   font-size: 13px;
 }
-.assistant-panel[data-compact="true"] :is(.assistant-drawer, .assistant-paper, main, header, .settings-panel) {
+.assistant-panel[data-compact="true"] :is(.assistant-drawer, .assistant-paper, main, header, .settings-panel, .preference-grid) {
   display: contents;
   pointer-events: none;
 }

@@ -161,6 +161,9 @@ export function createAssistantPanel(
   const views = new Map<View, HTMLElement>();
   const tabButtons = new Map<View, HTMLButtonElement>();
   const openUsage = button(t.viewUsage, () => void showUsage());
+  const watchBadge = el("span");
+  watchBadge.className = "nav-waiting-badge";
+  watchBadge.hidden = true;
   for (const name of ["sessions", "settings"] as const) {
     const view = el("section");
     view.className = `assistant-${name}`;
@@ -175,6 +178,7 @@ export function createAssistantPanel(
       }
     });
     tabButton.dataset.view = name;
+    if (name === "sessions") tabButton.append(watchBadge);
     tabs.append(tabButton);
     tabButtons.set(name, tabButton);
     if (name === "sessions") {
@@ -263,7 +267,13 @@ export function createAssistantPanel(
   emptyBoard.hidden = true;
   const firstHost = button(t.openConnections, showConnections);
   firstHost.hidden = !isTauriRuntime();
-  emptyBoard.append(el("h2", t.noSessions), el("p", t.startWatching), firstHost, el("small", t.watchSources));
+  const hostPills = el("div");
+  hostPills.className = "session-empty-hosts";
+  hostPills.setAttribute("aria-label", t.watchSources);
+  for (const label of ["Codex", "Claude Code", "Gemini CLI", "Cursor", "Copilot CLI", "OpenCode 2", "dsh", "ZCode"]) {
+    hostPills.append(el("span", label));
+  }
+  emptyBoard.append(el("h2", t.noSessions), el("p", t.startWatching), firstHost, hostPills);
   const sessionList = el("div");
   views.get("sessions")!.append(sessionToolbar, sessionList, emptyBoard);
 
@@ -372,6 +382,8 @@ export function createAssistantPanel(
     }
     emptyBoard.hidden = unavailable || !snapshot || rows.length > 0;
     counts.textContent = t.sessionCounts(waiting, running, rows.length);
+    watchBadge.hidden = waiting === 0;
+    watchBadge.textContent = waiting > 99 ? "99+" : String(waiting);
     if (tab === "sessions" && !host.hidden) {
       if (active === firstHost && rows.length) addHost.focus();
       if (active === addHost && !emptyBoard.hidden) firstHost.focus();
@@ -635,7 +647,10 @@ export function createAssistantPanel(
   dnd.label.append(dndHint);
   murmur.label.append(murmurHint);
   autostart.label.hidden = !isTauriRuntime();
-  preferences.append(dnd.label, murmurs, dance.label, autostart.label);
+  const switchesGrid = el("div");
+  switchesGrid.className = "preference-grid";
+  switchesGrid.append(dnd.label, murmurs, dance.label, autostart.label);
+  preferences.append(switchesGrid);
   preferences.id = "pet-settings-companion";
   connections.className = "pet-connections";
   connections.append(hosts.root, el("h2", t.pairedClients), partners);
@@ -673,6 +688,12 @@ export function createAssistantPanel(
     { section: routine.root, label: routineText.title, id: "routine" },
     { section: connections, label: t.connections, id: "connections" },
   ] as const;
+  const homeButton = button(t.settingsAppearanceTab, () => {
+    selectCategory("home");
+    if (connection.token) void perform(refreshSettings);
+    homeButton.focus();
+  });
+  homeButton.setAttribute("aria-controls", preferences.id);
   let fromBoard = false;
   function selectCategory(id: "home" | typeof sections[number]["id"], direct = false): void {
     if (id !== "wardrobe") pet?.stopPreview();
@@ -682,9 +703,11 @@ export function createAssistantPanel(
     hosts.heading.hidden = true;
     preferences.hidden = !home;
     host.dataset.settingsPage = id;
-    back.hidden = standalone ? home : id !== "connections" && id !== "routine";
+    // 独立副窗顶部常驻单层分段导航，仅在从守夜空态直达接入页时显示返回守夜。
+    back.hidden = standalone ? !direct : id !== "connections" && id !== "routine";
     if (tab === "settings") heading.textContent = id === "connections" ? t.integrations : id === "routine" ? routineText.heading :
       standalone && id === "wardrobe" ? t.appearanceTitle : t.settingsHome;
+    homeButton.setAttribute("aria-pressed", String(home));
     const actions = categoryButtons[0]!;
     actions.textContent = !standalone && id === "wardrobe" ? t.shortcutLabels.back : t.wardrobe;
     actions.setAttribute("aria-label", !standalone && id === "wardrobe" ? t.settingsBack : t.wardrobe);
@@ -714,7 +737,7 @@ export function createAssistantPanel(
     return choice;
   });
   function backOrClose(): void {
-    if (tab === "settings" && preferences.hidden) goBack();
+    if (tab === "settings" && (fromBoard || (!standalone && preferences.hidden))) goBack();
     else onClose();
   }
   host.addEventListener("keydown", (event) => {
@@ -728,10 +751,14 @@ export function createAssistantPanel(
       details.querySelector("summary")?.focus();
     } else backOrClose();
   });
-  categories.append(...categoryButtons);
-  if (standalone) preferences.insertBefore(categories, preferences.children[1] ?? null);
-  else tabs.append(categories);
-  settings.append(preferences, back, ...sections.map(({ section }) => section));
+  if (standalone) {
+    categories.append(homeButton, ...categoryButtons);
+    settings.append(categories, back, preferences, ...sections.map(({ section }) => section));
+  } else {
+    categories.append(...categoryButtons);
+    tabs.append(categories);
+    settings.append(preferences, back, ...sections.map(({ section }) => section));
+  }
   selectCategory("home");
   dnd.input.disabled = true;
   murmur.input.disabled = true;

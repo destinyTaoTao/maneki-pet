@@ -189,6 +189,25 @@
   color: var(--on-accent);
   font-weight: 700;
 }
+.nav-waiting-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--warning);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.assistant-panel nav button[aria-pressed="true"] .nav-waiting-badge {
+  background: rgb(255 255 255 / 26%);
+  color: var(--on-accent);
+}
 .assistant-panel header {
   display: flex;
   align-items: center;
@@ -240,7 +259,7 @@
 .assistant-panel main {
   min-height: 0;
   overflow: auto;
-  padding: 0 var(--inset) 18px;
+  padding: 0 var(--inset) 24px;
   scrollbar-width: thin;
   scrollbar-color: var(--rule) transparent;
 }
@@ -260,14 +279,27 @@
   color: var(--on-accent);
 }
 
-/* 守夜列表与桌宠共用一个抽屉，每行只突出可执行的下一步。 */
+/* 守夜列表：按阶段用柔和左竖条区分，突出可执行的下一步。 */
 .assistant-sessions article[data-phase] {
-  margin: 0;
-  padding: 12px 0;
-  border: 0;
-  border-bottom: 1px solid var(--rule);
-  border-radius: 0;
-  background: transparent;
+  margin: 0 0 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--rule);
+  border-left: 3.5px solid var(--rule);
+  border-radius: 15px;
+  background: var(--field);
+}
+.assistant-sessions article[data-phase="waiting_input"] {
+  border-left-color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 28%, var(--rule));
+  border-left-width: 4px;
+  background: color-mix(in srgb, var(--light) 26%, var(--field));
+}
+.assistant-sessions article[data-phase="working"],
+.assistant-sessions article[data-phase="thinking"] {
+  border-left-color: var(--accent);
+}
+.assistant-sessions article[data-phase="offline"] {
+  background: color-mix(in srgb, var(--paper) 65%, var(--field));
 }
 .session-return-hint:empty { display: none; }
 .session-actions { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
@@ -326,13 +358,36 @@
   opacity: .18;
 }
 .session-empty { margin: clamp(16px, 9vh, 68px) auto; max-width: 26em; text-align: center; }
-.session-empty h2 { margin: 0; font-size: 19px; }
-.session-empty p { margin: 10px auto 18px; max-width: 22em; line-height: 1.8; white-space: pre-line; }
-.session-empty small { display: block; margin-top: 14px; text-wrap: balance; }
+.session-empty h2 { margin: 0; font-size: 19px; letter-spacing: -0.015em; }
+.session-empty p { margin: 10px auto 20px; max-width: 22em; line-height: 1.8; color: var(--muted); white-space: pre-line; }
+.session-empty-hosts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 18px;
+}
+.session-empty-hosts span {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 14%, var(--rule));
+  background: color-mix(in srgb, var(--tonal) 55%, var(--field));
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+}
 .assistant-panel .session-empty button,
-[data-phase="waiting_input"] .session-primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
-.assistant-panel .session-empty button { padding: 9px 22px; }
-.assistant-panel .session-empty button:hover { text-decoration: underline; text-underline-offset: 3px; }
+[data-phase="waiting_input"] .session-primary {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+.assistant-panel .session-empty button { padding: 10px 26px; border-radius: 999px; font-weight: 600; }
+.assistant-panel .session-empty button:hover {
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+}
 .session-actions .session-primary:hover:not(:disabled) { background: var(--accent); color: var(--on-accent); }
 .assistant-sessions summary { padding: 6px 0; cursor: pointer; color: var(--muted); }
 .session-actions details[open] { flex-basis: 100%; }
@@ -474,12 +529,13 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  padding: 12px 14px;
+  padding: 14px 15px;
   margin-bottom: 10px;
   border: 1px solid var(--rule);
-  border-radius: 16px;
+  border-radius: 18px;
   background: var(--field);
 }
+[data-usage-view="overview"] .usage-ring::before { background: var(--field); }
 [data-usage-view="overview"] .agent-usage h2 { margin: 0; font-size: 16px; }
 [data-usage-view="overview"] .agent-usage-alert-option {
   grid-area: 1 / 2;
@@ -492,17 +548,22 @@
 [data-usage-view="overview"] .agent-usage-alert-hint { display: none; }
 [data-usage-view="overview"] :is(.agent-usage-windows, .agent-usage-status, .usage-setup-details, .usage-config-toggle) { grid-column: 1 / -1; }
 [data-usage-view="overview"] .agent-usage article {
-  grid-template-columns: minmax(0, 1fr) 10em;
-  align-items: center;
-  gap: 2px 16px;
-  padding: 8px 0 0;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 5px 12px;
+  padding: 11px 0 2px;
   border-bottom: 0;
 }
-[data-usage-view="overview"] .agent-usage strong { font-size: 13px; font-weight: 500; }
-[data-usage-view="overview"] .agent-usage article p { text-align: right; font-size: 15px; }
-[data-usage-view="overview"] .agent-usage :is(meter, article small) { grid-column: auto; }
-[data-usage-view="overview"] .agent-usage article small { text-align: right; font-variant-numeric: tabular-nums; }
-[data-usage-view="overview"] .agent-usage-status { margin: 6px 0 0; font-size: 12px; }
+[data-usage-view="overview"] .agent-usage article + article {
+  margin-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--rule) 58%, transparent);
+}
+[data-usage-view="overview"] .agent-usage strong { font-size: 13px; font-weight: 600; }
+[data-usage-view="overview"] .agent-usage article p { text-align: right; font-size: 14.5px; }
+[data-usage-view="overview"] .agent-usage :is(meter, article small) { grid-column: 1 / -1; }
+[data-usage-view="overview"] .agent-usage meter { height: 7px; }
+[data-usage-view="overview"] .agent-usage article small { text-align: left; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+[data-usage-view="overview"] .agent-usage-status { margin: 8px 0 0; font-size: 12px; }
 .assistant-panel .usage-setup-details {
   justify-self: start;
   margin: 4px 0 0;

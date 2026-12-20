@@ -102,19 +102,43 @@ petButton.setAttribute("aria-expanded", "false");
 quickMenu.className="pet-quick-menu";
 quickMenu.hidden=true;
 quickMenu.setAttribute("aria-label",uiText.quickSettings);
-const quickDndLabel=document.createElement("label");
-quickDndLabel.className="quick-dnd";
-quickDndLabel.append(document.createTextNode(uiText.dndLabel));
-const quickDnd=document.createElement("input");
-quickDnd.type="checkbox";
-quickDnd.className="quick-switch";
-quickDnd.disabled=true;
-quickDndLabel.append(quickDnd);
-const quickWatch=Object.assign(document.createElement("button"),{type:"button",textContent:assistantText.sessions});
-quickWatch.className = "quick-watch";
-const quickAll=Object.assign(document.createElement("button"),{type:"button",textContent:uiText.quickAll,className:"quick-all"});
-const quickUsage = Object.assign(document.createElement("button"), { type: "button", textContent: assistantText.viewUsage });
-quickMenu.append(quickWatch,quickUsage,quickDndLabel,quickAll);
+
+function orbitItem(kind: string, label: string, extraClass = ""): HTMLButtonElement {
+  const item = document.createElement("button");
+  item.type = "button";
+  item.className = extraClass ? `orbit-item ${extraClass}` : "orbit-item";
+  item.dataset.orbit = kind;
+  item.setAttribute("aria-label", label);
+  const disc = document.createElement("span");
+  disc.className = "orbit-disc";
+  disc.setAttribute("aria-hidden", "true");
+  const text = document.createElement("span");
+  text.className = "orbit-label";
+  text.textContent = label;
+  item.append(disc, text);
+  return item;
+}
+
+const quickWatch = orbitItem("watch", assistantText.sessions, "quick-watch");
+const quickUsage = orbitItem("usage", assistantText.shortcutLabels.usage);
+const quickDndLabel = document.createElement("label");
+quickDndLabel.className = "orbit-item quick-dnd";
+quickDndLabel.dataset.orbit = "dnd";
+const quickDnd = document.createElement("input");
+quickDnd.type = "checkbox";
+quickDnd.className = "quick-switch";
+quickDnd.setAttribute("role", "switch");
+quickDnd.setAttribute("aria-label", uiText.dndLabel);
+quickDnd.disabled = true;
+const quickDndDisc = document.createElement("span");
+quickDndDisc.className = "orbit-disc";
+quickDndDisc.setAttribute("aria-hidden", "true");
+const quickDndText = document.createElement("span");
+quickDndText.className = "orbit-label";
+quickDndText.textContent = uiText.dndLabel;
+quickDndLabel.append(quickDnd, quickDndDisc, quickDndText);
+const quickAll = orbitItem("settings", assistantText.settings, "quick-all");
+quickMenu.append(quickWatch, quickUsage, quickDndLabel, quickAll);
 function closeUsageSummary() {
   usageSummary.close();
   delete quickMenu.dataset.usage;
@@ -262,6 +286,7 @@ function syncPanelBusy(): void {
 const setQuickOpen = (open: boolean): void => {
   if (!usageSummary.root.hidden) closeUsageSummary();
   quickMenu.hidden = !open;
+  quickWatch.dataset.waiting = String(latestExpression === "waiting_input");
   if (open) overview.close();
   syncPanelBusy();
   petButton.setAttribute("aria-expanded", String(open));
@@ -617,7 +642,7 @@ async function sayCompanion(): Promise<void> {
   await refreshCompanionVisibility();
   await companionClient.say();
 }
-const companionSay = Object.assign(document.createElement("button"), { type: "button", textContent: assistantText.companionSay });
+const companionSay = orbitItem("say", assistantText.companionSay);
 companionSay.addEventListener("click", () => {
   setQuickOpen(false);
   petButton.focus();

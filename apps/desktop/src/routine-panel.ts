@@ -9,15 +9,58 @@ import { button, el } from "./panel-elements.js";
 import { routineText as t } from "./routine-text.js";
 import "./routine-panel.css";
 
-function choice(name: string, entries: [string, string][]) {
-  const control = el("select");
-  control.setAttribute("aria-label", name);
+interface PillGroup {
+  root: HTMLElement;
+  setValue(value: string): void;
+  setDisabled(disabled: boolean): void;
+}
+
+/** 分段胶囊组：直接点选，避免在桌宠面板里弹出生硬的原生下拉框。 */
+function pillGroup(
+  name: string,
+  entries: [string, string][],
+  onSelect: (value: string) => void,
+  extraClass = "",
+): PillGroup {
+  const root = el("div");
+  root.className = extraClass ? `routine-pills ${extraClass}` : "routine-pills";
+  root.setAttribute("role", "group");
+  root.setAttribute("aria-label", name);
+  const items = new Map<string, HTMLButtonElement>();
+  let current = entries[0]?.[0] ?? "";
+  let isDisabled = false;
+
   for (const [value, label] of entries) {
-    const option = el("option", label);
-    option.value = value;
-    control.append(option);
+    const control = button(label, () => {
+      if (isDisabled || value === current) return;
+      onSelect(value);
+    });
+    control.dataset.value = value;
+    control.setAttribute("aria-pressed", String(value === current));
+    items.set(value, control);
+    root.append(control);
   }
-  return control;
+
+  return {
+    root,
+    setValue(value: string) {
+      current = value;
+      for (const [key, control] of items) {
+        control.setAttribute("aria-pressed", String(key === value));
+      }
+    },
+    setDisabled(disabled: boolean) {
+      isDisabled = disabled;
+      for (const control of items.values()) control.disabled = disabled;
+    },
+  };
+}
+
+function pillField(label: string, hint: string, group: PillGroup) {
+  const field = el("div");
+  field.className = "routine-field routine-field-pills";
+  field.append(el("strong", label), el("small", hint), group.root);
+  return field;
 }
 
 function row(label: string, hint: string, control: HTMLElement) {
@@ -44,30 +87,42 @@ export function createRoutinePanel(deps: {
 }) {
   const root = el("section");
   root.className = "routine";
-  const controls: HTMLSelectElement[] = [];
+  const motionControls: PillGroup[] = [];
   const syncMotion = () => {
-    for (const control of controls) control.value = deps.travel?.current() ?? "off";
+    const mode = deps.travel?.current() ?? "off";
+    for (const control of motionControls) control.setValue(mode);
   };
   function movementField(hint: string) {
-    const movement = choice(t.movement, desktopMotionModes.map(mode => [mode, t.movementOptions[mode]]));
-    controls.push(movement);
-    movement.addEventListener("change", () => {
-      if (isMotionMode(movement.value)) deps.travel?.setMode(movement.value);
-      syncMotion();
-    });
-    return row(t.movement, hint, movement);
+    const movement = pillGroup(
+      t.movement,
+      desktopMotionModes.map(mode => [mode, t.movementOptions[mode]]),
+      value => {
+        if (isMotionMode(value)) deps.travel?.setMode(value);
+        syncMotion();
+      },
+      "routine-motion-pills",
+    );
+    motionControls.push(movement);
+    return pillField(t.movement, hint, movement);
   }
   if (deps.windows && deps.travel) {
     root.append(movementField(t.movementHint));
     deps.preview?.append(movementField(t.previewMovementHint));
     syncMotion();
   }
-  const frequency = choice(t.frequency, Object.keys(routineFrequencyHours)
-    .map(key => [key, t.frequencyOptions[key as RoutineFrequency]]));
-  frequency.className = "routine-frequency";
+  const frequency = pillGroup(
+    t.frequency,
+    Object.keys(routineFrequencyHours).map(key => [key, t.frequencyOptions[key as RoutineFrequency]]),
+    value => void save({ frequency: value as RoutineFrequency }),
+    "routine-frequency",
+  );
   const hourly = toggle(t.hourly);
-  const rest = choice(t.break, routineBreakMinutes.map(n => [String(n), t.interval(n)]));
-  const breaks = row(t.break, t.breakHint, rest);
+  const rest = pillGroup(
+    t.break,
+    routineBreakMinutes.map(n => [String(n), t.interval(n)]),
+    value => void save({ breakMinutes: Number(value) as RoutineView["breakMinutes"] }),
+  );
+  const breaks = pillField(t.break, t.breakHint, rest);
   breaks.hidden = !deps.windows;
   const city = el("strong", t.disabled);
   const weather = el("section");
@@ -77,6 +132,7 @@ export function createRoutinePanel(deps: {
   const forecast = el("p");
   forecast.className = "routine-forecast";
   const buttons = el("div");
+  buttons.className = "routine-weather-actions";
   const refresh = button(t.refresh, () => void request("refresh"));
   const clear = button(t.clear, () => void save({ placeId: null }));
   buttons.append(refresh, clear);
@@ -105,7 +161,7 @@ export function createRoutinePanel(deps: {
   notice.className = "routine-status";
   notice.setAttribute("role", "status");
   weather.append(heading, forecast, notice, buttons, morningRow, consent, search, results, el("small", t.sources));
-  root.append(row(t.frequency, t.frequencyHint, frequency), row(t.hourly, t.hourlyHint, hourly), breaks, weather);
+  root.append(pillField(t.frequency, t.frequencyHint, frequency), row(t.hourly, t.hourlyHint, hourly), breaks, weather);
 
   let value: RoutineView | undefined;
   let open = false;
@@ -117,10 +173,12 @@ export function createRoutinePanel(deps: {
   function render() {
     const disabled = writing || !value;
     clear.disabled = disabled;
-    frequency.disabled = hourly.disabled = rest.disabled = morning.disabled =
-      submit.disabled = refresh.disabled = query.disabled = disabled || !!pending;
-    frequency.value = value?.frequency ?? "often";
-    rest.value = String(value?.breakMinutes ?? 0);
+    const busy = disabled || !!pending;
+    frequency.setDisabled(busy);
+    rest.setDisabled(busy);
+    hourly.disabled = morning.disabled = submit.disabled = refresh.disabled = query.disabled = busy;
+    frequency.setValue(value?.frequency ?? "often");
+    rest.setValue(String(value?.breakMinutes ?? 0));
     hourly.checked = value?.hourly ?? false;
     morning.checked = value?.morning ?? false;
     city.textContent = value?.place ? t.place(value.place) : t.disabled;
@@ -257,9 +315,7 @@ export function createRoutinePanel(deps: {
 
   search.addEventListener("submit", event => { event.preventDefault(); void request("search"); });
   query.addEventListener("input", () => { results.replaceChildren(); notice.textContent = ""; });
-  frequency.addEventListener("change", () => void save({ frequency: frequency.value as RoutineFrequency }));
   hourly.addEventListener("change", () => void save({ hourly: hourly.checked }));
-  rest.addEventListener("change", () => void save({ breakMinutes: Number(rest.value) as RoutineView["breakMinutes"] }));
   morning.addEventListener("change", () => void save({ morning: morning.checked }));
   render();
   return {

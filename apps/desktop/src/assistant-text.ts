@@ -136,6 +136,7 @@ export const assistantText = {
   } as Record<string, string>,
   settings: "设置",
   settingsHome: "小招设置",
+  settingsAppearanceTab: "形象",
   shortcutLabels: { usage: "用量", back: "返回" },
   preferenceLabels: { murmur: "碎碎念", dance: "起舞", autostart: "自启动" },
   settingsBack: "返回常用设置",
