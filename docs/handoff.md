@@ -16,7 +16,7 @@
 
 | 范围 | 从这里开始 | 需要保持的行为 |
 | --- | --- | --- |
-| 桌宠和常用设置 | [main.ts](../apps/desktop/src/main.ts)、[面板](../apps/desktop/src/assistant-panel.ts)、[样式](../apps/desktop/src/pet-settings.css) | 常用设置切换三套主题，预览复用桌宠播放器。Windows [独立看板](../apps/desktop/src/panel-window.ts)按需创建，关闭时保存未提交草稿、销毁窗口。 |
+| 桌宠、星弧罗盘与设置 | [main.ts](../apps/desktop/src/main.ts)、[面板](../apps/desktop/src/assistant-panel.ts)、[独立窗样式](../apps/desktop/src/assistant-window.css)、[回退样式](../apps/desktop/src/pet-settings.css) | 桌宠右键展开 5 枚星弧罗盘圆章；Windows [独立看板](../apps/desktop/src/panel-window.ts)按需创建，提供守夜/用量/设置三栏，设置采用单层 4 分段（形象/动作/日常/连接）与触感胶囊，桌面壳不再暴露个人待办与快捷指令输入框。 |
 | 头顶概览 | [概览](../apps/desktop/src/session-overview.ts)、[排序与同名区分](../apps/desktop/src/session-board.ts)、[样式](../apps/desktop/src/style.css) | 复用现有助手快照，不另起轮询。计数覆盖整份快照，前两项只列在线待答或进行中。连续忙碌时长从本地观察算起。 |
 | 窗口与鼠标 | [布局请求](../apps/desktop/src/assistant-layout.ts)、[原生锚点](../apps/desktop/src-tauri/src/window_layout.rs)、[轮廓采样](../apps/desktop/src/pet-interaction.ts)、[命中判断](../apps/desktop/src-tauri/src/interaction.rs) | 桌宠 300×360。Windows 副窗初始 520×648，最小 420×480。单窗回退保留紧凑 480×400、完整 760×640。靠边避让，拖动优先。只登记可见控件，保留透明间隙穿透，原生上限 20 个区域。 |
 | 动作与音乐 | [角色节奏](../apps/desktop/src/pet-behavior.ts)、[播放器](../apps/desktop/src/player.ts)、[预览](../apps/desktop/src/pet-motion.ts)、[音乐联动](../apps/desktop/src/music-dance.ts) | 星夜小招、桃桃猴、青团龙在空闲约 95、70、85 秒后的片尾回应。当地 23 时至次日 7 时间隔加倍。预览 3 秒，音乐默认关闭。 |
@@ -24,7 +24,7 @@
 | 观察和返回 | [Runtime 聚合](../packages/runtime/src/session-observations.ts)、[看板排序](../apps/desktop/src/session-board.ts)、[等待通知](../apps/desktop/src/waiting-notices.ts)、[定位](../apps/desktop/src/session-return.ts) | 区分来源、宿主和会话。Codex 优先使用可验证的线程入口。其他情况按[本机线索](../apps/desktop/src-tauri/src/session_return.rs)定位，断连后清掉进程提示，存在歧义时回看板或复制定位。 |
 | 宿主接入 | [CLI 接入](../packages/cli/src/setup.ts)、[Hook](../packages/cli/src/hooks.ts)、[dsh 插件](../apps/dsh-plugin/src/index.ts)、[适配器](../packages/adapters/dsh/src/dsh-adapter.ts) | Codex 首次默认 7 个命令 Hook，需在宿主审阅信任。dsh 只看主会话，按标识合并并行等待。发现本机命令不代表已接入。 |
 | 日常与游走 | [计时](../apps/desktop/src/daily-companion.ts)、[游走](../apps/desktop/src/desktop-motion.ts)、[天气](../packages/runtime/src/weather.ts) | 游走、天气、晨报、久坐和报时独立控制。测试长间隔、校时与城市跨日，勿扰与高优先级事件让主动展示暂停。 |
-| 用量 | [速览](../apps/desktop/src/usage-summary.ts)、[用量面板](../apps/desktop/src/usage-panel.ts)、[低余量提示](../apps/desktop/src/usage-alerts.ts) | 当前支持 Codex 与 Claude Code，后者依赖可选状态栏上报。dsh 暂无可靠额度来源，不推算百分比。 |
+| 多平台用量 | [Antigravity 读取](../packages/runtime/src/antigravity-usage.ts)、[API 平台读取](../packages/runtime/src/api-usage-providers.ts)、[速览](../apps/desktop/src/usage-summary.ts)、[用量面板](../apps/desktop/src/usage-panel.ts)、[圆形余量卡片](../apps/desktop/src/usage-card.ts)、[低余量提示](../apps/desktop/src/usage-alerts.ts) | 支持 3 个本机来源（Codex、Claude Code 状态栏、Antigravity `agy usage --json`）与 4 个可选官方 API 平台（Kimi Code、智谱 GLM/Z.ai、DeepSeek、OpenRouter），密钥仅存 Runtime `0o600` 文件；dsh 不推算百分比。 |
 
 **dsh 更新要点。** 先确认实际使用的 profile 和已装插件版本。安装桌宠不会自动更新旧插件。Desktop 的保留配置要用桌面版自带入口管理，见[安装说明](../apps/dsh-plugin/README.md)。`/maneki status` 只说明后台状态，是否收到会话要看守夜页实际记录。
 
