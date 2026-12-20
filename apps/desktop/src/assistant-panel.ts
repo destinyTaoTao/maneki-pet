@@ -28,17 +28,9 @@ import type { AssistantFeed, PanelChange } from "./assistant-connection.js";
 import "./assistant.css";
 import "./pet-settings.css";
 
-type Tab = "sessions" | "agenda" | "settings";
+type Tab = "sessions" | "settings";
 type View = Tab | "usage";
-export type AssistantTarget = View | "command" | "codex-usage" | "claude-usage";
-interface EditedItem { id: string; version: number }
-/** 仅在本次桌面进程内保留。快照、授权和接入配置不属于草稿。 */
-export interface AssistantDraft {
-  command: string;
-  pendingCommand?: { requestId: string; text: string };
-  todo: { title: string; notes: string; deadline: string; edit?: EditedItem };
-  reminder: { body: string; time: string; link: string; edit?: EditedItem };
-}
+export type AssistantTarget = View | "codex-usage" | "claude-usage";
 interface SessionControls {
   card: HTMLElement;
   signature: string;
@@ -83,7 +75,6 @@ export function createAssistantPanel(
 ) {
   const standalone = pet?.standalone === true;
   let snapshot: AssistantSnapshot | undefined;
-  let pendingCommand: AssistantDraft["pendingCommand"];
   const running = new Set<Promise<void>>();
   let tab: View = "sessions";
   let disposed = false;
@@ -155,7 +146,7 @@ export function createAssistantPanel(
   const views = new Map<View, HTMLElement>();
   const tabButtons = new Map<View, HTMLButtonElement>();
   const openUsage = button(t.viewUsage, () => void showUsage());
-  for (const name of ["sessions", "agenda", "settings"] as const) {
+  for (const name of ["sessions", "settings"] as const) {
     const view = el("section");
     view.className = `assistant-${name}`;
     views.set(name, view);
@@ -263,12 +254,9 @@ export function createAssistantPanel(
     const compact = !standalone && tab === "settings" &&
       host.dataset.settingsPage !== "connections" && host.dataset.settingsPage !== "routine";
     host.dataset.compact = String(compact);
-    for (const key of ["usage", "agenda"] as const) {
-      const control = tabButtons.get(key)!;
-      const full = key === "usage" ? t.viewUsage : t.agenda;
-      control.textContent = compact ? t.shortcutLabels[key] : full;
-      control.setAttribute("aria-label", full);
-    }
+    const usageControl = tabButtons.get("usage")!;
+    usageControl.textContent = compact ? t.shortcutLabels.usage : t.viewUsage;
+    usageControl.setAttribute("aria-label", t.viewUsage);
     if (!host.hidden) pet?.onLayout?.(compact);
   }
 
@@ -288,45 +276,11 @@ export function createAssistantPanel(
     syncLayout();
   }
 
-  const commandForm = el("form");
-  commandForm.className = "assistant-command";
-  const command = input(t.commandLabel);
-  command.input.maxLength = 512;
-  command.input.required = true;
-  command.input.placeholder = t.commandExample;
-  command.input.autocomplete = "off";
-  const run = el("button", t.run);
-  run.type = "submit";
-  commandForm.append(command.label, run);
-  commandForm.addEventListener("submit", (event) => {
-    event.preventDefault();
-    if (run.disabled) return;
-    // 冷启动时配对可能稍慢，只执行用户按下提交时的内容。
-    const submitted = command.input.value;
-    const text = submitted.trim();
-    if (!text) return;
-    run.disabled = true;
-    void perform(async () => {
-      await connect(true);
-      if (text === t.companionSay) {
-        await companion.say();
-      } else {
-        if (pendingCommand?.text !== text) pendingCommand = { requestId: crypto.randomUUID(), text };
-        const result = await assistantCall<{ reply: { text: string } }>(connection.token!, "/chat", pendingCommand);
-        pendingCommand = undefined;
-        if (!host.hidden && (tab === "sessions" || tab === "agenda")) setNotice(result.reply.text);
-        // 已收到提交回执。即使随后刷新失败，也不能把已成功的指令作为新草稿再发。
-        await refresh().catch(showError);
-      }
-      if (command.input.value === submitted) command.input.value = "";
-    }).finally(() => { run.disabled = false; });
-  });
-
   const drawer = el("div");
   drawer.className = "assistant-drawer";
   const paper = el("div");
   paper.className = "assistant-paper";
-  paper.append(header, notice, content, commandForm);
+  paper.append(header, notice, content);
   drawer.append(tabs, paper);
   host.append(drawer);
 
@@ -364,243 +318,6 @@ export function createAssistantPanel(
     await assistantCall(connection.token, "/mutations", { requestId: crypto.randomUUID(), ...body });
     await refresh().catch(showError);
   }
-
-  const todos = el("section"),
-    todoList = el("div"),
-    todoForm = el("form");
-  const title = input(t.titleLabel),
-    notes = input(t.notes),
-    deadline = input(t.deadline, "date");
-  todoForm.autocomplete = "off";
-  title.input.required = true;
-  title.input.maxLength = 200;
-  notes.input.maxLength = 2000;
-  let editingTodo: EditedItem | undefined;
-  const todoSave = el("button", t.add);
-  todoSave.type = "submit";
-  const resetTodo = () => {
-    editingTodo = undefined;
-    todoForm.reset();
-    todoSave.textContent = t.add;
-  };
-  todoForm.append(
-    title.label,
-    notes.label,
-    deadline.label,
-    todoSave,
-    button(t.back, resetTodo),
-  );
-  todoForm.addEventListener("submit", (event) => {
-    event.preventDefault();
-    if (todoSave.disabled) return;
-    todoSave.disabled = true;
-    const edit = editingTodo;
-    const fields = { title: title.input.value, notes: notes.input.value, dueDate: deadline.input.value };
-    void perform(async () => {
-      await mutate({ action: edit ? "todo.update" : "todo.create", ...edit, ...fields });
-      if (editingTodo === edit && title.input.value === fields.title && notes.input.value === fields.notes &&
-          deadline.input.value === fields.dueDate) resetTodo();
-    }).finally(() => { todoSave.disabled = false; });
-  });
-  todos.append(el("h2", t.todos), todoForm, todoList);
-
-  function renderTodos() {
-    todoList.replaceChildren();
-    if (!snapshot?.todos.length) todoList.append(el("p", t.noTodos));
-    for (const item of snapshot?.todos ?? []) {
-      const card = el("article");
-      card.append(el("strong", `${item.completed ? "✓ " : ""}${item.title}`));
-      if (item.notes) card.append(el("p", item.notes));
-      if (item.dueDate)
-        card.append(el("small", `${t.deadlinePrefix} ${item.dueDate}`));
-      card.append(
-        button(
-          item.completed ? t.reopen : t.complete,
-          () =>
-            void perform(() =>
-              mutate({
-                action: "todo.update",
-                id: item.id,
-                version: item.version,
-                completed: !item.completed,
-              }),
-            ),
-        ),
-        button(t.edit, () => {
-          editingTodo = { id: item.id, version: item.version };
-          title.input.value = item.title;
-          notes.input.value = item.notes;
-          deadline.input.value = item.dueDate ?? "";
-          todoSave.textContent = t.save;
-          title.input.focus();
-        }),
-        button(
-          t.remove,
-          () =>
-            void perform(() =>
-              mutate({
-                action: "todo.delete",
-                id: item.id,
-                version: item.version,
-              }),
-            ),
-        ),
-      );
-      todoList.append(card);
-    }
-  }
-  const reminders = el("section"),
-    reminderList = el("div"),
-    reminderForm = el("form");
-  const remindBody = input(t.remindBody),
-    remindTime = input(t.remindTime, "datetime-local"),
-    linkLabel = el("label", t.link),
-    link = el("select"),
-    zone = el("small");
-  reminderForm.autocomplete = "off";
-  remindBody.input.required = true;
-  remindBody.input.maxLength = 512;
-  remindTime.input.required = true;
-  linkLabel.append(link);
-  let editingReminder: EditedItem | undefined;
-  let restoredLink: string | undefined;
-  link.addEventListener("change", () => { restoredLink = undefined; });
-  const reminderSave = el("button", t.add);
-  reminderSave.type = "submit";
-  const resetReminder = () => {
-    editingReminder = undefined;
-    restoredLink = undefined;
-    reminderForm.reset();
-    link.disabled = false;
-    reminderSave.textContent = t.add;
-  };
-  reminderForm.append(
-    remindBody.label,
-    remindTime.label,
-    zone,
-    linkLabel,
-    reminderSave,
-    button(t.back, resetReminder),
-  );
-  reminderForm.addEventListener("submit", (event) => {
-    event.preventDefault();
-    if (reminderSave.disabled) return;
-    reminderSave.disabled = true;
-    const edit = editingReminder;
-    const message = remindBody.input.value, remindLocal = remindTime.input.value, todoId = link.value;
-    void perform(async () => {
-      await mutate({
-        action: edit ? "reminder.update" : "reminder.create",
-        ...edit, message, remindLocal,
-        ...(!edit && todoId ? { todoId } : {}),
-      });
-      if (editingReminder === edit && remindBody.input.value === message &&
-          remindTime.input.value === remindLocal && link.value === todoId) resetReminder();
-    }).finally(() => { reminderSave.disabled = false; });
-  });
-  reminders.append(el("h2", t.reminders), reminderForm, reminderList);
-  function renderReminders() {
-    zone.textContent = `${t.timeZone}：${snapshot?.settings?.timeZone ?? "—"}`;
-    const selected = restoredLink ?? link.value;
-    restoredLink = undefined;
-    link.replaceChildren(new Option(t.independent, ""));
-    for (const item of snapshot?.todos ?? [])
-      if (!item.completed) link.append(new Option(item.title, item.id));
-    link.value = selected;
-    reminderList.replaceChildren();
-    if (!snapshot?.reminders.length)
-      reminderList.append(el("p", t.noReminders));
-    for (const item of snapshot?.reminders ?? []) {
-      const card = el("article");
-      card.append(
-        el("strong", item.message),
-        el(
-          "p",
-          `${new Date(item.remindAt).toLocaleString("zh-CN", { timeZone: item.timeZone })} · ${item.timeZone}`,
-        ),
-        el("small", t.notificationStatus[item.status] ?? item.status),
-      );
-      if (item.todoId)
-        card.append(
-          el(
-            "small",
-            `${t.linkPrefix}：${snapshot?.todos.find((todo) => todo.id === item.todoId)?.title ?? t.missingTodo}`,
-          ),
-        );
-      if (item.code) card.append(el("small", t.errors[item.code] ?? item.code));
-      if (item.seenAt != null)
-        card.append(
-          el(
-            "small",
-            `${t.reminderSeen}：${new Date(item.seenAt).toLocaleString("zh-CN", { timeZone: snapshot?.settings?.timeZone ?? item.timeZone })}`,
-          ),
-        );
-      else if (["accepted", "failed"].includes(item.status))
-        card.append(
-          button(
-            t.reminderAck,
-            () =>
-              void perform(() =>
-                mutate({
-                  action: "reminder.ack",
-                  id: item.id,
-                  version: item.version,
-                }),
-              ),
-          ),
-        );
-      if (item.status === "failed")
-        card.append(
-          button(
-            t.reminderRetry,
-            () =>
-              void perform(() =>
-                mutate({
-                  action: "reminder.retry",
-                  id: item.id,
-                  version: item.version,
-                }),
-              ),
-          ),
-        );
-      if (item.status === "pending")
-        card.append(
-          button(t.edit, () => {
-            editingReminder = { id: item.id, version: item.version };
-            remindBody.input.value = item.message;
-            // datetime-local 显示 Runtime 设置时区，不使用浏览器时区偏移。
-            const parts = new Intl.DateTimeFormat("sv-SE", {
-              timeZone: snapshot?.settings?.timeZone ?? item.timeZone,
-              year: "numeric",
-              month: "2-digit",
-              day: "2-digit",
-              hour: "2-digit",
-              minute: "2-digit",
-              hourCycle: "h23",
-            }).format(item.remindAt);
-            remindTime.input.value = parts.replace(" ", "T");
-            link.value = item.todoId ?? "";
-            link.disabled = true;
-            reminderSave.textContent = t.save;
-          }),
-        );
-      card.append(
-        button(
-          t.remove,
-          () =>
-            void perform(() =>
-              mutate({
-                action: "reminder.delete",
-                id: item.id,
-                version: item.version,
-              }),
-            ),
-        ),
-      );
-      reminderList.append(card);
-    }
-  }
-  views.get("agenda")!.append(reminders, todos);
 
   function renderSessions(): void {
     const view = sessionList;
@@ -973,11 +690,6 @@ export function createAssistantPanel(
   host.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat) return;
     const target = event.target;
-    if (target === command.input) {
-      event.preventDefault();
-      onClose();
-      return;
-    }
     if (!(target instanceof HTMLElement) || target.closest("input:not([type=checkbox]), textarea, select, [contenteditable=true]")) return;
     event.preventDefault();
     const details = target.closest<HTMLDetailsElement>("details[open]");
@@ -1163,8 +875,6 @@ export function createAssistantPanel(
         hosts.updateSources(next.observations ?? []);
         renderSessions();
         if (request.full) {
-          renderTodos();
-          renderReminders();
           renderPreferences();
         }
       } while (request.again);
@@ -1192,33 +902,9 @@ export function createAssistantPanel(
 
   selectTab("sessions");
   return {
-    async collectDraft(): Promise<AssistantDraft> {
-      // 收起后不再接收操作。提交的结果决定是否清空表单、保留重试标识。
+    async waitIdle(): Promise<void> {
+      // 收起后等待已提交的设置或会话操作完成，再允许副窗回收。
       await Promise.all(running);
-      return {
-        command: command.input.value,
-        ...(pendingCommand && { pendingCommand }),
-        todo: { title: title.input.value, notes: notes.input.value, deadline: deadline.input.value,
-          ...(editingTodo && { edit: editingTodo }) },
-        reminder: { body: remindBody.input.value, time: remindTime.input.value, link: restoredLink ?? link.value,
-          ...(editingReminder && { edit: editingReminder }) },
-      };
-    },
-    restoreDraft({ command: text, pendingCommand: retry, todo, reminder }: AssistantDraft): void {
-      command.input.value = text;
-      pendingCommand = retry;
-      editingTodo = todo.edit;
-      title.input.value = todo.title;
-      notes.input.value = todo.notes;
-      deadline.input.value = todo.deadline;
-      todoSave.textContent = editingTodo ? t.save : t.add;
-      editingReminder = reminder.edit;
-      remindBody.input.value = reminder.body;
-      remindTime.input.value = reminder.time;
-      // 等快照填充选项后再选中关联项。断网收起时仍保留原选择。
-      restoredLink = reminder.link;
-      link.disabled = !!editingReminder;
-      reminderSave.textContent = editingReminder ? t.save : t.add;
     },
     setPetAppearance,
     backOrClose,
@@ -1272,10 +958,9 @@ export function createAssistantPanel(
         await reading;
         return;
       }
-      selectTab(target === "command" ? "sessions" : target);
+      selectTab(target);
       if (target === "settings") selectCategory("home");
-      if (target === "command") command.input.focus();
-      else close.focus();
+      close.focus();
       await perform(async () => {
         await connect(true);
         if (selection && selectedWait === selection && !host.hidden && tab === "sessions") {
@@ -1302,13 +987,11 @@ export function createAssistantPanel(
       host.hidden = true;
       setNotice("");
       appearance.hidden = true;
-      // 丢弃快照及其按钮闭包，保留用户填写的表单和指令草稿。
+      // 丢弃快照及其按钮闭包，避免隐藏 DOM 树滞留引用。
       snapshot = undefined;
       sessionControls.clear();
       otherSessions = undefined;
       sessionList.replaceChildren();
-      todoList.replaceChildren();
-      reminderList.replaceChildren();
       partners.replaceChildren();
       hosts.resetView();
     },

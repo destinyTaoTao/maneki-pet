@@ -120,12 +120,6 @@
 }
 
 
-.assistant-command label {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-}
-.assistant-command input { width: 100%; }
 .assistant-panel h2 { font-size: 15px; }
 .assistant-panel article[data-phase="offline"] { color: var(--muted); }
 
@@ -147,7 +141,7 @@
 .assistant-paper {
   position: relative;
   display: grid;
-  grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr);
+  grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr);
   min-height: 0;
   overflow: hidden;
   pointer-events: auto;
@@ -250,18 +244,6 @@
   scrollbar-width: thin;
   scrollbar-color: var(--rule) transparent;
 }
-.assistant-panel .assistant-command {
-  display: flex;
-  align-items: end;
-  gap: 8px;
-  padding: 8px 18px 12px;
-  border-top: 1px solid var(--rule);
-  background: var(--tonal);
-  border-color: var(--rule);
-  color: var(--muted);
-  font-size: 12px;
-}
-.assistant-panel .assistant-command input { margin-top: 3px; }
 .assistant-panel input::placeholder { color: var(--muted); opacity: 1; }
 .assistant-panel input { caret-color: var(--accent); }
 .assistant-panel ::selection { background: var(--accent); color: var(--on-accent); }
@@ -354,7 +336,6 @@
 .session-actions .session-primary:hover:not(:disabled) { background: var(--accent); color: var(--on-accent); }
 .assistant-sessions summary { padding: 6px 0; cursor: pointer; color: var(--muted); }
 .session-actions details[open] { flex-basis: 100%; }
-.assistant-panel:is([data-tab="settings"], [data-tab="usage"]) .assistant-command { display: none; }
 
 .usage-providers { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 12px; }
 .assistant-panel .usage-providers button { margin: 0; }
@@ -432,12 +413,6 @@
 @media (max-width: 440px) {
   [data-usage-view="overview"] .agent-usage article { grid-template-columns: minmax(0, 1fr) auto; }
   [data-usage-view="overview"] .agent-usage :is(meter, article small) { grid-column: 1 / -1; text-align: left; }
-}
-
-.assistant-panel[data-tab="sessions"] .assistant-command button[type="submit"] {
-  background: transparent;
-  border-color: var(--rule);
-  color: var(--muted);
 }
 
 /* 项目和宿主同属来源；问题正文与操作自然接续。 */

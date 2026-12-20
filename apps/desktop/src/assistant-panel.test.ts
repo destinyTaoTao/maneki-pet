@@ -1316,173 +1316,34 @@ it("副窗只复用授权和变化通知，不另开事件流，不重复触发�
   } finally { panel.dispose(); }
 });
 
-it("从快捷菜单进入时聚焦输入，收起后再开仍保留未提交的草稿", async () => {
-  const { panel } = setup();
-  try {
-    await panel.open("command");
-    const input = document.activeElement as HTMLInputElement;
-    expect(input.placeholder).toBe("哪个会话在等我");
-    input.value = "明天提醒我";
-    panel.close();
-    await panel.open("command");
-    expect(document.activeElement).toBe(input);
-    expect(input.value).toBe("明天提醒我");
-    expect(call.mock.calls.some(([, path]) => path === "/chat")).toBe(false);
-  } finally { panel.dispose(); }
-});
-
-it("换窗口时只还原草稿和原编辑版本，不提交也不把快照带给新窗口", async () => {
-  const first = setup(), next = setup();
-  const field = (host: PanelNode, name: string) => host.all().find(n => n.textContent === name)!.firstElementChild!;
-  const source = {
-    ...snapshot,
-    todos: [{ id: "task-1", version: 8, title: "原文", notes: "原备注", dueDate: "2030-02-02" }],
-    reminders: [{ id: "alarm-1", version: 3, message: "原提醒", remindAt: Date.UTC(2030, 1, 3, 4, 5),
-      timeZone: "Asia/Shanghai", status: "pending", todoId: "task-1" }],
-  };
-  try {
-    call.mockResolvedValue(source);
-    await first.panel.open("agenda");
-    const edit = first.host.all().filter(n => n.textContent === t.edit);
-    expect(edit).toHaveLength(2);
-    edit.forEach(n => n.dispatchEvent(new Event("click")));
-    field(first.host, t.titleLabel).value = "待更新";
-    field(first.host, t.notes).value = "记得保留";
-    field(first.host, t.remindBody).value = "明天再看";
-    field(first.host, t.commandLabel).value = "尚未输入完";
-    first.panel.close();
-    const draft = await first.panel.collectDraft();
-    expect(draft).toEqual({
-      command: "尚未输入完",
-      todo: { title: "待更新", notes: "记得保留", deadline: "2030-02-02", edit: { id: "task-1", version: 8 } },
-      reminder: { body: "明天再看", time: "2030-02-03T12:05", link: "task-1", edit: { id: "alarm-1", version: 3 } },
-    });
-    next.panel.restoreDraft(JSON.parse(JSON.stringify(draft)));
-    source.todos[0]!.version++;
-    source.reminders[0]!.version++;
-    await next.panel.open("agenda");
-    expect(await next.panel.collectDraft()).toEqual(draft);
-    expect(field(next.host, t.link)).toMatchObject({ disabled: true, value: "task-1" });
-    expect(next.host.all().filter(n => n.textContent === t.save)).toHaveLength(2);
-    expect(call.mock.calls.map(([, path]) => path)).toEqual(["/snapshot", "/snapshot"]);
-  } finally {
-    first.panel.dispose();
-    next.panel.dispose();
-  }
-});
-
-it("收起时等已提交的指令结束，结果未知时在新窗口重试仍使用原请求 ID", async () => {
-  const first = setup(), next = setup();
-  const pending = pendingResult();
-  let finished = false;
-  try {
-    await first.panel.open("command");
-    (document.activeElement as HTMLInputElement).value = "待办：回电话";
-    call.mockImplementationOnce(async () => {
-      await pending.promise;
-      throw new AssistantClientError("runtime_unavailable");
-    });
-    first.host.all().find(n => n.className === "assistant-command")!.requestSubmit();
-    first.panel.close();
-    const closing = first.panel.collectDraft().then(value => { finished = true; return value; });
-    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("local-token", "/chat", expect.anything()));
-    expect(finished).toBe(false);
-    pending.resolve(undefined);
-    const draft = await closing;
-    expect(draft.pendingCommand).toEqual({ requestId: expect.any(String), text: "待办：回电话" });
-    next.panel.restoreDraft(draft);
-    await next.panel.open("command");
-    expect(call.mock.calls.filter(([, path]) => path === "/chat")).toHaveLength(1);
-    call.mockResolvedValueOnce({ reply: { text: "已记下" } });
-    next.host.all().find(n => n.className === "assistant-command")!.requestSubmit();
-    next.panel.close();
-    const after = await next.panel.collectDraft();
-    expect(after.pendingCommand).toBeUndefined();
-    expect(after.command).toBe("");
-    expect(call.mock.calls.filter(([, path]) => path === "/chat").map(args => args[2]))
-      .toEqual([draft.pendingCommand, draft.pendingCommand]);
-  } finally {
-    first.panel.dispose();
-    next.panel.dispose();
-  }
-});
-
-it("待办和提醒提交中继续编写，关闭后保留新内容且不重复发送", async () => {
-  const { panel, host } = setup();
-  const pending = pendingResult();
-  try {
-    await panel.open("agenda");
-    call.mockImplementation(async () => pending.promise);
-    for (const label of [t.titleLabel, t.remindBody]) {
-      const form = host.all().find(n => n.children.some(field => field.textContent === label))!;
-      const field = form.children.find(n => n.textContent === label)!.firstElementChild!;
-      field.value = "已提交";
-      form.requestSubmit();
-      form.requestSubmit();
-      field.value = "正在写第二条";
-    }
-    panel.close();
-    const closing = panel.collectDraft();
-    pending.resolve({});
-    const draft = await closing;
-    expect(call.mock.calls.filter(([, path]) => path === "/mutations")).toHaveLength(2);
-    expect(draft.todo.title).toBe("正在写第二条");
-    expect(draft.reminder.body).toBe("正在写第二条");
-  } finally { panel.dispose(); }
-});
-
-it("指令已收到回执后刷新失败不会再次提交同一草稿", async () => {
-  const { panel, host } = setup();
-  try {
-    await panel.open("command");
-    (document.activeElement as HTMLInputElement).value = "待办：保存文件";
-    call.mockResolvedValueOnce({ reply: { text: "已记录" } })
-      .mockRejectedValueOnce(new AssistantClientError("runtime_unavailable"));
-    const form = host.all().find(n => n.className === "assistant-command")!;
-    form.requestSubmit();
-    const draft = await panel.collectDraft();
-    expect(draft.command).toBe("");
-    expect(draft.pendingCommand).toBeUndefined();
-    const notice = host.all().find(n => n.className === "assistant-notice")!;
-    expect(notice.textContent).toBe(t.errors.runtime_unavailable);
-    expect(notice.dataset.tone).toBe("error");
-    form.requestSubmit();
-    expect(call.mock.calls.filter(([, path]) => path === "/chat")).toHaveLength(1);
-  } finally { panel.dispose(); }
-});
-
-it("冷启动期间只执行已提交的内容，不清空新草稿", async () => {
-  const pending = pendingResult();
-  credential.mockReturnValue(pending.promise);
-  call.mockImplementation(async (_token, path) => path === "/chat" ? { reply: { text: "已记录待办" } } : snapshot);
+it("面板只提供守夜、用量与设置，不再挂载个人待办提醒表单与快捷指令输入框", async () => {
   const { host, panel } = setup();
   try {
-    const opening = panel.open("command");
-    const input = document.activeElement as HTMLInputElement;
-    input.value = "待办：买牛奶";
-    host.all().find(node => node.className === "assistant-command")!.requestSubmit();
-    input.value = "待办：明早再说";
-    pending.resolve("local-token");
-    await opening;
-    const notice = host.all().find(node => node.className === "assistant-notice")!;
-    await vi.waitFor(() => expect(notice.textContent).toBe("已记录待办"));
-    expect(notice.dataset.tone).toBe("info");
-    expect(call.mock.calls.filter(([, path]) => path === "/chat")).toEqual([
-      ["local-token", "/chat", expect.objectContaining({ text: "待办：买牛奶" })],
-    ]);
-    expect(input.value).toBe("待办：明早再说");
+    await panel.open("sessions");
+    const views = host.all().filter(n => n.dataset.view).map(n => n.dataset.view);
+    expect(views).toEqual(["sessions", "usage", "settings"]);
+    expect(host.all().some(n => n.className === "assistant-command")).toBe(false);
+    expect(host.all().some(n => n.className === "assistant-agenda")).toBe(false);
   } finally { panel.dispose(); }
 });
 
-it("快捷指令展示实际回复并刷新待办与提醒", async () => {
-  call.mockImplementation(async (_token, path) => path === "/chat" ? { reply: { text: "已记录待办" } } : snapshot);
+it("收起时等待已提交的偏好操作结束后再完成 waitIdle", async () => {
   const { host, panel } = setup();
+  const pending = pendingResult();
   try {
-    await panel.open("command");
-    (document.activeElement as HTMLInputElement).value = "待办：买牛奶";
-    host.all().find((node) => node.className === "assistant-command")!.requestSubmit();
-    await vi.waitFor(() => expect(host.all().some((node) => node.textContent === "已记录待办")).toBe(true));
-    expect(call).toHaveBeenCalledWith("local-token", "/chat", expect.objectContaining({ text: "待办：买牛奶", requestId: expect.any(String) }));
+    await panel.open("settings");
+    call.mockImplementation(async (_token, path) => path === "/settings" ? pending.promise : snapshot);
+    const murmurSwitch = host.all().find(n => n.attributes["aria-label"] === t.companionEnabled)!;
+    (murmurSwitch as unknown as { checked: boolean }).checked = true;
+    murmurSwitch.dispatchEvent(new Event("change"));
+    panel.close();
+    let done = false;
+    const waiting = panel.waitIdle().then(() => { done = true; });
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("local-token", "/settings"));
+    expect(done).toBe(false);
+    pending.resolve({ version: 2, timeZone: "Asia/Shanghai" });
+    await waiting;
+    expect(done).toBe(true);
   } finally { panel.dispose(); }
 });
 
@@ -1743,25 +1604,15 @@ it("断线时废弃挂起的看板读取，重连不用等待旧请求超时", a
   } finally { stale.resolve(snapshot); panel.dispose(); }
 });
 
-it("后台会话进度更新不替换待办按钮，待办本身的更新仍能生效", async () => {
-  const todo = { id: "one", title: "保留焦点", completed: false, version: 1 };
-  call.mockResolvedValue({ ...snapshot, todos: [todo] });
+it("后台会话进度更新只刷新会话卡片，收起后清空展示节点", async () => {
   const { host, panel } = setup();
   try {
-    await panel.open("agenda");
-    const card = host.all().find(node => node.firstElementChild?.textContent === todo.title)!;
-    const control = card.children[1]!;
-    control.focus();
-    call.mockResolvedValue({ ...sessionData(), todos: [todo] });
+    await panel.open("sessions");
+    call.mockResolvedValue(sessionData());
     pushChange();
     await vi.waitFor(() => expect(host.all().some(n => n.dataset.phase === "working")).toBe(true));
-    expect(host.all().includes(control)).toBe(true);
-    expect(document.activeElement).toBe(control);
-    call.mockResolvedValue({ ...snapshot, todos: [{ ...todo, title: "任务已更新", version: 2 }] });
-    vi.mocked(connectEvents).mock.calls[0]![1]({ kind: "assistant.changed", eventId: "todo", occurredAt: "", payload: {} });
-    await vi.waitFor(() => expect(host.all().some(node => node.textContent === "任务已更新")).toBe(true));
     panel.close();
-    expect(host.all().some(node => node.dataset.phase || node.textContent === "任务已更新")).toBe(false);
+    expect(host.all().some(n => n.dataset.phase)).toBe(false);
   } finally { panel.dispose(); }
 });
 

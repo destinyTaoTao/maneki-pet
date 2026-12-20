@@ -7,10 +7,6 @@ const settings: PanelSettings = {
   selected: null, packs: [], failed: [], enabled: { codex: false, "claude-code": false, music: false },
   musicUnavailable: false, companion: null, runtime: { state: "", dnd: "", limits: "" },
 };
-const draft = {
-  command: "明天再说",
-  todo: { title: "", notes: "", deadline: "" }, reminder: { body: "", time: "", link: "" },
-};
 async function settle() {
   for (let i = 0; i < 8; i++) await Promise.resolve();
 }
@@ -41,12 +37,12 @@ it("注册先到时等待原生完成，冷启动的多次打开合并成最新�
   const { window, emit, port, owner } = fixture();
   expect(window.open({ target: "sessions" })).toBe(true);
   emit({ kind: "ready" });
-  window.open({ target: "command" });
+  window.open({ target: "usage" });
   expect(port.send).not.toHaveBeenCalled();
   await settle();
   emit({ kind: "ready" });
   expect(port.create).toHaveBeenCalledOnce();
-  expect(port.send.mock.calls).toEqual([[1, { kind: "init", request: { target: "command" }, settings }]]);
+  expect(port.send.mock.calls).toEqual([[1, { kind: "init", request: { target: "usage" }, settings }]]);
   emit({ kind: "shown", compact: false });
   window.open({ target: "settings" });
   expect(port.send).toHaveBeenLastCalledWith(1, { kind: "open", request: { target: "settings" }, revision: 1 });
@@ -57,9 +53,9 @@ it("注册先到时等待原生完成，冷启动的多次打开合并成最新�
   expect(port.send).toHaveBeenLastCalledWith(1, { kind: "back" });
 });
 
-it("关闭期间等待草稿，销毁后才重开，迟到的旧窗口消息无效", async () => {
+it("关闭期间等待确认，销毁后才重开，迟到的旧窗口消息无效", async () => {
   const { window, emit, port, owner } = fixture();
-  window.open({ target: "command" });
+  window.open({ target: "usage" });
   await settle();
   emit({ kind: "ready" });
   emit({ kind: "shown", compact: false });
@@ -68,16 +64,16 @@ it("关闭期间等待草稿，销毁后才重开，迟到的旧窗口消息无�
   expect(port.send.mock.calls.filter(([,m]) => m.kind === "close")).toHaveLength(1);
   emit({ kind: "closing", revision: 0 });
   window.open({ target: "settings" });
-  emit({ kind: "closed", draft });
+  emit({ kind: "closed" });
   expect(port.destroy).toHaveBeenCalledWith(1);
   expect(port.create).toHaveBeenCalledOnce();
-  window.open({ target: "agenda" });
+  window.open({ target: "sessions" });
   emit({ kind: "destroyed" });
   expect(port.create).toHaveBeenCalledTimes(2);
   expect(owner.closed).not.toHaveBeenCalled();
   emit({ kind: "ready" }, 2);
   await settle();
-  expect(port.send).toHaveBeenLastCalledWith(2, { kind: "init", request: { target: "agenda" }, settings, draft });
+  expect(port.send).toHaveBeenLastCalledWith(2, { kind: "init", request: { target: "sessions" }, settings });
   emit({ kind: "shown", compact: false }, 2);
   emit({ kind: "destroyed" });
   emit({ kind: "choose", pack: "taro-dragon" });
@@ -109,13 +105,13 @@ it("主窗打开发出后才收到副窗更早的关闭通知时，新请求不�
   emit({ kind: "ready" });
   await settle();
   emit({ kind: "shown", compact: false });
-  window.open({ target: "command" });
+  window.open({ target: "usage" });
   emit({ kind: "closing", revision: 0 });
-  emit({ kind: "closed", draft });
+  emit({ kind: "closed" });
   emit({ kind: "destroyed" });
   emit({ kind: "ready" }, 2);
   await settle();
-  expect(port.send).toHaveBeenLastCalledWith(2, { kind: "init", request: { target: "command" }, settings, draft });
+  expect(port.send).toHaveBeenLastCalledWith(2, { kind: "init", request: { target: "usage" }, settings });
   emit({ kind: "shown", compact: false }, 2);
 });
 
@@ -124,9 +120,9 @@ it("没有副窗能力或创建失败时立即切回单窗，本次运行只保�
     const { window, port, owner } = fixture();
     if (failure) port.create.mockRejectedValueOnce(new Error("failed"));
     else port.create.mockResolvedValueOnce(false);
-    window.open({ target: "command" });
+    window.open({ target: "usage" });
     await settle();
-    expect(owner.fallback).toHaveBeenCalledWith({ target: "command" }, undefined);
+    expect(owner.fallback).toHaveBeenCalledWith({ target: "usage" });
     expect(window.active).toBe(false);
     expect(window.open({ target: "sessions" })).toBe(false);
     expect(port.create).toHaveBeenCalledOnce();
@@ -198,7 +194,7 @@ it("初始化前和未显示就关闭的副窗都不能留下待应用的游走�
   emit({ kind: "motion", mode: "patrol" });
   emit({ kind: "closing", revision: 0 });
   emit({ kind: "shown", compact: false });
-  emit({ kind: "closed", draft });
+  emit({ kind: "closed" });
   emit({ kind: "destroyed" });
   window.open({ target: "settings" });
   emit({ kind: "ready" }, 2);

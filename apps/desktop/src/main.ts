@@ -11,7 +11,7 @@ import {
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { createAssistantPanel, AssistantTarget, AssistantDraft } from "./assistant-panel.js";
+import type { createAssistantPanel, AssistantTarget } from "./assistant-panel.js";
 import { createAssistantSession } from "./assistant-session.js";
 import type { PanelRequest } from "./panel-protocol.js";
 import { bindPopupDismiss, createLayoutController, createSessionNavigation } from "./assistant-layout.js";
@@ -111,9 +111,8 @@ quickDndLabel.append(quickDnd);
 const quickWatch=Object.assign(document.createElement("button"),{type:"button",textContent:assistantText.sessions});
 quickWatch.className = "quick-watch";
 const quickAll=Object.assign(document.createElement("button"),{type:"button",textContent:uiText.quickAll,className:"quick-all"});
-const quickCommand = Object.assign(document.createElement("button"), { type: "button", textContent: uiText.quickCommand });
 const quickUsage = Object.assign(document.createElement("button"), { type: "button", textContent: assistantText.viewUsage });
-quickMenu.append(quickCommand,quickWatch,quickUsage,quickDndLabel,quickAll);
+quickMenu.append(quickWatch,quickUsage,quickDndLabel,quickAll);
 function closeUsageSummary() {
   usageSummary.close();
   delete quickMenu.dataset.usage;
@@ -252,7 +251,6 @@ async function refreshCompanionVisibility():Promise<boolean> {
 }
 let inline: ReturnType<typeof createAssistantPanel> | undefined;
 let inlineRevision = 0;
-let pendingInlineDraft: AssistantDraft | undefined;
 let openingPanels = 0;
 const isPanelHidden = () => assistantHost.hidden && !panelWindow.active;
 function syncPanelBusy(): void {
@@ -265,7 +263,7 @@ const setQuickOpen = (open: boolean): void => {
   if (open) overview.close();
   syncPanelBusy();
   petButton.setAttribute("aria-expanded", String(open));
-  if (open) quickCommand.focus();
+  if (open) quickWatch.focus();
 };
 const navigation = createSessionNavigation();
 const layout = createLayoutController(
@@ -333,9 +331,8 @@ const assistantSession = createAssistantSession(runtimeEvents, {
 });
 
 // 副窗不可用才加载单窗看板。它和副窗一样仅复用主窗的凭证和变化通知。
-async function openInline({ target, waiting, message }: PanelRequest, draft?: AssistantDraft) {
+async function openInline({ target, waiting, message }: PanelRequest) {
   const request = ++inlineRevision;
-  if (draft) pendingInlineDraft = draft;
   openingPanels++;
   syncPanelBusy();
   try {
@@ -352,10 +349,6 @@ async function openInline({ target, waiting, message }: PanelRequest, draft?: As
       }, { requestAccess: assistantSession.ensureConnected });
       inline.setCompanionAvailability(companionAvailability);
       if (selectedPack) inline.setPetAppearance(selectedPack);
-    }
-    if (pendingInlineDraft) {
-      inline.restoreDraft(pendingInlineDraft);
-      pendingInlineDraft = undefined;
     }
     app!.dataset.assistantOpen = "true";
     await inline.open(target, waiting, message);
@@ -419,8 +412,8 @@ const panelWindow = createPanelWindow({
   },
   shown: compact => { app.dataset.panelCompact = String(compact); },
   closed: closeAssistant,
-  fallback(request, draft) {
-    void openInline(request, draft).catch(() => showBubble(uiText.runtimeUnavailable));
+  fallback(request) {
+    void openInline(request).catch(() => showBubble(uiText.runtimeUnavailable));
   },
   unavailable: () => showBubble(uiText.interactionUnavailable),
 });
@@ -492,7 +485,6 @@ quickDnd.addEventListener("change",()=>{
     }
   })();
 });
-quickCommand.addEventListener("click", () => void openAssistant("command").catch(() => showBubble(uiText.runtimeUnavailable)));
 quickWatch.addEventListener("click",()=>void openAssistant().catch(()=>showBubble(uiText.runtimeUnavailable)));
 quickUsage.addEventListener("click", () => {
   quickMenu.dataset.usage = "true";

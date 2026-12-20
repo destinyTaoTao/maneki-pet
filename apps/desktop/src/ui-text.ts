@@ -3,7 +3,6 @@ import type { PetState } from "@maneki-pet/core";
 export const uiText = {
   loading: "正在唤醒小招…",
   openingPanel: "正在打开面板…",
-  quickCommand: "输入快捷指令",
   petMenuHint: "右键或按 Shift+F10 打开快捷操作",
   quickSettings: "小招快捷操作",
   quickAll: "全部设置",

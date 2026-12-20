@@ -1,6 +1,6 @@
 import type { MotionMode } from "./desktop-physics.js";
 import type { PetState } from "@maneki-pet/core";
-import type { AssistantDraft, AssistantTarget } from "./assistant-panel.js";
+import type { AssistantTarget } from "./assistant-panel.js";
 import type { PanelChange } from "./assistant-connection.js";
 import type { SessionTarget } from "./session-return.js";
 import type { UsageProvider } from "./usage-alerts.js";
@@ -28,7 +28,7 @@ export type Preview =
 
 /** 这两组消息只走原生层为当前窗口建立的 Channel。凭证、事件原文和会话列表不跨窗。 */
 export type ToPanel =
-  | { kind: "init"; request: PanelRequest; settings: PanelSettings; draft?: AssistantDraft }
+  | { kind: "init"; request: PanelRequest; settings: PanelSettings }
   | { kind: "open"; request: PanelRequest; revision: number }
   | { kind: "sync"; settings: PanelSettings }
   | { kind: "change"; change: PanelChange }
@@ -36,10 +36,9 @@ export type ToPanel =
   | { kind: "result"; call: number; error?: string };
 
 export type FromPanel =
-  | { kind: "ready" | "destroyed" | "error" | "restore" }
+  | { kind: "ready" | "destroyed" | "error" | "restore" | "closed" }
   | { kind: "closing"; revision: number }
   | { kind: "shown"; compact: boolean }
-  | { kind: "closed"; draft: AssistantDraft }
   | { kind: "access" | "say"; call: number }
   | { kind: "choose"; pack: string }
   | { kind: "preview"; pack: string; preview: Preview }

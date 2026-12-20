@@ -1,7 +1,6 @@
 import { isMotionMode, type MotionMode } from "./desktop-physics.js";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { AssistantClientError } from "./assistant-client.js";
-import type { AssistantDraft } from "./assistant-panel.js";
 import type { PanelChange } from "./assistant-connection.js";
 import type { FromPanel, PanelRequest, PanelSettings, Preview, ToPanel } from "./panel-protocol.js";
 
@@ -29,7 +28,7 @@ interface Owner {
   shown(compact: boolean): void;
   preparing(pending: boolean): void;
   closed(): void;
-  fallback(request: PanelRequest, draft?: AssistantDraft): void;
+  fallback(request: PanelRequest): void;
   unavailable(): void;
 }
 
@@ -46,11 +45,10 @@ interface Session {
   pendingMotion?: MotionMode;
 }
 
-/** 原生创建与页面注册可能以任意顺序完成。只在两者都成功后交付一次草稿。 */
+/** 原生创建与页面注册可能以任意顺序完成。两者就绪后发送初始化消息。 */
 export function createPanelWindow(owner: Owner, transport: PanelTransport = native) {
   let serial = 0;
   let active: Session | undefined;
-  let draft: AssistantDraft | undefined;
   let inline = false;
   let compact = false;
 
@@ -62,10 +60,9 @@ export function createPanelWindow(owner: Owner, transport: PanelTransport = nati
     owner.preparing(false);
     owner.restore();
     if (session.fallback) {
-      // 发生初始化故障后，余下的本次运行都沿用单窗，避免两处草稿交替覆盖。
+      // 发生初始化故障后，余下的本次运行都沿用单窗。
       inline = true;
-      owner.fallback(session.next ?? session.request, draft);
-      draft = undefined;
+      owner.fallback(session.next ?? session.request);
     } else if (session.next) open(session.next);
     else owner.closed();
   }
@@ -95,7 +92,7 @@ export function createPanelWindow(owner: Owner, transport: PanelTransport = nati
   function initialize(session: Session) {
     if (!session.created || !session.ready || session.phase !== "starting") return;
     session.phase = "opening";
-    post(session, { kind: "init", request: session.request, settings: owner.settings(), ...(draft && { draft }) });
+    post(session, { kind: "init", request: session.request, settings: owner.settings() });
   }
 
   function receive(session: Session, message: FromPanel) {
@@ -115,7 +112,6 @@ export function createPanelWindow(owner: Owner, transport: PanelTransport = nati
         if (session.phase !== "opening" && session.phase !== "visible") return;
         clearTimeout(session.timeout);
         session.phase = "visible";
-        draft = undefined;
         owner.preparing(false);
         compact = message.compact;
         owner.shown(compact);
@@ -133,7 +129,6 @@ export function createPanelWindow(owner: Owner, transport: PanelTransport = nati
         owner.restore();
         break;
       case "closed":
-        draft = message.draft;
         destroy(session);
         break;
       case "error":

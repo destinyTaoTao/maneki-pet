@@ -95,7 +95,7 @@ export async function startPanel(id: number) {
     post({ kind: "closing", revision });
     layout.dispose();
     assistant.close();
-    void assistant.collectDraft().then(draft => send({ kind: "closed", draft })).catch(failed);
+    void assistant.waitIdle().then(() => send({ kind: "closed" })).catch(failed);
   }
 
   function show({ target, waiting, message }: PanelRequest) {
@@ -130,7 +130,6 @@ export async function startPanel(id: number) {
           } }),
           onLayout: () => layout.request("panel", activate),
         }, { requestAccess: () => request("access") });
-        if (message.draft) assistant.restoreDraft(message.draft);
         sync(message.settings);
         show(message.request);
         break;
