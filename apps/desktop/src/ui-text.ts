@@ -5,7 +5,7 @@ export const uiText = {
   openingPanel: "正在打开面板…",
   petMenuHint: "右键或按 Shift+F10 打开快捷操作",
   quickSettings: "小招快捷操作",
-  quickAll: "全部设置",
+  quickAll: "设置",
   dndLabel: "勿扰",
   closeSettings: "收起设置",
   waitingFallback: (project: string) => `${project} 等你回应`,

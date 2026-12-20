@@ -87,7 +87,9 @@ export function createUsagePanel(
   const moreButtons = new Map<ApiUsageProvider, HTMLButtonElement>();
   for (const provider of apiUsageProviders) {
     const chip = button(`+ ${usageProviderLabel[provider]}`, () => {
-      void selectUsage(provider).then(() => usageCards[provider].openConfig());
+      void selectUsage(provider).then(() => {
+        if (currentView === provider) usageCards[provider].openConfig();
+      });
     });
     moreButtons.set(provider, chip);
     moreChips.append(chip);

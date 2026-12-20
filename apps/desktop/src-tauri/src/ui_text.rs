@@ -1,12 +1,12 @@
 pub const SHOW: &str = "显示小招";
-pub const ASSISTANT: &str = "守夜看板与提醒面板";
+pub const ASSISTANT: &str = "守夜看板";
 pub const DO_NOT_DISTURB: &str = "勿扰";
 pub const ALWAYS_ON_TOP: &str = "保持置顶";
 pub const CLICK_THROUGH: &str = "鼠标穿透（在此恢复）";
 pub const CLOSE_VIEW: &str = "关闭桌宠（后台继续）";
 pub const QUIT: &str = "退出助理";
 pub const QUIT_CONFIRM: &str =
-    "退出助理将停止后台服务及提醒调度。外部 Agent 会话继续运行，不会被自动取消。\n确定退出吗？";
+    "退出助理将停止后台服务及已安排的提醒通知。外部 Agent 会话继续运行，不会被自动取消。\n确定退出吗？";
 pub fn pair_confirm(client: &str) -> String {
     format!("允许 dsh 配置 {} 连接小招并上报会话状态吗？\n仅授予观察与状态表达权限，不包含工程派发、设置或退出权限。", client)
 }

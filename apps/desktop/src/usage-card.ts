@@ -167,7 +167,7 @@ export function createUsageCard(
   let configClearButton: HTMLButtonElement | undefined;
   let configSaveButton: HTMLButtonElement | undefined;
   let configFeedback: HTMLElement | undefined;
-  let configOpen = false;
+  let configOpen: boolean | null = null;
   let savingConfig = false;
 
   if (isApi && apiConfig) {
@@ -180,7 +180,8 @@ export function createUsageCard(
         onSetup();
         return;
       }
-      configOpen = !configOpen;
+      const currentlyExpanded = configOpen ?? !Boolean(apiConfig.getSummary()?.configured);
+      configOpen = !currentlyExpanded;
       renderConfig();
       if (configOpen) configKeyInput?.focus();
     });
@@ -385,7 +386,7 @@ export function createUsageCard(
       configClearButton.hidden = !configured;
       configClearButton.disabled = savingConfig;
     }
-    const expanded = !overview && (configOpen || !configured);
+    const expanded = !overview && (configOpen ?? !configured);
     configSection.hidden = !expanded;
     configToggle.hidden = overview && configured;
     configToggle.textContent = overview
@@ -560,7 +561,7 @@ export function createUsageCard(
     hide(): void {
       visible = false;
       root.hidden = true;
-      configOpen = false;
+      configOpen = null;
       generation++;
       loading = undefined;
       view = { status: "idle", snapshot: null };
@@ -568,7 +569,7 @@ export function createUsageCard(
     },
     refresh: () => refresh(),
     openConfig(): void {
-      if (isApi) {
+      if (isApi && visible && !overview) {
         configOpen = true;
         render();
         configKeyInput?.focus();
