@@ -1,7 +1,17 @@
-import { CLAUDE_CODE_USAGE_CLIENT, observationHostLabel, type AgentUsageView } from "@maneki-pet/core";
+import {
+  CLAUDE_CODE_USAGE_CLIENT,
+  isApiUsageProvider,
+  usageProviderLabel,
+  type AgentUsageView,
+  type AgentUsageWindow,
+  type ApiUsageProvider,
+  type UsageProvider,
+  type UsageProviderConfigSummary,
+  type UsageRegion,
+} from "@maneki-pet/core";
 import type { PairedClient } from "./assistant-client.js";
 import { assistantText as t } from "./assistant-text.js";
-import { lowUsageThreshold, type UsageNotice, type UsageProvider } from "./usage-alerts.js";
+import { lowUsageThreshold, type UsageNotice } from "./usage-alerts.js";
 
 export const staleAfterMs = 5 * 60_000;
 const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
@@ -14,21 +24,49 @@ export function windowLabel(minutes: number | null, index?: number): string {
   return t.usageMinutes(minutes);
 }
 
+export function displayWindowLabel(window: Pick<AgentUsageWindow, "durationMinutes" | "label">, index?: number): string {
+  return window.label || windowLabel(window.durationMinutes, index);
+}
+
+function formatResetCountdown(resetsAt: number, now: number): string {
+  const diffMs = resetsAt - now;
+  if (diffMs <= 0) return t.usageResetPassed;
+  const totalMinutes = Math.ceil(diffMs / 60_000);
+  const exact = dateTime.format(resetsAt);
+  if (totalMinutes < 60) return `${totalMinutes} 分钟后重置（${exact}）`;
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  if (hours < 24) return `${hours} 小时${mins ? ` ${mins} 分` : ""}后重置（${exact}）`;
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return `${days} 天${remHours ? ` ${remHours} 小时` : ""}后重置（${exact}）`;
+}
+
 export function usageAlertText(notices: UsageNotice[]): string {
   const [first] = notices;
   if (notices.length === 1 && first?.windows.length === 1) {
     const window = first.windows[0]!;
-    return t.usageAlertMessage(observationHostLabel[first.provider], windowLabel(window.durationMinutes),
-      percent.format((100 - window.usedPercent) / 100), dateTime.format(window.resetsAt));
+    const name = usageProviderLabel[first.provider];
+    const label = displayWindowLabel(window);
+    const amount = window.valueText ?? percent.format((100 - window.usedPercent) / 100);
+    return t.usageAlertMessage(name, label, amount, window.resetsAt === null ? null : dateTime.format(window.resetsAt));
   }
-  return notices.map(({ provider, windows }) => t.usageAlertGroup(observationHostLabel[provider],
-    windows.map((window, index) => `${windowLabel(window.durationMinutes, index)}${t.usageRemaining(percent.format((100 - window.usedPercent) / 100))}`),
+  return notices.map(({ provider, windows }) => t.usageAlertGroup(
+    usageProviderLabel[provider],
+    windows.map((window, index) => `${displayWindowLabel(window, index)}${window.valueText ? ` ${window.valueText}` : t.usageRemaining(percent.format((100 - window.usedPercent) / 100))}`),
   )).join("。");
 }
 
 export interface UsageAlertSettings {
   isEnabled(): boolean;
   setEnabled(enabled: boolean): void;
+}
+
+export interface ApiProviderConfigHandlers {
+  getSummary(): UsageProviderConfigSummary | undefined;
+  save(patch: { apiKey?: string; region?: UsageRegion; targetBalance?: number | null }): Promise<UsageProviderConfigSummary>;
+  remove(): Promise<UsageProviderConfigSummary>;
+  onConfigChanged?(summary: UsageProviderConfigSummary): void;
 }
 
 export function reporterState(clients: PairedClient[]): "waiting" | "revoked" | "missing" {
@@ -41,37 +79,67 @@ function reporterHint(clients: PairedClient[]): string {
   return { waiting: t.claudeUsageWaiting, revoked: t.claudeUsageRevoked, missing: t.claudeUsageMissing }[reporterState(clients)];
 }
 
+function tightestWindow(windows: AgentUsageWindow[], now: number): AgentUsageWindow | undefined {
+  if (!windows.length) return undefined;
+  const live = windows.filter(w => w.resetsAt === null || w.resetsAt > now);
+  return (live.length ? live : windows).reduce((a, b) => a.usedPercent >= b.usedPercent ? a : b);
+}
+
 export function createUsageCard(
   provider: UsageProvider,
   read: (refresh: boolean) => Promise<AgentUsageView>,
   alerts?: UsageAlertSettings,
   listClients?: () => Promise<PairedClient[]>,
   onSetup?: () => void,
+  apiConfig?: ApiProviderConfigHandlers,
 ) {
+  const isApi = isApiUsageProvider(provider);
   const root = document.createElement("section");
   root.className = "agent-usage";
-  const name = observationHostLabel[provider];
+  root.dataset.provider = provider;
+  const name = usageProviderLabel[provider];
   root.setAttribute("aria-label", name);
+
+  const head = document.createElement("div");
+  head.className = "agent-usage-head";
+  const ring = document.createElement("div");
+  ring.className = "usage-ring";
+  ring.setAttribute("aria-hidden", "true");
+  const ringValue = document.createElement("span");
+  ringValue.className = "usage-ring-value";
+  ringValue.textContent = "—";
+  ring.append(ringValue);
+
+  const titleGroup = document.createElement("div");
+  titleGroup.className = "agent-usage-title-group";
   const title = document.createElement("h2");
   title.textContent = name;
+  const badges = document.createElement("div");
+  badges.className = "agent-usage-badges";
+  titleGroup.append(title, badges);
+  head.append(ring, titleGroup);
+
   const status = document.createElement("p");
   status.className = "agent-usage-status";
   status.setAttribute("role", "status");
   const windows = document.createElement("div");
   windows.className = "agent-usage-windows";
-  root.append(title, windows, status);
+  root.append(head, windows, status);
+
   const setup = document.createElement("div");
   const details = document.createElement("button");
   const feedback = document.createElement("small");
-  if (provider === "claude-code") {
+  setup.hidden = true;
+  details.hidden = true;
+  if (provider === "claude-code" || provider === "antigravity") {
     details.type = "button";
     details.className = "usage-setup-details";
     details.textContent = t.usageSetupDetails;
     if (onSetup) details.addEventListener("click", onSetup);
     setup.className = "agent-usage-setup";
-    setup.textContent = t.claudeUsageSetup;
+    const setupCommand = provider === "claude-code" ? ".\\maneki.cmd setup-claude-usage" : "agy login";
+    setup.textContent = provider === "claude-code" ? t.claudeUsageSetup : t.antigravityAuthRequired;
     const command = document.createElement("code");
-    const setupCommand = ".\\maneki.cmd setup-claude-usage";
     command.textContent = setupCommand;
     const copy = document.createElement("button");
     copy.type = "button";
@@ -88,6 +156,181 @@ export function createUsageCard(
     setup.append(command, copy, feedback);
     root.append(setup, details);
   }
+
+  // 官方 API 密钥平台的就地配置表单（仅在点击配置或未配置进入明细时展开）。
+  let configSection: HTMLFormElement | undefined;
+  let configToggle: HTMLButtonElement | undefined;
+  let configKeyInput: HTMLInputElement | undefined;
+  let configTargetInput: HTMLInputElement | undefined;
+  let configRegionButtons: Map<UsageRegion, HTMLButtonElement> | undefined;
+  let configSelectedRegion: UsageRegion = "auto";
+  let configClearButton: HTMLButtonElement | undefined;
+  let configSaveButton: HTMLButtonElement | undefined;
+  let configFeedback: HTMLElement | undefined;
+  let configOpen = false;
+  let savingConfig = false;
+
+  if (isApi && apiConfig) {
+    const apiProvider = provider as ApiUsageProvider;
+    configToggle = document.createElement("button");
+    configToggle.type = "button";
+    configToggle.className = "usage-config-toggle";
+    configToggle.addEventListener("click", () => {
+      if (overview && onSetup) {
+        onSetup();
+        return;
+      }
+      configOpen = !configOpen;
+      renderConfig();
+      if (configOpen) configKeyInput?.focus();
+    });
+
+    configSection = document.createElement("form");
+    configSection.className = "usage-api-config";
+    configSection.autocomplete = "off";
+    const hint = document.createElement("small");
+    hint.className = "usage-api-hint";
+    hint.textContent = t.usageApiHints[apiProvider] ?? "";
+
+    const keyLabel = document.createElement("label");
+    keyLabel.textContent = t.usageApiKeyLabel;
+    configKeyInput = document.createElement("input");
+    configKeyInput.type = "password";
+    configKeyInput.autocomplete = "off";
+    configKeyInput.spellcheck = false;
+    configKeyInput.maxLength = 512;
+    keyLabel.append(configKeyInput);
+    configSection.append(hint, keyLabel);
+
+    if (apiProvider === "kimi-code" || apiProvider === "glm") {
+      const regionWrap = document.createElement("div");
+      regionWrap.className = "usage-region-group";
+      const regionTitle = document.createElement("small");
+      regionTitle.textContent = t.usageRegionLabel;
+      const pills = document.createElement("div");
+      pills.className = "usage-region-pills";
+      pills.setAttribute("role", "group");
+      pills.setAttribute("aria-label", t.usageRegionLabel);
+      configRegionButtons = new Map();
+      for (const region of ["auto", "cn", "global"] as const) {
+        const pill = document.createElement("button");
+        pill.type = "button";
+        pill.textContent = t.usageRegions[region] ?? region;
+        pill.setAttribute("aria-pressed", String(region === configSelectedRegion));
+        pill.addEventListener("click", () => {
+          configSelectedRegion = region;
+          renderConfig();
+        });
+        pills.append(pill);
+        configRegionButtons.set(region, pill);
+      }
+      regionWrap.append(regionTitle, pills);
+      configSection.append(regionWrap);
+    }
+
+    if (apiProvider === "deepseek") {
+      const targetLabel = document.createElement("label");
+      targetLabel.textContent = t.usageTargetBalanceLabel;
+      configTargetInput = document.createElement("input");
+      configTargetInput.type = "number";
+      configTargetInput.min = "1";
+      configTargetInput.max = "1000000";
+      configTargetInput.step = "any";
+      configTargetInput.placeholder = "100";
+      targetLabel.append(configTargetInput);
+      configSection.append(targetLabel);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "usage-api-actions";
+    configSaveButton = document.createElement("button");
+    configSaveButton.type = "submit";
+    configSaveButton.textContent = t.usageSaveConfig;
+    configClearButton = document.createElement("button");
+    configClearButton.type = "button";
+    configClearButton.className = "usage-api-clear";
+    configClearButton.textContent = t.usageClearConfig;
+    configFeedback = document.createElement("small");
+    configFeedback.className = "usage-api-feedback";
+    configFeedback.setAttribute("role", "status");
+    actions.append(configSaveButton, configClearButton);
+    configSection.append(actions, configFeedback);
+
+    configClearButton.addEventListener("click", () => {
+      if (savingConfig) return;
+      savingConfig = true;
+      configFeedback!.textContent = "";
+      renderConfig();
+      void (async () => {
+        try {
+          const next = await apiConfig.remove();
+          apiConfig.onConfigChanged?.(next);
+          configKeyInput!.value = "";
+          if (configTargetInput) configTargetInput.value = "";
+          view = { status: "idle", reason: "not_configured", snapshot: null };
+          configFeedback!.textContent = t.usageConfigCleared;
+        } catch {
+          configFeedback!.textContent = t.usageConfigFailed;
+        } finally {
+          savingConfig = false;
+          renderConfig();
+          render();
+        }
+      })();
+    });
+
+    configSection.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (savingConfig) return;
+      const summary = apiConfig.getSummary();
+      const rawKey = configKeyInput!.value.trim();
+      if (!rawKey && !summary?.configured) {
+        configFeedback!.textContent = t.usageConfigInvalidKey;
+        return;
+      }
+      if (rawKey && !/^[\x21-\x7e]{8,512}$/.test(rawKey)) {
+        configFeedback!.textContent = t.usageConfigInvalidKey;
+        return;
+      }
+      const patch: { apiKey?: string; region?: UsageRegion; targetBalance?: number | null } = {};
+      if (rawKey) patch.apiKey = rawKey;
+      if (apiProvider === "kimi-code" || apiProvider === "glm") patch.region = configSelectedRegion;
+      if (apiProvider === "deepseek" && configTargetInput) {
+        const text = configTargetInput.value.trim();
+        if (!text) patch.targetBalance = null;
+        else {
+          const value = Number(text);
+          if (!Number.isFinite(value) || value <= 0 || value > 1_000_000) {
+            configFeedback!.textContent = t.usageConfigInvalidTarget;
+            return;
+          }
+          patch.targetBalance = value;
+        }
+      }
+      savingConfig = true;
+      configFeedback!.textContent = "";
+      renderConfig();
+      void (async () => {
+        try {
+          const next = await apiConfig.save(patch);
+          apiConfig.onConfigChanged?.(next);
+          configKeyInput!.value = "";
+          configOpen = false;
+          configFeedback!.textContent = t.usageConfigSaved;
+          await refresh(true);
+        } catch {
+          configFeedback!.textContent = t.usageConfigFailed;
+        } finally {
+          savingConfig = false;
+          renderConfig();
+          render();
+        }
+      })();
+    });
+
+    root.append(configToggle, configSection);
+  }
+
   if (alerts) {
     const label = document.createElement("label");
     label.className = "agent-usage-alert-option";
@@ -116,27 +359,118 @@ export function createUsageCard(
   let overview = false;
   let expiry: ReturnType<typeof setTimeout> | undefined;
 
+  function renderConfig(): void {
+    if (!isApi || !apiConfig || !configSection || !configToggle) return;
+    const summary = apiConfig.getSummary();
+    const configured = Boolean(summary?.configured);
+    if (!configOpen && summary?.region) configSelectedRegion = summary.region;
+    if (configTargetInput && !configOpen) {
+      configTargetInput.value = summary?.targetBalance ? String(summary.targetBalance) : "";
+    }
+    if (configKeyInput) {
+      configKeyInput.placeholder = configured
+        ? t.usageApiKeySavedPlaceholder
+        : (t.usageApiKeyPlaceholders[provider] ?? t.usageApiKeyLabel);
+      configKeyInput.disabled = savingConfig;
+    }
+    if (configTargetInput) configTargetInput.disabled = savingConfig;
+    if (configRegionButtons) {
+      for (const [region, pill] of configRegionButtons) {
+        pill.setAttribute("aria-pressed", String(region === configSelectedRegion));
+        pill.disabled = savingConfig;
+      }
+    }
+    if (configSaveButton) configSaveButton.disabled = savingConfig;
+    if (configClearButton) {
+      configClearButton.hidden = !configured;
+      configClearButton.disabled = savingConfig;
+    }
+    const expanded = !overview && (configOpen || !configured);
+    configSection.hidden = !expanded;
+    configToggle.hidden = overview && configured;
+    configToggle.textContent = overview
+      ? t.usageConfigure
+      : expanded ? t.usageHideConfig : configured ? t.usageEditConfig : t.usageConfigure;
+  }
+
+  function unavailableMessage(): string {
+    if (provider === "codex") return t.usageUnavailable;
+    if (provider === "claude-code") return view.status === "unavailable" ? t.usageReadFailed : emptyHint;
+    if (provider === "antigravity") {
+      if (view.reason === "not_installed") return t.antigravityNotInstalled;
+      if (view.reason === "auth_required") return t.antigravityAuthRequired;
+      return t.antigravityUnavailable;
+    }
+    if (view.reason === "not_configured" || (!apiConfig?.getSummary()?.configured && !view.snapshot)) {
+      return t.usageApiNotConfigured;
+    }
+    if (view.reason === "invalid_key") return t.usageApiInvalidKey;
+    if (view.reason === "rate_limited") return t.usageApiRateLimited;
+    return t.usageApiNetworkError;
+  }
+
+  function renderRing(data: AgentUsageView["snapshot"], outdated: boolean, now: number): void {
+    const top = data ? tightestWindow(data.windows, now) : undefined;
+    if (!top) {
+      ring.dataset.state = "empty";
+      ring.style?.setProperty?.("--ring-pct", "0");
+      ringValue.textContent = loading ? "…" : "—";
+      return;
+    }
+    const resetPassed = top.resetsAt !== null && top.resetsAt <= now;
+    const previous = outdated || resetPassed;
+    const remaining = Math.max(0, Math.min(100, 100 - top.usedPercent));
+    const state = previous ? "previous" : remaining <= lowUsageThreshold ? "low" : remaining <= 25 ? "warn" : "current";
+    ring.dataset.state = state;
+    ring.style?.setProperty?.("--ring-pct", String(Math.round(remaining)));
+    ringValue.textContent = top.valueText && top.valueText.length <= 7
+      ? top.valueText
+      : `${Math.round(remaining)}%`;
+  }
+
   function render(): void {
     clearTimeout(expiry);
     if (!visible) return;
+    renderConfig();
     const now = Date.now();
     const data = view.snapshot;
-    const needsSetup = !loading && !data && view.status === "idle";
+
+    badges.replaceChildren();
+    if (view.plan) {
+      const planPill = document.createElement("span");
+      planPill.className = "usage-badge usage-badge-plan";
+      planPill.textContent = view.plan;
+      badges.append(planPill);
+    }
+    if (view.sourceTag) {
+      const tagPill = document.createElement("span");
+      tagPill.className = "usage-badge";
+      tagPill.textContent = view.sourceTag;
+      badges.append(tagPill);
+    }
+
+    const needsClaudeSetup = provider === "claude-code" && !loading && !data && view.status === "idle";
+    const needsAgyLogin = provider === "antigravity" && !loading && !data && view.reason === "auth_required";
+    const needsSetup = needsClaudeSetup || needsAgyLogin;
     setup.hidden = overview || !needsSetup;
     details.hidden = !overview || !needsSetup || !onSetup;
+
     const staleAt = data ? data.observedAt + staleAfterMs : 0;
     const outdated = view.status !== "ready" || staleAt <= now || (data !== null && data.observedAt > now);
+    renderRing(data, outdated, now);
+
     let nextUpdate = staleAt > now ? staleAt : Infinity;
     windows.replaceChildren();
     for (const [index, window] of (data?.windows ?? []).entries()) {
       const resetPassed = window.resetsAt !== null && window.resetsAt <= now;
       if (window.resetsAt !== null && !resetPassed) nextUpdate = Math.min(nextUpdate, window.resetsAt);
-      const remaining = 100 - window.usedPercent;
-      const label = windowLabel(window.durationMinutes, index);
+      const remaining = Math.max(0, Math.min(100, 100 - window.usedPercent));
+      const label = displayWindowLabel(window, index);
       const row = document.createElement("article");
       const previous = outdated || resetPassed;
       const low = !previous && remaining <= lowUsageThreshold;
-      row.dataset.usage = previous ? "previous" : low ? "low" : "current";
+      const warn = !previous && !low && remaining <= 25;
+      row.dataset.usage = previous ? "previous" : low ? "low" : warn ? "warn" : "current";
       const heading = document.createElement("strong");
       heading.textContent = label;
       if (previous || low) {
@@ -145,20 +479,26 @@ export function createUsageCard(
         heading.append(note);
       }
       const amount = document.createElement("p");
-      amount.textContent = t.usageRemaining(percent.format(remaining / 100));
+      amount.textContent = window.valueText ?? t.usageRemaining(percent.format(remaining / 100));
       const meter = document.createElement("meter");
       meter.max = 100;
       meter.value = remaining;
       meter.setAttribute("aria-label", `${label} ${amount.textContent}`);
       const reset = document.createElement("small");
-      reset.textContent = resetPassed ? t.usageResetPassed : window.resetsAt === null
-        ? t.usageResetUnknown : t.usageReset(dateTime.format(window.resetsAt));
+      if (window.detail && window.resetsAt === null) {
+        reset.textContent = window.detail;
+      } else {
+        const resetText = resetPassed
+          ? t.usageResetPassed
+          : window.resetsAt === null ? t.usageResetUnknown : formatResetCountdown(window.resetsAt, now);
+        reset.textContent = window.detail ? `${window.detail} · ${resetText}` : resetText;
+      }
       row.append(heading, amount, meter, reset);
       windows.append(row);
     }
+
     const loadingText = t.usageLoading(name);
-    const unavailableText = provider === "codex" ? t.usageUnavailable :
-      view.status === "unavailable" ? t.usageReadFailed : emptyHint;
+    const unavailableText = unavailableMessage();
     const message = data ? [
       loading ? loadingText : outdated ? t.usageOutdated : "",
       t.usageUpdated(dateTime.format(data.observedAt)),
@@ -167,17 +507,22 @@ export function createUsageCard(
     if (Number.isFinite(nextUpdate)) expiry = setTimeout(render, Math.min(nextUpdate - now, 2_147_483_647));
   }
 
-  function refresh(): Promise<void> {
-    if (loading) return loading;
-    const current = generation;
+  function refresh(force = false): Promise<void> {
+    if (loading && !force) return loading;
+    const current = ++generation;
     feedback.textContent = "";
-    loading = (async () => {
+    const job = (async () => {
       try {
+        if (isApi && apiConfig && !apiConfig.getSummary()?.configured) {
+          view = { status: "idle", reason: "not_configured", snapshot: null };
+          return;
+        }
         const cached = await read(false);
         if (current !== generation) return;
         view = cached;
-        if (provider === "codex") {
+        if (provider !== "claude-code") {
           render();
+          if (isApi && cached.reason === "not_configured") return;
           const result = await read(true);
           if (current === generation) view = result;
         } else if (view.status === "idle" && !view.snapshot && listClients) {
@@ -193,8 +538,9 @@ export function createUsageCard(
       loading = undefined;
       render();
     });
+    loading = job;
     render();
-    return loading;
+    return job;
   }
 
   return {
@@ -202,7 +548,7 @@ export function createUsageCard(
     show(inOverview = false): Promise<void> {
       overview = inOverview;
       title.hidden = !overview;
-      // 从总览进入明细时复用当前读数，避免重复启动 Codex。
+      // 从总览进入明细时复用当前读数，避免重复启动本机 CLI。
       if (visible) {
         render();
         return loading ?? Promise.resolve();
@@ -214,12 +560,19 @@ export function createUsageCard(
     hide(): void {
       visible = false;
       root.hidden = true;
-      // 用户可能在设置页撤销上报授权。重开时只接受 Runtime 重新确认的快照。
+      configOpen = false;
       generation++;
       loading = undefined;
       view = { status: "idle", snapshot: null };
       clearTimeout(expiry);
     },
-    refresh,
+    refresh: () => refresh(),
+    openConfig(): void {
+      if (isApi) {
+        configOpen = true;
+        render();
+        configKeyInput?.focus();
+      }
+    },
   };
 }

@@ -1,4 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { usageProviders, type UsageProvider } from "@maneki-pet/core";
 import { AssistantClientError } from "./assistant-client.js";
 import { createLayoutController } from "./assistant-layout.js";
 import { createAssistantPanel } from "./assistant-panel.js";
@@ -116,9 +117,9 @@ export async function startPanel(id: number) {
         settings = message.settings;
         assistant = createAssistantPanel(assistantHost, close, () => {}, panel, {
           onEvent() {}, onReady() {}, onDisconnected() {}, say: () => request("say"),
-        }, runtimeInfo, {
-          codex: preference("codex"), "claude-code": preference("claude-code"),
-        }, {
+        }, runtimeInfo, Object.fromEntries(
+          usageProviders.map(provider => [provider, preference(provider)]),
+        ) as Record<UsageProvider, ReturnType<typeof preference>>, {
           ...preference("music"), get unavailable() { return settings.musicUnavailable; },
         }, {
           wardrobe: wardrobe.root,

@@ -3,7 +3,7 @@ import type { PetState } from "@maneki-pet/core";
 import type { AssistantTarget } from "./assistant-panel.js";
 import type { PanelChange } from "./assistant-connection.js";
 import type { SessionTarget } from "./session-return.js";
-import type { UsageProvider } from "./usage-alerts.js";
+import type { UsageProvider } from "@maneki-pet/core";
 
 export interface PanelRequest {
   target: AssistantTarget;

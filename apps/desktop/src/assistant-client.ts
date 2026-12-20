@@ -6,9 +6,12 @@ import type {
   ObservationHost,
   CompanionPreferences,
   AgentUsageView,
+  ApiUsageProvider,
+  UsageProvider,
+  UsageProviderConfigSummary,
+  UsageRegion,
 } from "@maneki-pet/core";
 import { readBounded } from "./bounded-fetch.js";
-import type { UsageProvider } from "./usage-alerts.js";
 
 export interface AssistantSettingsView {
   version: number;
@@ -39,7 +42,43 @@ export class AssistantClientError extends Error {
 const base = "http://127.0.0.1:18100/v1";
 export function readUsage(token: string, provider: UsageProvider, refresh: boolean): Promise<AgentUsageView> {
   const path = `/usage/${provider}`;
-  return provider === "codex" && refresh ? localCall(token, `${path}/refresh`, undefined, "POST") : localCall(token, path);
+  return provider !== "claude-code" && refresh ? localCall(token, `${path}/refresh`, undefined, "POST") : localCall(token, path);
+}
+
+export async function listUsageProviders(
+  token: string,
+  signal?: AbortSignal,
+): Promise<UsageProviderConfigSummary[]> {
+  try {
+    const res = await localCall<{ providers: UsageProviderConfigSummary[] }>(
+      token,
+      "/usage/providers",
+      undefined,
+      "GET",
+      signal ? { signal, timeoutMs: 3000 } : undefined,
+    );
+    return Array.isArray(res.providers) ? res.providers : [];
+  } catch (error) {
+    if (error instanceof AssistantClientError && error.status === 404) return [];
+    throw error;
+  }
+}
+
+export async function saveUsageProviderConfig(
+  token: string,
+  provider: ApiUsageProvider,
+  patch: { apiKey?: string; region?: UsageRegion; targetBalance?: number | null },
+): Promise<UsageProviderConfigSummary> {
+  const res = await localCall<{ config: UsageProviderConfigSummary }>(token, `/usage/${provider}/config`, patch, "PUT");
+  return res.config;
+}
+
+export async function deleteUsageProviderConfig(
+  token: string,
+  provider: ApiUsageProvider,
+): Promise<UsageProviderConfigSummary> {
+  const res = await localCall<{ config: UsageProviderConfigSummary }>(token, `/usage/${provider}/config`, undefined, "DELETE");
+  return res.config;
 }
 
 let savedToken: string | undefined;

@@ -1,14 +1,28 @@
-import type { AgentUsageView, AgentUsageWindow } from "@maneki-pet/core";
+import {
+  usageProviders,
+  type AgentUsageView,
+  type AgentUsageWindow,
+  type UsageProvider,
+} from "@maneki-pet/core";
+
+export { usageProviders, type UsageProvider };
 
 const freshnessMs = 2 * 60_000;
 const displayRetryMs = 6_500;
-export type UsageProvider = "codex" | "claude-code";
+const balanceCooldownMs = 12 * 60 * 60_000;
 export const lowUsageThreshold = 10;
-const alertConfig = {
+
+const alertConfig: Record<UsageProvider, { storageKey: string; intervalMs: number }> = {
   codex: { storageKey: "maneki.codexUsageAlerts", intervalMs: 10 * 60_000 },
   "claude-code": { storageKey: "maneki.claudeCodeUsageAlerts", intervalMs: 30_000 },
-} satisfies Record<UsageProvider, { storageKey: string; intervalMs: number }>;
-export type UsageAlertWindow = AgentUsageWindow & { resetsAt: number };
+  antigravity: { storageKey: "maneki.antigravityUsageAlerts", intervalMs: 10 * 60_000 },
+  "kimi-code": { storageKey: "maneki.kimiCodeUsageAlerts", intervalMs: 10 * 60_000 },
+  glm: { storageKey: "maneki.glmUsageAlerts", intervalMs: 10 * 60_000 },
+  deepseek: { storageKey: "maneki.deepseekUsageAlerts", intervalMs: 10 * 60_000 },
+  openrouter: { storageKey: "maneki.openrouterUsageAlerts", intervalMs: 10 * 60_000 },
+};
+
+export type UsageAlertWindow = AgentUsageWindow & { resetsAt: number | null };
 export interface UsageNotice {
   provider: UsageProvider;
   windows: UsageAlertWindow[];
@@ -31,7 +45,7 @@ export class UsageAlerts {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private displayRetry: ReturnType<typeof setTimeout> | undefined;
   private readonly shown: Map<string, number>;
-  private readonly config: typeof alertConfig[UsageProvider];
+  private readonly config: { storageKey: string; intervalMs: number };
 
   constructor(private readonly provider: UsageProvider, private readonly options: UsageAlertOptions) {
     this.config = alertConfig[provider];
@@ -103,18 +117,23 @@ export class UsageAlerts {
     if (view.status !== "ready" || !snapshot || snapshot.observedAt > now || now - snapshot.observedAt >= freshnessMs) return;
     for (const [key, reset] of this.shown) if (reset <= now) this.shown.delete(key);
 
-    const candidates = new Map<string, UsageAlertWindow>();
+    const candidates = new Map<string, { window: UsageAlertWindow; receiptUntil: number }>();
     for (const window of snapshot.windows) {
-      if (window.usedPercent < 100 - lowUsageThreshold || window.resetsAt === null || window.resetsAt <= now) continue;
-      const key = `${window.durationMinutes}:${window.resetsAt}`;
-      if (this.shown.has(key) || (candidates.get(key)?.usedPercent ?? 0) >= window.usedPercent) continue;
-      candidates.set(key, { ...window, resetsAt: window.resetsAt });
+      if (window.usedPercent < 100 - lowUsageThreshold) continue;
+      const isBalanceWindow = window.resetsAt === null && Boolean(window.valueText);
+      if (!isBalanceWindow && (window.resetsAt === null || window.resetsAt <= now)) continue;
+      const receiptUntil = window.resetsAt ?? (now + balanceCooldownMs);
+      const id = window.label ?? String(window.durationMinutes);
+      const key = `${id}:${window.resetsAt ?? "balance"}`;
+      if (this.shown.has(key) || (candidates.get(key)?.window.usedPercent ?? 0) >= window.usedPercent) continue;
+      candidates.set(key, { window: { ...window, resetsAt: window.resetsAt }, receiptUntil });
     }
     if (!candidates.size) return;
-    const windows = [...candidates.values()].sort((a, b) => b.usedPercent - a.usedPercent);
-    const expiresAt = Math.min(snapshot.observedAt + freshnessMs, ...windows.map(window => window.resetsAt));
+    const windows = [...candidates.values()].map(item => item.window).sort((a, b) => b.usedPercent - a.usedPercent);
+    const resetBounds = windows.map(w => w.resetsAt).filter((v): v is number => v !== null);
+    const expiresAt = Math.min(snapshot.observedAt + freshnessMs, ...resetBounds);
     if (!this.options.show({ provider: this.provider, windows, expiresAt })) return "blocked";
-    for (const [key, window] of candidates) this.shown.set(key, window.resetsAt);
+    for (const [key, entry] of candidates) this.shown.set(key, entry.receiptUntil);
     this.writeLocal(`${this.config.storageKey}.shown`, [...this.shown].slice(-16));
     return undefined;
   }

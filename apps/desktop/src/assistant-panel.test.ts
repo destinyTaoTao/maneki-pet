@@ -21,7 +21,20 @@ vi.mock("./assistant-client.js", async (original) => ({
   ...(await original<typeof import("./assistant-client.js")>()),
   assistantToken: credential, assistantCall: call, localCall: local,
   readUsage: (token: string, provider: string, refresh: boolean) => local(token,
-    refresh ? `/usage/${provider}/refresh` : `/usage/${provider}`, undefined, refresh ? "POST" : "GET"),
+    provider !== "claude-code" && refresh ? `/usage/${provider}/refresh` : `/usage/${provider}`,
+    undefined, provider !== "claude-code" && refresh ? "POST" : "GET"),
+  listUsageProviders: async (token: string) => {
+    const res = await local(token, "/usage/providers", undefined, "GET") as { providers?: unknown[] } | undefined;
+    return Array.isArray(res?.providers) ? res.providers : [];
+  },
+  saveUsageProviderConfig: async (token: string, provider: string, patch: unknown) => {
+    const res = await local(token, `/usage/${provider}/config`, patch, "PUT") as { config: unknown };
+    return res.config;
+  },
+  deleteUsageProviderConfig: async (token: string, provider: string) => {
+    const res = await local(token, `/usage/${provider}/config`, undefined, "DELETE") as { config: unknown };
+    return res.config;
+  },
 }));
 vi.mock("./runtime-client.js", () => ({
   connectEvents: vi.fn(),
@@ -121,7 +134,7 @@ it("按需并行查看额度，收起后中止读取，旧结果不能覆盖新�
   expect(access).not.toHaveBeenCalled();
   const first = summary.open();
   await vi.waitFor(() => expect(text()).toContain(t.briefNone));
-  expect(read.mock.calls.map(call => call[1])).toEqual(["codex", "claude-code"]);
+  expect(read.mock.calls.map(call => call[1])).toEqual(["codex", "claude-code", "antigravity"]);
   expect(text()).toContain(t.briefLoading);
   summary.close();
   expect(read.mock.calls[1]![2].aborted).toBe(true);
@@ -147,12 +160,13 @@ it("展开中跨过重置点会退为上次用量，不额外请求，关闭后�
       observedAt: now, windows: [{ usedPercent: 94, durationMinutes: 300, resetsAt: now + 1000 }],
     } }));
     const summary = createUsageSummary({ access: async () => "test", read, clients: vi.fn(), details: vi.fn(), back: vi.fn() });
-    const states = () => (summary.root as unknown as PanelNode).children.slice(1).map(node => node.dataset.usage);
+    const states = () => (summary.root as unknown as PanelNode).children
+      .slice(1).filter(node => !node.hidden).map(node => node.dataset.usage);
     await summary.open();
-    expect(states()).toEqual(["low", "low"]);
+    expect(states()).toEqual(["low", "low", "low"]);
     vi.advanceTimersByTime(1000);
-    expect(states()).toEqual(["old", "old"]);
-    expect(read).toHaveBeenCalledTimes(2);
+    expect(states()).toEqual(["old", "old", "old"]);
+    expect(read).toHaveBeenCalledTimes(3);
     await summary.open();
     summary.close();
     expect(vi.getTimerCount()).toBe(0);
@@ -434,8 +448,11 @@ it("主动打开用量后才查询，刷新失败保留上次读数并可返回�
     { durationMinutes: 10_080, usedPercent: 100, resetsAt: observedAt - 60_000 },
   ] };
   local.mockImplementation(async (_token, path, _body, method) => {
+    if (path === "/usage/providers" && method === "GET") return { providers: [] };
     if (path === "/usage/codex" && method === "GET") return { status: "ready", snapshot: data };
     if (path === "/usage/claude-code" && method === "GET") return { status: "unavailable", snapshot: null };
+    if (path === "/usage/antigravity" && method === "GET") return { status: "idle", snapshot: null };
+    if (path === "/usage/antigravity/refresh" && method === "POST") return { status: "unavailable", reason: "not_installed", snapshot: null };
     if (path === "/usage/codex/refresh" && method === "POST") throw new Error("disconnected");
     throw new Error(`unexpected request ${path}`);
   });
@@ -460,21 +477,32 @@ it("主动打开用量后才查询，刷新失败保留上次读数并可返回�
 
     await panel.open("usage");
     expect(local.mock.calls.map(([, path]) => path)).toEqual([
-      "/usage/codex", "/usage/claude-code", "/usage/codex/refresh",
-      "/usage/codex", "/usage/claude-code", "/usage/codex/refresh",
+      "/usage/providers", "/usage/codex", "/usage/claude-code", "/usage/antigravity",
+      "/usage/codex/refresh", "/usage/antigravity/refresh",
+      "/usage/providers", "/usage/codex", "/usage/claude-code", "/usage/antigravity",
+      "/usage/codex/refresh", "/usage/antigravity/refresh",
     ]);
   } finally {
     panel.dispose();
   }
 });
 
-it("额度总览分开渲染两个来源，切换明细复用读数，手动刷新只查当前来源", async () => {
+it("额度总览分开渲染三个本机来源，切换明细复用读数，手动刷新只查当前来源", async () => {
   const codex = pendingResult();
   const ready = (usedPercent: number) => ({ status: "ready", snapshot: { observedAt: Date.now(), windows: [
     { durationMinutes: 300, usedPercent, resetsAt: Date.now() + 60_000 },
   ] } });
-  local.mockImplementation(async (_token, path) => path === "/usage/claude-code" ? ready(92)
-    : path === "/usage/codex" ? { status: "idle", snapshot: null } : codex.promise);
+  local.mockImplementation(async (_token, path) => {
+    if (path === "/usage/providers") return { providers: [] };
+    if (path === "/usage/claude-code") return ready(92);
+    if (path === "/usage/antigravity") return { status: "idle", snapshot: null };
+    if (path === "/usage/antigravity/refresh") return {
+      status: "ready", plan: "Google AI Pro", sourceTag: "agy CLI",
+      snapshot: { observedAt: Date.now(), windows: [{ durationMinutes: 300, usedPercent: 20, resetsAt: Date.now() + 60_000, label: "Gemini · 5 小时" }] },
+    };
+    if (path === "/usage/codex") return { status: "idle", snapshot: null };
+    return codex.promise;
+  });
   const { host, panel } = setup();
   const find = (text: string) => host.all().find(node => node.textContent === text)!;
   const sections = () => host.all().filter(node => node.className === "agent-usage" && !node.hidden);
@@ -482,34 +510,39 @@ it("额度总览分开渲染两个来源，切换明细复用读数，手动刷�
     const opening = panel.open("usage");
     await vi.waitFor(() => expect(find("剩余 8%")).toBeDefined());
     expect(find("总览").attributes["aria-pressed"]).toBe("true");
-    expect(sections().map(node => node.attributes["aria-label"])).toEqual(["Codex", "Claude Code"]);
+    expect(sections().map(node => node.attributes["aria-label"])).toEqual(["Codex", "Claude Code", "Antigravity"]);
     expect(find("正在读取 Codex 额度…")).toBeDefined();
     expect(sections()[1]?.contains(find("额度告急"))).toBe(true);
+    expect(sections()[2]?.contains(find("Gemini · 5 小时"))).toBe(true);
+    expect(sections()[2]?.contains(find("Google AI Pro"))).toBe(true);
     codex.resolve(ready(33));
     await opening;
     expect(sections()[0]?.contains(find("剩余 67%"))).toBe(true);
     host.all().find(node => node.textContent === "Claude Code" && node.attributes["aria-pressed"] === "false")!.dispatchEvent(new Event("click"));
     expect(sections().map(node => node.attributes["aria-label"])).toEqual(["Claude Code"]);
-    expect(local).toHaveBeenCalledTimes(3);
+    const beforeRefresh = local.mock.calls.length;
     find("刷新额度").dispatchEvent(new Event("click"));
-    await vi.waitFor(() => expect(local).toHaveBeenCalledTimes(4));
+    await vi.waitFor(() => expect(local.mock.calls.slice(beforeRefresh).map(([, path]) => path)).toContain("/usage/claude-code"));
     expect(local.mock.calls.at(-1)?.[1]).toBe("/usage/claude-code");
     panel.close();
+    const beforeCodex = local.mock.calls.length;
     await panel.open("codex-usage");
     expect(sections().map(node => node.attributes["aria-label"])).toEqual(["Codex"]);
-    expect(local.mock.calls.slice(4).map(([, path]) => path)).toEqual(["/usage/codex", "/usage/codex/refresh"]);
+    expect(local.mock.calls.slice(beforeCodex).map(([, path]) => path)).toEqual(["/usage/codex", "/usage/codex/refresh"]);
   } finally { panel.dispose(); }
 });
 
 it("总览仅提供接入引导，在 Claude 明细中显示命令，离开后不再发起 Codex 刷新", async () => {
   const codex = pendingResult();
-  local.mockImplementation(async (_token, path) => path === "/usage/codex" ? codex.promise
+  local.mockImplementation(async (_token, path) => path === "/usage/providers" ? { providers: [] }
+    : path === "/usage/codex" ? codex.promise
     : path === "/clients" ? { clients: [] } : { status: "idle", snapshot: null });
   const { host, panel } = setup();
   try {
     const opening = panel.open("usage");
-    const details = host.all().find(node => node.textContent === "查看接入方式")!;
-    const setupPanel = host.all().find(node => node.className === "agent-usage-setup")!;
+    const claudeCard = host.all().find(node => node.dataset.provider === "claude-code")!;
+    const details = claudeCard.all().find(node => node.textContent === "查看接入方式")!;
+    const setupPanel = claudeCard.all().find(node => node.className === "agent-usage-setup")!;
     await vi.waitFor(() => expect(details.hidden).toBe(false));
     expect(setupPanel.hidden).toBe(true);
     details.dispatchEvent(new Event("click"));
@@ -518,7 +551,51 @@ it("总览仅提供接入引导，在 Claude 明细中显示命令，离开后�
     expect(document.activeElement).toHaveProperty("textContent", "Claude Code");
     codex.resolve({ status: "idle", snapshot: null });
     await opening;
-    expect(local.mock.calls.map(([, path]) => path)).toEqual(["/usage/codex", "/usage/claude-code", "/clients"]);
+    expect(local.mock.calls.map(([, path]) => path)).not.toContain("/usage/codex/refresh");
+    expect(local.mock.calls.map(([, path]) => path)).toContain("/clients");
+  } finally { panel.dispose(); }
+});
+
+it("支持通过官方 API 密钥配置更多订阅平台，保存后自动刷新并在总览可见", async () => {
+  let kimiConfigured = false;
+  local.mockImplementation(async (_token, path, body, method) => {
+    if (path === "/usage/providers") {
+      return { providers: [{ provider: "kimi-code", configured: kimiConfigured, ...(kimiConfigured ? { region: "cn" } : {}) }] };
+    }
+    if (path === "/usage/kimi-code/config" && method === "PUT") {
+      expect(body).toEqual({ apiKey: "sk-kimi-12345678", region: "cn" });
+      kimiConfigured = true;
+      return { config: { provider: "kimi-code", configured: true, region: "cn" } };
+    }
+    if (path === "/usage/kimi-code/config" && method === "DELETE") {
+      kimiConfigured = false;
+      return { config: { provider: "kimi-code", configured: false } };
+    }
+    if (path === "/usage/kimi-code" || path === "/usage/kimi-code/refresh") {
+      return kimiConfigured
+        ? { status: "ready", plan: "Pro", sourceTag: "kimi.com", snapshot: { observedAt: Date.now(), windows: [{ durationMinutes: 300, usedPercent: 30, resetsAt: Date.now() + 60_000 }] } }
+        : { status: "idle", reason: "not_configured", snapshot: null };
+    }
+    if (path === "/clients") return { clients: [] };
+    return { status: "idle", snapshot: null };
+  });
+  const { host, panel } = setup();
+  try {
+    await panel.open("usage");
+    const addKimi = host.all().find(node => node.textContent === "+ Kimi Code")!;
+    expect(addKimi.hidden).toBe(false);
+    addKimi.dispatchEvent(new Event("click"));
+    const kimiCard = host.all().find(node => node.dataset.provider === "kimi-code")!;
+    await vi.waitFor(() => expect(kimiCard.hidden).toBe(false));
+    const form = kimiCard.all().find(node => node.className === "usage-api-config")!;
+    expect(form.hidden).toBe(false);
+    const keyInput = form.all().find(node => (node as unknown as { type?: string }).type === "password")!;
+    keyInput.value = "sk-kimi-12345678";
+    form.all().find(node => node.textContent === "国内站")!.dispatchEvent(new Event("click"));
+    form.requestSubmit();
+    await vi.waitFor(() => expect(kimiCard.all().some(node => node.textContent === "剩余 70%")).toBe(true));
+    expect(kimiCard.all().some(node => node.textContent === "Pro")).toBe(true);
+    expect(keyInput.value).toBe("");
   } finally { panel.dispose(); }
 });
 

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
-  assistantCall, localCall, readUsage, AssistantClientError,
+  assistantCall, deleteUsageProviderConfig, listUsageProviders, localCall, readUsage,
+  saveUsageProviderConfig, AssistantClientError,
   type AssistantSettingsView, type AssistantSnapshot, type PairedClient,
 } from "./assistant-client.js";
 import { assistantText as t } from "./assistant-text.js";
@@ -13,7 +14,7 @@ import {
   canFocusHostWindow, canReturnToCodex, findCurrentSession,
   isCodexSession, sessionTarget, type SessionTarget,
 } from "./session-return.js";
-import { observationHostLabel, sessionPhaseText } from "@maneki-pet/core";
+import { observationHostLabel, sessionPhaseText, usageProviders } from "@maneki-pet/core";
 import { button, el, syncChildren } from "./panel-elements.js";
 import type { MotionPreference } from "./desktop-motion.js";
 import { hasDesktopScene } from "./desktop-scene.js";
@@ -30,7 +31,21 @@ import "./pet-settings.css";
 
 type Tab = "sessions" | "settings";
 type View = Tab | "usage";
-export type AssistantTarget = View | "codex-usage" | "claude-usage";
+export type AssistantTarget =
+  | View
+  | "codex-usage"
+  | "claude-usage"
+  | `${UsageProvider}-usage`;
+
+function usageTargetProvider(target: AssistantTarget): UsageProvider | "overview" | undefined {
+  if (target === "usage") return "overview";
+  if (target === "claude-usage") return "claude-code";
+  if (target.endsWith("-usage")) {
+    const candidate = target.slice(0, -"-usage".length);
+    if ((usageProviders as readonly string[]).includes(candidate)) return candidate as UsageProvider;
+  }
+  return undefined;
+}
 interface SessionControls {
   card: HTMLElement;
   signature: string;
@@ -68,7 +83,7 @@ export function createAssistantPanel(
   appearance: HTMLElement,
   companion: CompanionDisplay,
   runtimeInfo?: HTMLElement,
-  usageAlerts?: Record<UsageProvider, UsageAlertSettings>,
+  usageAlerts?: Partial<Record<UsageProvider, UsageAlertSettings>>,
   music?: Pick<MusicDance, "isEnabled" | "setEnabled" | "unavailable">,
   pet?: { wardrobe: HTMLElement; stopPreview(): void; onLayout?(compact: boolean): void; standalone?: boolean; travel?: MotionPreference },
   events?: AssistantFeed,
@@ -176,6 +191,21 @@ export function createAssistantPanel(
       return readUsage(connection.token, provider, refresh);
     },
     listClients: async () => (await localCall<{ clients: PairedClient[] }>(connection.token!, "/clients")).clients,
+    listConfigs: async () => {
+      await connect(true);
+      if (!connection.token) return [];
+      return listUsageProviders(connection.token);
+    },
+    saveConfig: async (provider, patch) => {
+      await connect(true);
+      if (!connection.token) throw new AssistantClientError("assistant_credential_pairing_required");
+      return saveUsageProviderConfig(connection.token, provider, patch);
+    },
+    deleteConfig: async (provider) => {
+      await connect(true);
+      if (!connection.token) throw new AssistantClientError("assistant_credential_pairing_required");
+      return deleteUsageProviderConfig(connection.token, provider);
+    },
     returnToBoard: () => {
       selectTab("sessions");
       openUsage.focus();
@@ -947,10 +977,10 @@ export function createAssistantPanel(
         if (!host.hidden) renderSessions();
       });
       appearance.hidden = false;
-      if (target === "usage" || target === "codex-usage" || target === "claude-usage") {
-        // 快捷菜单可能是首次打开助手，接上会话和提醒的实时更新。
-        const provider = target === "usage" ? "overview" : target === "codex-usage" ? "codex" : "claude-code";
-        const reading = showUsage(provider);
+      const usageTarget = usageTargetProvider(target);
+      if (usageTarget) {
+        // 快捷菜单可能是首次打开助手，接上会话实时更新。
+        const reading = showUsage(usageTarget);
         void perform(async () => {
           await connect(true);
           await refresh();
@@ -958,7 +988,7 @@ export function createAssistantPanel(
         await reading;
         return;
       }
-      selectTab(target);
+      selectTab(target as View);
       if (target === "settings") selectCategory("home");
       close.focus();
       await perform(async () => {

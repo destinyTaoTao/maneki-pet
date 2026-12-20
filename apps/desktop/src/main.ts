@@ -1,5 +1,6 @@
 import { CompanionPowerGuard } from "./companion-power.js";
 import {
+  isUsageProvider,
   observationHostLabel,
   observationHosts,
   type ObservationHost,
@@ -7,6 +8,7 @@ import {
   petStates,
   type PetState,
   type ValidatedPetPack, type RoutineView,
+  usageProviders,
 } from "@maneki-pet/core";
 
 import { invoke } from "@tauri-apps/api/core";
@@ -21,7 +23,7 @@ import { createMotionPicker } from "./pet-motion.js";
 import { createPetWardrobe, petPortrait, petVariantForPack, preferredPackOrder } from "./pet-wardrobe.js";
 import { assistantText } from "./assistant-text.js";
 import { createUsageSummary } from "./usage-summary.js";
-import { AssistantClientError, assistantToken, localCall, type PairedClient, readUsage } from "./assistant-client.js";
+import { AssistantClientError, assistantToken, listUsageProviders, localCall, type PairedClient, readUsage } from "./assistant-client.js";
 import { UsageAlerts, type UsageProvider } from "./usage-alerts.js";
 import { PetPlayer } from "./player.js";
 import { DesktopMotion } from "./desktop-motion.js";
@@ -126,9 +128,10 @@ const usageSummary = createUsageSummary({
   read: (token, provider, signal) => localCall(token, `/usage/${provider}`, undefined, "GET", { signal, timeoutMs: 3000 }),
   clients: async (token, signal) =>
     (await localCall<{ clients: PairedClient[] }>(token, "/clients", undefined, "GET", { signal, timeoutMs: 3000 })).clients,
+  providers: (token, signal) => listUsageProviders(token, signal),
   back: backToQuickMenu,
   details(provider) {
-    const view = !provider ? "usage" : provider === "codex" ? "codex-usage" : "claude-usage";
+    const view: AssistantTarget = !provider ? "usage" : provider === "claude-code" ? "claude-usage" : `${provider}-usage`;
     void openAssistant(view).catch(() => showBubble(uiText.runtimeUnavailable));
   },
 });
@@ -157,17 +160,16 @@ function createUsageAlerts(provider: UsageProvider): UsageAlerts {
       const id = crypto.randomUUID();
       return companionBubble?.showUsage(id, notice, target => {
         companionBubble?.dismiss(id);
-        const view = target === "overview" ? "usage" : target === "codex" ? "codex-usage" : "claude-usage";
+        const view: AssistantTarget = target === "overview" ? "usage" : target === "claude-code" ? "claude-usage" : `${target}-usage`;
         void openAssistant(view).catch(() => showBubble(uiText.runtimeUnavailable));
       }) ?? false;
     },
     hide: () => companionBubble?.dropUsage(provider),
   });
 }
-const usageAlerts = isTauriRuntime() ? {
-  codex: createUsageAlerts("codex"),
-  "claude-code": createUsageAlerts("claude-code"),
-} : undefined;
+const usageAlerts = isTauriRuntime()
+  ? Object.fromEntries(usageProviders.map(provider => [provider, createUsageAlerts(provider)])) as Record<UsageProvider, UsageAlerts>
+  : undefined;
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const music = isTauriRuntime() ? new MusicDance({
   storage: localStorage,
@@ -378,8 +380,9 @@ const panelWindow = createPanelWindow({
     packs: Array.from(packs, ([id, { pack }]) => ({ id, name: pack.name, actions: pack.actions.map(a => a.id) })),
     failed: failedPacks,
     enabled: {
-      codex: usageAlerts?.codex.isEnabled() ?? false,
-      "claude-code": usageAlerts?.["claude-code"].isEnabled() ?? false,
+      ...(Object.fromEntries(
+        usageProviders.map(provider => [provider, usageAlerts?.[provider].isEnabled() ?? false]),
+      ) as Record<UsageProvider, boolean>),
       music: music?.isEnabled() ?? false,
     },
     musicUnavailable: music?.unavailable ?? false,
@@ -407,7 +410,7 @@ const panelWindow = createPanelWindow({
   setting(name, enabled) {
     if (typeof enabled !== "boolean") return;
     if (name === "music") music?.setEnabled(enabled);
-    else if (name === "codex" || name === "claude-code") usageAlerts?.[name].setEnabled(enabled);
+    else if (isUsageProvider(name)) usageAlerts?.[name].setEnabled(enabled);
     panelWindow.sync();
   },
   shown: compact => { app.dataset.panelCompact = String(compact); },

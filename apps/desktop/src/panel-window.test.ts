@@ -4,7 +4,12 @@ import type { FromPanel, PanelSettings, ToPanel } from "./panel-protocol.js";
 import { AssistantClientError } from "./assistant-client.js";
 
 const settings: PanelSettings = {
-  selected: null, packs: [], failed: [], enabled: { codex: false, "claude-code": false, music: false },
+  selected: null, packs: [], failed: [],
+  enabled: {
+    codex: false, "claude-code": false, antigravity: false,
+    "kimi-code": false, glm: false, deepseek: false, openrouter: false,
+    music: false,
+  },
   musicUnavailable: false, companion: null, runtime: { state: "", dnd: "", limits: "" },
 };
 async function settle() {
