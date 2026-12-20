@@ -225,19 +225,21 @@ stdio 桥读取 `MANEKI_RUNTIME_URL`（缺省 `http://127.0.0.1:18100`）与 `MA
 
 ## 8. Agent 订阅额度
 
-- Windows 桌宠的快捷菜单和守夜看板提供「查看用量」。默认总览同时读取 Codex 与 Claude Code，分开呈现各自的可用窗口、剩余比例、重置时间和最近更新时间。一个来源慢、过期或失败不阻塞另一个。按来源查看明细与设置提醒，单来源提醒直达相应来源且只读取该来源，多来源合并提醒打开总览。Codex 按本机 CLI 当前登录环境先读缓存再刷新，Claude Code 只读最近上报，不合并不同来源的百分比，不推测其他 Agent 或其他账号的额度。会话数不影响窗口数量。
-- 仅有 `desktop` 权限的客户端可以调用 `GET /v1/usage/codex` 读取缓存、`POST /v1/usage/codex/refresh` 请求刷新。响应包含 `status`（`idle | ready | unavailable`）和 `snapshot`（`null` 或 `{ observedAt, windows }`）。窗口为 `{ durationMinutes, usedPercent, resetsAt }`，时间戳统一为 UTC 毫秒，缺失的时长或重置时间为 `null`。查询失败可返回上次快照，界面标示为旧数据；已过重置时间的窗口也视为旧数据。
-- Runtime 短时调用本机 Codex CLI 的 App Server `account/rateLimits/read`，采用响应中的 Codex 主额度窗口。由 CLI 管理登录。Maneki 不读取账号凭证文件、不向桌面传账号身份，额度快照只保存在内存中。采集有超时、并发合并和最短刷新间隔。字段缺失或未登录时显示暂无数据。
-- 「用量告急时提醒」默认关闭，在用量卡片中开启。桌宠可见、Runtime 已连接并同步当前状态、勿扰关闭且没有待答或桌宠交互时，桌面使用既有刷新接口，最多每 10 分钟检查一次。连接后的状态同步失败会退避重试，断线或对应的新事件会使旧请求失效。手动刷新独立可用，后台检查不会连接新的账号或创建桌面配对。
-- 仅对两分钟内成功观测、尚未重置且剩余不超过 10% 的窗口显示短气泡。气泡可打开用量卡片，系统提醒、待答和用户操作优先。同一窗口只提醒一次，桌面本地按窗口时长与重置时间保存已提示记录，过期记录可丢弃。刷新失败、缺少重置时间、隐藏桌宠或开启勿扰时不主动展示。
-
-- 告急提示以宿主和窗口分别去重。同次读取中多个未提示窗口合为一条，两个来源在短时间内同时告急时共用气泡，点击进入用量总览。只有一个来源时直达该来源。不得为合并增加采集次数或长时间等待另一个来源。气泡实际显示成功后才计入去重；展示期间不得超出最近重置时间、读数新鲜度或默认展示时长。新等待、提醒、勿扰和用户操作优先，自动碎碎念应在额度气泡展示时让位，主动「来一句」仍为用户交互。
-- Claude Code 通过用户明确接入的终端 `statusLine` 提供 `rate_limits.five_hour` 和 `rate_limits.seven_day`。不读登录凭证、会话日志或 API 网关账单。短时 CLI `maneki claude-usage` 从 stdin 提取窗口时长、已用比例与重置时间，其他字段留在宿主。`POST /v1/usage/claude-code/report` 仅允许已配对的 `claude-code-usage` 客户端以 `observe` 权限提交 `{ windows }`。撤销上报客户端时清除它留下的快照。窗口字段与 Codex 一致，只接受 300 和 10080 分钟的独立窗口。
-- `GET /v1/usage/claude-code` 仅供 `desktop` 权限读取。沿用 Codex 的响应格式，Runtime 在内存中保存最新有效样本，由 Runtime 记录接收时间。无窗口时继续等待宿主上报。打开用量页和手动刷新只读取缓存。Claude 提醒启用后，每 30 秒最多轮询一次本机缓存，沿用可见性、勿扰、待答优先、10% 阈值和新鲜度判断。两个宿主独立选择是否提醒，按宿主隔离去重。
+- Windows 桌宠的快捷菜单和守夜看板提供「查看用量」，支持多平台并列展示，一个来源慢、过期或失败不阻塞另一个。单来源告急提醒直达相应来源，多来源合并提醒打开总览。支持两类官方受控来源：
+  - **本机 CLI / 宿主官方通道（免填密钥）**：`codex`（Codex CLI App Server）、`claude-code`（终端 `statusLine` 推送）、`antigravity`（Google Antigravity CLI `agy usage --json`，旧版回退 `agy -p /usage --output-format json`）。
+  - **用户显式配置 API 密钥的官方平台（默认关闭、无密钥不联网）**：`kimi-code`（Kimi Code 会员额度）、`glm`（智谱 GLM / Z.ai Coding Plan 额度）、`deepseek`（DeepSeek 开放平台余额）、`openrouter`（OpenRouter 密钥额度与日/月消费）。
+- 仅有 `desktop` 权限的客户端可以调用 `GET /v1/usage/providers` 读取配置摘要（仅返回是否已配置、区域与目标额度，绝不返回明文密钥）、`GET /v1/usage/:provider` 读取内存缓存、`POST /v1/usage/:provider/refresh` 请求刷新（`codex`、`antigravity` 及四个 API 平台），以及对 API 平台调用 `PUT/DELETE /v1/usage/:provider/config` 保存或清除配置。响应统一带 `Cache-Control: no-store`，结构包含 `status`（`idle | ready | unavailable`）、可选 `reason`（`not_installed | auth_required | not_configured | invalid_key | rate_limited | network_error`）、可选 `plan` / `sourceTag` 与 `snapshot`（`null` 或 `{ observedAt, windows }`）。窗口为 `{ durationMinutes, usedPercent, resetsAt, label?, valueText?, detail? }`，时间戳统一为 UTC 毫秒，缺失的时长或重置时间为 `null`。查询失败可返回上次快照，界面标示为旧数据；已过重置时间的窗口也视为旧数据。
+- **Codex**：Runtime 短时调用本机 Codex CLI 的 App Server `account/rateLimits/read`，采用响应中的 Codex 主额度窗口。由 CLI 管理登录。Maneki 不读取账号凭证文件、不向桌面传账号身份，额度快照只保存在内存中。采集有超时、并发合并和最短 30 秒刷新间隔。字段缺失或未登录时显示暂无数据。
+- **Antigravity**：Runtime 按 PATH 与默认安装目录（Windows `%LOCALAPPDATA%\agy\bin\agy.exe`、POSIX `~/.local/bin/agy`）定位官方 `agy` 可执行文件，以关闭标准输入、隐藏控制台窗口、12 秒超时和 256 KiB 输出上限的方式调用 `agy usage --json`（旧版回退 `agy -p /usage --output-format json`）。不探测未公开本地端口，不读取应用凭证库。若输出包含 OAuth 登录提示，立即终止子进程并返回 `reason: "auth_required"`，提示用户在终端运行 `agy login`。解析各模型组/周期桶（如 Gemini 与第三方模型的 5 小时/每周窗口），保留池标签 `label`、剩余比例换算的 `usedPercent` 与重置时间（Unix 纪元 `<= 0` 视作尚未起算的 `resetsAt: null`）。具备并发合并与最短 30 秒刷新间隔。
+- **官方 API 密钥平台（`kimi-code` / `glm` / `deepseek` / `openrouter`）**：仅在用户通过桌面设置显式保存密钥后才允许联网查询；密钥与区域/目标余额配置以私有权限（`0o600`）原子写入 Runtime 配置目录 `usage-providers.json`，绝不向前端、日志、事件流或 `/v1/briefing` 暴露原文，更新非密钥参数时保留既有密钥，删除配置立即清除密钥与内存快照。Runtime 仅访问固定官方 HTTPS 端点（`kimi-code`：`api.kimi.com` / `api.kimi.ai`；`glm`：`open.bigmodel.cn` / `api.z.ai`；`deepseek`：`api.deepseek.com`；`openrouter`：`openrouter.ai`），禁止自定义地址、禁止 HTTP 重定向（`redirect: "error"`）、响应上限 64 KiB、8 秒超时、并发合并与最短 30 秒刷新间隔。
+- 「用量告急时提醒」默认关闭，在用量卡片中按来源独立开启。桌宠可见、Runtime 已连接并同步当前状态、勿扰关闭且没有待答或桌宠交互时，桌面使用既有刷新接口低频检查（拉取型来源最多每 10 分钟，Claude Code 缓存每 30 秒）。连接后的状态同步失败会退避重试，断线或对应的新事件会使旧请求失效。手动刷新独立可用，后台检查不会连接新的账号或创建桌面配对。
+- 仅对两分钟内成功观测、尚未重置且剩余不超过 10% 的窗口（或配置了目标余额且余额剩余不超过 10% 的平台）显示短气泡。气泡可打开用量卡片，系统提醒、待答和用户操作优先。同一窗口只提醒一次，桌面本地按窗口标识与重置时间保存已提示记录，过期记录可丢弃。刷新失败、隐藏桌宠或开启勿扰时不主动展示。
+- 告急提示以宿主和窗口分别去重。同次读取中多个未提示窗口合为一条，多个来源在短时间内同时告急时共用气泡，点击进入用量总览。只有一个来源时直达该来源。不得为合并增加采集次数或长时间等待另一个来源。气泡实际显示成功后才计入去重；展示期间不得超出最近重置时间、读数新鲜度或默认展示时长。新等待、提醒、勿扰和用户操作优先，自动碎碎念应在额度气泡展示时让位，主动「来一句」仍为用户交互。
+- **Claude Code** 通过用户明确接入的终端 `statusLine` 提供 `rate_limits.five_hour` 和 `rate_limits.seven_day`。不读登录凭证、会话日志或 API 网关账单。短时 CLI `maneki claude-usage` 从 stdin 提取窗口时长、已用比例与重置时间，其他字段留在宿主。`POST /v1/usage/claude-code/report` 仅允许已配对的 `claude-code-usage` 客户端以 `observe` 权限提交 `{ windows }`。撤销上报客户端时清除它留下的快照。窗口字段与 Codex 一致，只接受 300 和 10080 分钟的独立窗口。
+- `GET /v1/usage/claude-code` 仅供 `desktop` 权限读取。沿用统一响应格式，Runtime 在内存中保存最新有效样本，由 Runtime 记录接收时间。无窗口时继续等待宿主上报。打开用量页和手动刷新只读取缓存。Claude 提醒启用后，每 30 秒最多轮询一次本机缓存，沿用可见性、勿扰、待答优先、10% 阈值和新鲜度判断。各来源独立选择是否提醒，按来源隔离去重。
 - `maneki setup-claude-usage` 独立于会话 Hook 安装。配置支持显式启用、拆除以及输出用于已有状态栏的上报命令。安装保留其他设置并备份原文件，已有状态栏默认保留，用户可显式选择合并。Claude CLI 未提供订阅窗口、终端未运行或快照过期时，用量页保留相应的暂无数据或旧读数提示。
 - 桌面在 Claude 额度为空时按需读取已有 `GET /v1/clients`，区分未授权、额度上报授权已撤销和已配对待上报。授权状态不能证明终端已安装状态栏。手动查看可复制接入命令，后台检查不读取客户端清单。窗口重置后、读数超过 5 分钟或刷新失败时不显示当前告急标记。
-
-- 在宠物旁按需展开轻量额度摘要。只读已有本机缓存和授权状态，按来源显示最紧张窗口的剩余量、重置和读取时间，提示旧数据、待上报、未授权和已撤销。打开详情后沿用现有完整用量页的刷新规则。收起即取消在途读取，不引入额外后台采集。
+- 在宠物旁按需展开轻量额度摘要。只读已有本机缓存、已配置平台摘要和授权状态，显示核心本机来源（Codex、Claude Code、Antigravity）及已配置的 API 平台的最紧张窗口剩余量、重置和读取时间，收起即取消在途读取，不引入额外后台采集。
 
 ## 9. 性能与安全预算
 
