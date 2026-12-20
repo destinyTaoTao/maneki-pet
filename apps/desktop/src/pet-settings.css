@@ -19,7 +19,7 @@
   white-space: nowrap;
 }
 /* 副窗的桌宠中心比主窗高 12px，折算后让气泡与衣柜顶部的留白对齐。 */
-#app[data-panel-compact="true"] .status-bubble { top: 20px; }
+#app[data-panel-compact="true"] .status-bubble { top: 20px; bottom: auto; }
 #app:has(.assistant-panel[data-compact="true"]:not([hidden])) .status-bubble[data-interactive="true"],
 #app[data-panel-compact="true"] .status-bubble[data-interactive="true"] {
   display: flex;

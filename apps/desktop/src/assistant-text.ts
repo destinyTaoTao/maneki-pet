@@ -81,7 +81,7 @@ export const assistantText = {
   briefDetails: "看明细",
   briefLoading: "读取中…",
   briefOld: "上次 · ",
-  briefNone: "暂无额度，点此查看详情",
+  briefNone: "暂无额度",
   briefFailed: "暂时无法读取",
   briefReporter: { waiting: "等待状态栏上报", revoked: "上报授权已撤销", missing: "尚未授权" },
   usageUpdated: (time: string) => `更新于 ${time}`,

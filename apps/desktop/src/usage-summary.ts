@@ -48,6 +48,7 @@ export function usageSummary(view: AgentUsageView, now: number) {
   return {
     amount: (previous ? t.briefOld : "") + label + " · " + amountText,
     when: t.usageUpdated(time(data.observedAt, now)) + " · " + reset,
+    remainingPercent: Math.max(0, Math.min(100, remaining)),
     state: previous ? "old" : 100 - selected.usedPercent <= lowUsageThreshold ? "low" : "current",
     expires: !previous ? expires : undefined,
   };
@@ -60,7 +61,10 @@ export function createUsageSummary(deps: SummaryDeps) {
   root.setAttribute("aria-label", t.briefTitle);
   const header = el("header");
   const back = button(t.shortcutLabels.back, deps.back);
-  header.append(back, el("strong", t.briefTitle), button(t.briefDetails, () => deps.details()));
+  back.className = "usage-summary-back";
+  const more = button(t.briefDetails, () => deps.details());
+  more.className = "usage-summary-details";
+  header.append(back, el("strong", t.briefTitle), more);
   root.append(header);
   root.hidden = true;
   let active: AbortController | undefined;
@@ -68,9 +72,16 @@ export function createUsageSummary(deps: SummaryDeps) {
   function card(provider: UsageProvider) {
     const action = button("", () => deps.details(provider));
     const primary = el("span");
+    primary.className = "usage-summary-value";
+    const track = el("span");
+    track.className = "usage-summary-bar";
+    track.setAttribute("aria-hidden", "true");
+    track.hidden = true;
+    const fill = el("i");
+    track.append(fill);
     const stamp = el("small");
     const name = usageProviderLabel[provider];
-    action.append(el("strong", name), primary, stamp);
+    action.append(el("strong", name), primary, track, stamp);
     action.className = "usage-summary-row";
     action.dataset.provider = provider;
     action.setAttribute("aria-live", "polite");
@@ -78,17 +89,24 @@ export function createUsageSummary(deps: SummaryDeps) {
     if (isApi) action.hidden = true;
     root.append(action);
     let expiry: ReturnType<typeof setTimeout> | undefined;
-    function render(title: string, detail = "", state = "") {
+    function render(title: string, detail = "", state = "", percent?: number) {
       primary.textContent = title;
       stamp.textContent = detail;
       stamp.hidden = !detail;
+      if (percent !== undefined && Number.isFinite(percent)) {
+        track.hidden = false;
+        if (fill.style) fill.style.width = `${Math.max(0, Math.min(100, percent))}%`;
+      } else {
+        track.hidden = true;
+        if (fill.style) fill.style.width = "0%";
+      }
       action.dataset.usage = state;
     }
     function show(data: AgentUsageView) {
       const now = Date.now();
       const value = usageSummary(data, now);
       if (!value) return render(t.briefNone);
-      render(value.amount, value.when, value.state);
+      render(value.amount, value.when, value.state, value.remainingPercent);
       if (value.expires) expiry = setTimeout(() => show(data), Math.max(1, value.expires - now));
     }
     return {
