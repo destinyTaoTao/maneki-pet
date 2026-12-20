@@ -23,6 +23,7 @@ import { routineText } from "./routine-text.js";
 import { createHostConnections } from "./host-connections.js";
 import { createUsagePanel } from "./usage-panel.js";
 import type { UsageAlertSettings } from "./usage-card.js";
+import type { UsageOrderPreference } from "./usage-order.js";
 import type { UsageProvider } from "./usage-alerts.js";
 import { createAssistantSession, type CompanionDisplay } from "./assistant-session.js";
 import type { AssistantFeed, PanelChange } from "./assistant-connection.js";
@@ -85,7 +86,14 @@ export function createAssistantPanel(
   runtimeInfo?: HTMLElement,
   usageAlerts?: Partial<Record<UsageProvider, UsageAlertSettings>>,
   music?: Pick<MusicDance, "isEnabled" | "setEnabled" | "unavailable">,
-  pet?: { wardrobe: HTMLElement; stopPreview(): void; onLayout?(compact: boolean): void; standalone?: boolean; travel?: MotionPreference },
+  pet?: {
+    wardrobe: HTMLElement;
+    stopPreview(): void;
+    onLayout?(compact: boolean): void;
+    standalone?: boolean;
+    travel?: MotionPreference;
+    usageOrder?: UsageOrderPreference;
+  },
   events?: AssistantFeed,
 ) {
   const standalone = pet?.standalone === true;
@@ -210,6 +218,7 @@ export function createAssistantPanel(
       if (!connection.token) throw new AssistantClientError("assistant_credential_pairing_required");
       return deleteUsageProviderConfig(connection.token, provider);
     },
+    ...(pet?.usageOrder && { order: pet.usageOrder }),
     returnToBoard: () => {
       selectTab("sessions");
       openUsage.focus();
@@ -1032,6 +1041,7 @@ export function createAssistantPanel(
     },
     reuse: assistantSession.reuse,
     syncMotionPreference: routine.syncMotion,
+    syncUsageOrder: usage.syncOrder,
     close(): void {
       routine.hide();
       cancelRefresh();

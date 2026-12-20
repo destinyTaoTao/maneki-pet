@@ -23,6 +23,7 @@ import { createMotionPicker } from "./pet-motion.js";
 import { createPetWardrobe, petPortrait, petVariantForPack, preferredPackOrder } from "./pet-wardrobe.js";
 import { assistantText } from "./assistant-text.js";
 import { createUsageSummary } from "./usage-summary.js";
+import { loadUsageOrder, saveUsageOrder, type UsageOrderPreference } from "./usage-order.js";
 import { AssistantClientError, assistantToken, listUsageProviders, localCall, type PairedClient, readUsage } from "./assistant-client.js";
 import { UsageAlerts, type UsageProvider } from "./usage-alerts.js";
 import { PetPlayer } from "./player.js";
@@ -147,12 +148,23 @@ function backToQuickMenu() {
   closeUsageSummary();
   quickUsage.focus();
 }
+let usageOrderState = loadUsageOrder(typeof localStorage === "undefined" ? undefined : localStorage);
+const usageOrder: UsageOrderPreference = {
+  current: () => usageOrderState,
+  setOrder(order) {
+    usageOrderState = saveUsageOrder(order, typeof localStorage === "undefined" ? undefined : localStorage);
+    usageSummary.syncOrder();
+    inline?.syncUsageOrder();
+    panelWindow.sync();
+  },
+};
 const usageSummary = createUsageSummary({
   access: () => assistantToken(false),
   read: (token, provider, signal) => localCall(token, `/usage/${provider}`, undefined, "GET", { signal, timeoutMs: 3000 }),
   clients: async (token, signal) =>
     (await localCall<{ clients: PairedClient[] }>(token, "/clients", undefined, "GET", { signal, timeoutMs: 3000 })).clients,
   providers: (token, signal) => listUsageProviders(token, signal),
+  order: usageOrder,
   back: backToQuickMenu,
   details(provider) {
     const view: AssistantTarget = !provider ? "usage" : provider === "claude-code" ? "claude-usage" : `${provider}-usage`;
@@ -371,7 +383,7 @@ async function openInline({ target, waiting, message }: PanelRequest) {
       inline = createAssistantPanel(assistantHost, closeAssistant, showBubble, panel, {
         onEvent() {}, onReady() {}, onDisconnected() {}, say: sayCompanion,
       }, runtimeInfo, usageAlerts, music, {
-        wardrobe: wardrobe.root, stopPreview: motion.stop, ...(roaming && { travel: roaming }),
+        wardrobe: wardrobe.root, stopPreview: motion.stop, ...(roaming && { travel: roaming }), usageOrder,
         onLayout: compact => layout.request(compact ? "compact" : "panel"),
       }, { requestAccess: assistantSession.ensureConnected });
       inline.setCompanionAvailability(companionAvailability);
@@ -411,6 +423,7 @@ const panelWindow = createPanelWindow({
       music: music?.isEnabled() ?? false,
     },
     musicUnavailable: music?.unavailable ?? false,
+    usageOrder: usageOrder.current(),
     ...(roaming && { motion: roaming.current() }),
     companion: companionAvailability,
     runtime: { state: runtimeStateLine.textContent, limits: runtimeLimitsLine.textContent, dnd: runtimeDndLine.textContent },
@@ -431,6 +444,9 @@ const panelWindow = createPanelWindow({
   motion(mode) {
     roaming?.setMode(mode);
     panelWindow.sync();
+  },
+  usageOrder(order) {
+    usageOrder.setOrder(order);
   },
   setting(name, enabled) {
     if (typeof enabled !== "boolean") return;

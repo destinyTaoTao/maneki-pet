@@ -173,6 +173,76 @@ it("展开中跨过重置点会退为上次用量，不额外请求，关闭后�
   } finally { vi.useRealTimers(); }
 });
 
+it("用量速览与总览看板支持自定义排序并同步持久化", async () => {
+  let savedOrder = ["codex", "claude-code", "antigravity", "kimi-code", "glm", "deepseek", "openrouter"] as const;
+  let current = [...savedOrder];
+  const order = {
+    current: () => current,
+    setOrder(next: readonly string[]) { current = [...next] as typeof current; },
+  };
+  const read = vi.fn(async (): Promise<AgentUsageView> => ({ status: "idle", snapshot: null }));
+  const details = vi.fn();
+  const summary = createUsageSummary({
+    access: async () => "test",
+    read,
+    clients: async () => [],
+    order,
+    details,
+    back: vi.fn(),
+  });
+  const root = summary.root as unknown as PanelNode;
+  await summary.open();
+  const visibleIds = () => root.children.slice(1).filter(n => !n.hidden).map(n => n.dataset.provider);
+  expect(visibleIds()).toEqual(["codex", "claude-code", "antigravity"]);
+
+  // 开启排序后将 Antigravity 上移两位到首位，排序模式下点行不跳转明细。
+  const sortBtn = root.all().find(n => n.className === "usage-summary-sort")!;
+  sortBtn.dispatchEvent(new Event("click"));
+  expect(root.dataset.sorting).toBe("true");
+  root.children[3]!.dispatchEvent(new Event("click"));
+  expect(details).not.toHaveBeenCalled();
+
+  const moveAntigravityUp = () => root.all().find(n => n.attributes["aria-label"] === t.usageMoveUp("Antigravity"))!;
+  moveAntigravityUp().dispatchEvent(new Event("click"));
+  expect(visibleIds()).toEqual(["codex", "antigravity", "claude-code"]);
+  moveAntigravityUp().dispatchEvent(new Event("click"));
+  expect(visibleIds()).toEqual(["antigravity", "codex", "claude-code"]);
+  expect(current.slice(0, 3)).toEqual(["antigravity", "codex", "claude-code"]);
+
+  // 退出排序后点击首行进入 Antigravity 明细。
+  sortBtn.dispatchEvent(new Event("click"));
+  expect(root.dataset.sorting).toBe("false");
+  root.children[1]!.dispatchEvent(new Event("click"));
+  expect(details).toHaveBeenCalledWith("antigravity");
+
+  // 独立看板总览读取同一自定义顺序，调整后同步回速览。
+  local.mockResolvedValue({ status: "idle", snapshot: null });
+  const host = new PanelNode();
+  const panel = createAssistantPanel(
+    host as unknown as HTMLElement,
+    () => undefined,
+    () => undefined,
+    new PanelNode() as unknown as HTMLElement,
+    companion,
+    undefined,
+    undefined,
+    undefined,
+    { wardrobe: new PanelNode() as unknown as HTMLElement, stopPreview: vi.fn(), usageOrder: order },
+  );
+  await panel.open("usage");
+  const stack = host.all().find(n => n.className === "usage-cards-stack")!;
+  const overviewOrder = () => stack.children.filter(n => !n.hidden).map(n => n.dataset.provider);
+  expect(overviewOrder()).toEqual(["antigravity", "codex", "claude-code"]);
+  const panelSort = host.all().find(n => n.className === "usage-sort-toggle")!;
+  panelSort.dispatchEvent(new Event("click"));
+  host.all().find(n => n.attributes["aria-label"] === t.usageMoveUp("Codex"))!.dispatchEvent(new Event("click"));
+  expect(overviewOrder()).toEqual(["codex", "antigravity", "claude-code"]);
+  summary.syncOrder();
+  expect(visibleIds()).toEqual(["codex", "antigravity", "claude-code"]);
+  panel.close();
+  summary.close();
+});
+
 it.each([true, false])("天气刷新失败后以城市本地日期核对缓存，仍属当天 %s", async sameDay => {
   const place = { id: 300, name: "青城", country: "示例", region: "星洲" };
   const forecast = { date: "2026-11-14", updatedAt: Date.now(), low: 3, high: 12, code: 61, precipitation: 70 };

@@ -14,6 +14,12 @@ import type { PairedClient } from "./assistant-client.js";
 import { assistantText as t } from "./assistant-text.js";
 import { button, el } from "./panel-elements.js";
 import { createUsageCard, type UsageAlertSettings } from "./usage-card.js";
+import {
+  moveUsageProvider,
+  normalizeUsageOrder,
+  reorderUsageProvider,
+  type UsageOrderPreference,
+} from "./usage-order.js";
 
 interface UsagePanelOptions {
   read(provider: UsageProvider, refresh: boolean): Promise<AgentUsageView>;
@@ -21,11 +27,12 @@ interface UsagePanelOptions {
   listConfigs?(): Promise<UsageProviderConfigSummary[]>;
   saveConfig?(provider: ApiUsageProvider, patch: { apiKey?: string; region?: UsageRegion; targetBalance?: number | null }): Promise<UsageProviderConfigSummary>;
   deleteConfig?(provider: ApiUsageProvider): Promise<UsageProviderConfigSummary>;
+  order?: UsageOrderPreference;
   returnToBoard(): void;
   resetScroll(): void;
 }
 
-/** 总览与明细共用每个来源的读数、过期计时器和提醒开关。 */
+/** 总览与明细共用每个来源的读数、过期计时器、提醒开关与自定义展示顺序。 */
 export function createUsagePanel(
   options: UsagePanelOptions,
   alerts?: Partial<Record<UsageProvider, UsageAlertSettings>>,
@@ -44,6 +51,9 @@ export function createUsagePanel(
 
   let currentView: UsageProvider | "overview" = "overview";
   let configsLoaded = false;
+  let sorting = false;
+  let draggingProvider: UsageProvider | undefined;
+  let localOrder: UsageProvider[] = normalizeUsageOrder(options.order?.current());
 
   const newUsageCard = (provider: UsageProvider) => createUsageCard(
     provider,
@@ -61,6 +71,7 @@ export function createUsagePanel(
       onConfigChanged: summary => {
         configSummaries.set(provider, summary);
         syncProviderChips();
+        syncOrderControls();
       },
     } : undefined,
   );
@@ -76,7 +87,58 @@ export function createUsagePanel(
     ),
   } as Record<UsageProvider | "overview", HTMLButtonElement>;
 
-  usageOptions.append(...Object.values(usageButtons));
+  const sortToggle = button(t.usageSort, () => {
+    sorting = !sorting;
+    syncOrderControls();
+  });
+  sortToggle.className = "usage-sort-toggle";
+  sortToggle.setAttribute("aria-label", t.usageSortLabel);
+  sortToggle.setAttribute("aria-pressed", "false");
+
+  // 为每张总览卡片挂载轻巧的上移/下移排序条，仅在开启「排序」时出现。
+  const cardOrderControls = new Map<UsageProvider, { wrap: HTMLElement; up: HTMLButtonElement; down: HTMLButtonElement }>();
+  for (const provider of usageProviders) {
+    const cardRoot = usageCards[provider].root;
+    const name = usageProviderLabel[provider];
+    const wrap = el("div");
+    wrap.className = "usage-card-order";
+    wrap.hidden = true;
+    const up = button("↑", () => move(provider, "up"));
+    up.className = "usage-card-order-btn";
+    up.setAttribute("aria-label", t.usageMoveUp(name));
+    const down = button("↓", () => move(provider, "down"));
+    down.className = "usage-card-order-btn";
+    down.setAttribute("aria-label", t.usageMoveDown(name));
+    wrap.append(up, down);
+    cardRoot.append(wrap);
+    cardOrderControls.set(provider, { wrap, up, down });
+
+    cardRoot.addEventListener("dragstart", event => {
+      if (!sorting || currentView !== "overview") { event.preventDefault(); return; }
+      draggingProvider = provider;
+      cardRoot.dataset.dragging = "true";
+      event.dataTransfer?.setData("text/plain", provider);
+    });
+    cardRoot.addEventListener("dragover", event => {
+      if (!sorting || currentView !== "overview" || !draggingProvider || draggingProvider === provider) return;
+      event.preventDefault();
+      cardRoot.dataset.dropTarget = "true";
+    });
+    cardRoot.addEventListener("dragleave", () => { delete cardRoot.dataset.dropTarget; });
+    cardRoot.addEventListener("drop", event => {
+      delete cardRoot.dataset.dropTarget;
+      if (!sorting || currentView !== "overview" || !draggingProvider || draggingProvider === provider) return;
+      event.preventDefault();
+      const next = reorderUsageProvider(currentOrder(), draggingProvider, provider);
+      draggingProvider = undefined;
+      applyOrder(next, true);
+    });
+    cardRoot.addEventListener("dragend", () => {
+      draggingProvider = undefined;
+      delete cardRoot.dataset.dragging;
+      for (const item of Object.values(usageCards)) delete item.root.dataset.dropTarget;
+    });
+  }
 
   // 总览底部提供「添加更多平台」芯片条，不把未配置的 API 平台堆满首屏。
   const moreSection = el("section");
@@ -96,11 +158,75 @@ export function createUsagePanel(
   }
   moreSection.append(moreTitle, moreChips);
 
-  usageRoot.append(usageOptions, ...Object.values(usageCards).map(card => card.root), moreSection);
+  const cardsWrap = el("div");
+  cardsWrap.className = "usage-cards-stack";
   const usageHint = el("small", t.usageAlertsHint);
   usageHint.className = "usage-overview-hint";
+  const backButton = button(t.usageBack, options.returnToBoard);
+
+  usageRoot.append(usageOptions, cardsWrap, moreSection);
   if (alerts) usageRoot.append(usageHint);
-  usageRoot.append(button(t.usageBack, options.returnToBoard));
+  usageRoot.append(backButton);
+
+  function currentOrder(): UsageProvider[] {
+    localOrder = normalizeUsageOrder(options.order ? options.order.current() : localOrder);
+    return localOrder;
+  }
+
+  function overviewProviders(): UsageProvider[] {
+    const activeSet = new Set<UsageProvider>([
+      ...localUsageProviders,
+      ...apiUsageProviders.filter(provider => configSummaries.get(provider)?.configured),
+    ]);
+    return currentOrder().filter(provider => activeSet.has(provider));
+  }
+
+  function applyOrder(next: readonly UsageProvider[], persist = false): void {
+    const normalized = normalizeUsageOrder(next);
+    localOrder = normalized;
+    if (persist) options.order?.setOrder(normalized);
+
+    const desiredButtons: HTMLElement[] = [
+      usageButtons.overview,
+      ...normalized.map(provider => usageButtons[provider]),
+      sortToggle,
+    ];
+    const currentButtons = Array.from(usageOptions.children);
+    if (currentButtons.length !== desiredButtons.length || currentButtons.some((node, i) => node !== desiredButtons[i])) {
+      usageOptions.replaceChildren(...desiredButtons);
+    }
+
+    const desiredCards = normalized.map(provider => usageCards[provider].root);
+    const currentCards = Array.from(cardsWrap.children);
+    if (currentCards.length !== desiredCards.length || currentCards.some((node, i) => node !== desiredCards[i])) {
+      cardsWrap.replaceChildren(...desiredCards);
+    }
+
+    syncOrderControls();
+  }
+
+  function syncOrderControls(): void {
+    const visible = currentView === "overview" ? overviewProviders() : [];
+    const canSort = currentView === "overview" && visible.length > 1;
+    sortToggle.hidden = !canSort;
+    if (!canSort && sorting) sorting = false;
+    usageRoot.dataset.usageSorting = String(sorting);
+    sortToggle.setAttribute("aria-pressed", String(sorting));
+    sortToggle.textContent = sorting ? t.usageSortDone : t.usageSort;
+    for (const provider of usageProviders) {
+      const ctrl = cardOrderControls.get(provider)!;
+      const idx = visible.indexOf(provider);
+      ctrl.wrap.hidden = !sorting || idx < 0;
+      ctrl.up.disabled = idx <= 0;
+      ctrl.down.disabled = idx < 0 || idx >= visible.length - 1;
+      usageCards[provider].root.draggable = sorting && idx >= 0;
+    }
+  }
+
+  function move(provider: UsageProvider, direction: "up" | "down"): void {
+    const next = moveUsageProvider(currentOrder(), provider, direction, overviewProviders());
+    applyOrder(next, true);
+  }
 
   function syncProviderChips(): void {
     let hasUnconfigured = false;
@@ -123,25 +249,24 @@ export function createUsagePanel(
       // 旧版 Runtime 无 /usage/providers 时仅保留本机 CLI 平台，不阻断用量查看。
     }
     syncProviderChips();
-  }
-
-  function overviewProviders(): UsageProvider[] {
-    const activeApi = apiUsageProviders.filter(provider => configSummaries.get(provider)?.configured);
-    return [...localUsageProviders, ...activeApi];
+    syncOrderControls();
   }
 
   async function selectUsage(provider: UsageProvider | "overview"): Promise<void> {
     options.resetScroll();
     currentView = provider;
+    if (provider !== "overview") sorting = false;
     usageRoot.dataset.usageView = provider;
     usageHint.hidden = provider !== "overview";
     for (const [source, control] of Object.entries(usageButtons)) {
       control.setAttribute("aria-pressed", String(source === provider));
     }
+    applyOrder(currentOrder());
     if (!configsLoaded && (provider === "overview" || isApiUsageProvider(provider))) {
       await loadConfigs();
     } else {
       syncProviderChips();
+      syncOrderControls();
     }
     const visibleSet = new Set<UsageProvider>(
       provider === "overview" ? overviewProviders() : [provider],
@@ -153,13 +278,20 @@ export function createUsagePanel(
     }));
   }
 
+  applyOrder(localOrder);
   syncProviderChips();
   return {
     root: usageRoot,
     select: selectUsage,
+    syncOrder() {
+      applyOrder(currentOrder());
+    },
     hide() {
       configsLoaded = false;
+      sorting = false;
+      draggingProvider = undefined;
       for (const card of Object.values(usageCards)) card.hide();
+      syncOrderControls();
     },
     refresh() {
       void loadConfigs().then(() => {

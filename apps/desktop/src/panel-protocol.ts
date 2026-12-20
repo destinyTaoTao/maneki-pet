@@ -16,6 +16,7 @@ export interface PanelSettings {
   packs: { id: string; name: string; actions: string[] }[];
   failed: string[];
   enabled: Record<UsageProvider | "music", boolean>;
+  usageOrder?: UsageProvider[];
   musicUnavailable: boolean;
   motion?: MotionMode;
   companion: string | null;
@@ -43,4 +44,5 @@ export type FromPanel =
   | { kind: "choose"; pack: string }
   | { kind: "preview"; pack: string; preview: Preview }
   | { kind: "motion"; mode: MotionMode }
+  | { kind: "usageOrder"; order: UsageProvider[] }
   | { kind: "setting"; name: "music" | UsageProvider; enabled: boolean };

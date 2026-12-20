@@ -7,6 +7,7 @@ import { createPanelElements } from "./panel-shell.js";
 import type { FromPanel, PanelRequest, PanelSettings, Preview, ToPanel } from "./panel-protocol.js";
 import { createMotionPicker } from "./pet-motion.js";
 import { createPetWardrobe, petVariantForPack } from "./pet-wardrobe.js";
+import { normalizeUsageOrder } from "./usage-order.js";
 import "./style.css";
 import "./assistant-window.css";
 
@@ -78,6 +79,7 @@ export async function startPanel(id: number) {
     runtimeDndLine.textContent = settings.runtime.dnd;
     assistant?.setCompanionAvailability(next.companion);
     assistant?.syncMotionPreference();
+    assistant?.syncUsageOrder();
     for (const pack of next.packs) wardrobe.add(pack.id, pack.name);
     for (const id of next.failed) wardrobe.showError(id);
     const pack = next.packs.find(p => p.id === next.selected);
@@ -129,6 +131,14 @@ export async function startPanel(id: number) {
             current: () => settings.motion ?? "off",
             setMode(mode) { settings.motion = mode; post({ kind: "motion", mode }); },
           } }),
+          usageOrder: {
+            current: () => normalizeUsageOrder(settings.usageOrder),
+            setOrder(order) {
+              const normalized = normalizeUsageOrder(order);
+              settings.usageOrder = normalized;
+              post({ kind: "usageOrder", order: normalized });
+            },
+          },
           onLayout: () => layout.request("panel", activate),
         }, { requestAccess: () => request("access") });
         sync(message.settings);

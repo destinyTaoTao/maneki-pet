@@ -1,4 +1,5 @@
 import { isMotionMode, type MotionMode } from "./desktop-physics.js";
+import type { UsageProvider } from "@maneki-pet/core";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { AssistantClientError } from "./assistant-client.js";
 import type { PanelChange } from "./assistant-connection.js";
@@ -24,6 +25,7 @@ interface Owner {
   preview(pack: string, preview: Preview): void;
   restore(): void;
   motion(mode: MotionMode): void;
+  usageOrder?(order: UsageProvider[]): void;
   setting(name: keyof PanelSettings["enabled"], enabled: boolean): void;
   shown(compact: boolean): void;
   preparing(pending: boolean): void;
@@ -153,6 +155,9 @@ export function createPanelWindow(owner: Owner, transport: PanelTransport = nati
         // present_panel 返回前表单可能已可操作。仅在同一次打开确认显示后应用最后一次选择。
         if (session.phase === "opening") session.pendingMotion = message.mode;
         else if (session.phase === "visible") owner.motion(message.mode);
+        break;
+      case "usageOrder":
+        if (Array.isArray(message.order)) owner.usageOrder?.(message.order);
         break;
       case "setting": owner.setting(message.name, message.enabled); break;
     }
