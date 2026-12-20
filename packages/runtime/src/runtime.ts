@@ -6,6 +6,10 @@ import { AssistantService } from "./assistant-service.js";
 import { readAssistantSettings } from "./assistant-settings.js";
 import { generateToken, hashToken, TicketIssuer } from "./auth.js";
 import type { ReadCodexUsage } from "./codex-usage.js";
+import type { ReadAntigravityUsage } from "./antigravity-usage.js";
+import { MultiProviderUsageManager } from "./api-usage-providers.js";
+import type { StoredUsageProviderConfig } from "./usage-config.js";
+import type { ApiUsageProvider } from "@maneki-pet/core";
 import { CompanionLeases } from "./companion-leases.js";
 import { CompanionService } from "./companion-service.js";
 import { CompanionStore } from "./companion-store.js";
@@ -31,6 +35,12 @@ export interface RuntimeOptions {
   onShutdownError?: () => void;
   wsAuthTimeoutMs?: number;
   readCodexUsage?: ReadCodexUsage;
+  readAntigravityUsage?: ReadAntigravityUsage;
+  fetchApiUsage?: (
+    provider: ApiUsageProvider,
+    config: StoredUsageProviderConfig,
+    signal: AbortSignal,
+  ) => Promise<{ windows: import("@maneki-pet/core").AgentUsageWindow[]; plan?: string; sourceTag?: string; reason?: import("@maneki-pet/core").AgentUsageReason }>;
 }
 
 export interface StartedRuntime {
@@ -226,9 +236,15 @@ export async function startRuntime(options: RuntimeOptions): Promise<StartedRunt
       dnd: () => dnd.get(),
     });
 
+    const usageManager = new MultiProviderUsageManager(options.configDir, {
+      ...(options.readAntigravityUsage ? { readAntigravityUsage: options.readAntigravityUsage } : {}),
+      ...(options.fetchApiUsage ? { fetchApiUsage: options.fetchApiUsage } : {}),
+    });
+
     const http = new LocalHttpApi({
       assistant,
       observations,
+      usageManager,
       ...(options.readCodexUsage ? { readCodexUsage: options.readCodexUsage } : {}),
       host: "127.0.0.1",
       port: options.port ?? 0,

@@ -1,0 +1,383 @@
+import { spawn } from "node:child_process";
+import { accessSync, constants, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, isAbsolute, join } from "node:path";
+import { performance } from "node:perf_hooks";
+import type { AgentUsageReason, AgentUsageView, AgentUsageWindow } from "@maneki-pet/core";
+
+const REFRESH_INTERVAL_MS = 30_000;
+const READ_TIMEOUT_MS = 12_000;
+const OUTPUT_LIMIT_BYTES = 256 * 1024;
+const MAX_DATE_MS = 8_640_000_000_000_000;
+
+export interface AntigravityReadResult {
+  windows: AgentUsageWindow[];
+  plan?: string;
+  sourceTag?: string;
+  reason?: AgentUsageReason;
+}
+
+export type ReadAntigravityUsage = (signal: AbortSignal) => Promise<AntigravityReadResult>;
+
+export class AntigravityUsage {
+  private view: AgentUsageView = { status: "idle", snapshot: null };
+  private pending: Promise<AgentUsageView> | undefined;
+  private nextRefresh = 0;
+  private readonly lifetime = new AbortController();
+
+  constructor(
+    private readonly read: ReadAntigravityUsage = readLocalAntigravityUsage,
+    private readonly monotonicNow = () => performance.now(),
+  ) {}
+
+  current(): AgentUsageView {
+    return this.view;
+  }
+
+  refresh(): Promise<AgentUsageView> {
+    if (this.pending) return this.pending;
+    const now = this.monotonicNow();
+    if (this.lifetime.signal.aborted || now < this.nextRefresh) return Promise.resolve(this.view);
+    this.nextRefresh = now + REFRESH_INTERVAL_MS;
+    this.pending = this.update().finally(() => { this.pending = undefined; });
+    return this.pending;
+  }
+
+  close(): void {
+    this.lifetime.abort();
+  }
+
+  private async update(): Promise<AgentUsageView> {
+    try {
+      const result = await this.read(this.lifetime.signal);
+      if (result.windows.length === 0) {
+        this.view = {
+          status: "unavailable",
+          ...(result.reason ? { reason: result.reason } : {}),
+          ...(result.plan ? { plan: result.plan } : {}),
+          ...(result.sourceTag ? { sourceTag: result.sourceTag } : {}),
+          snapshot: this.view.snapshot,
+        };
+      } else {
+        this.view = {
+          status: "ready",
+          ...(result.plan ? { plan: result.plan } : {}),
+          ...(result.sourceTag ? { sourceTag: result.sourceTag } : {}),
+          snapshot: { observedAt: Date.now(), windows: result.windows },
+        };
+      }
+    } catch {
+      this.view = { status: "unavailable", reason: "network_error", snapshot: this.view.snapshot };
+    }
+    return this.view;
+  }
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+
+function cleanText(value: unknown, maxLength = 48): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.replace(/[\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim();
+  return trimmed ? trimmed.slice(0, maxLength) : undefined;
+}
+
+function clampPercent(value: number): number {
+  return Math.round(Math.min(100, Math.max(0, value)) * 10) / 10;
+}
+
+function parseTimestamp(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    if (value <= 0) return null;
+    const ms = value < 1e12 ? Math.round(value * 1000) : Math.round(value);
+    return ms > 0 && ms <= MAX_DATE_MS ? ms : null;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const parsed = Date.parse(trimmed);
+    if (!Number.isFinite(parsed) || parsed <= 0 || parsed > MAX_DATE_MS) return null;
+    return parsed;
+  }
+  return null;
+}
+
+function inferDurationMinutes(raw: Record<string, unknown>): number | null {
+  const explicit = raw.durationMinutes ?? raw.duration_minutes ?? raw.windowDurationMins ?? raw.window_duration_mins;
+  if (typeof explicit === "number" && Number.isSafeInteger(explicit) && explicit > 0) return explicit;
+  const hint = [raw.id, raw.window, raw.name, raw.label, raw.period]
+    .filter((item): item is string => typeof item === "string")
+    .join(" ")
+    .toLowerCase();
+  if (!hint) return null;
+  const hours = /(\d+)\s*(?:h|hr|hour|hours|小时)\b/.exec(hint);
+  if (hours) {
+    const n = Number(hours[1]);
+    if (n > 0 && n <= 720) return n * 60;
+  }
+  if (/\b(five[_\s-]?hour|5h)\b/.test(hint)) return 300;
+  if (/\b(weekly|week|7d|seven[_\s-]?day)\b/.test(hint) || hint.includes("每周") || hint.includes("7 天")) return 10_080;
+  if (/\b(daily|day|24h|1d)\b/.test(hint) || hint.includes("每日")) return 1_440;
+  if (/\b(monthly|month|30d)\b/.test(hint) || hint.includes("每月")) return 43_200;
+  return null;
+}
+
+function extractUsedPercent(raw: Record<string, unknown>): number | undefined {
+  const remainingFraction = raw.remaining_fraction ?? raw.remainingFraction;
+  if (typeof remainingFraction === "number" && Number.isFinite(remainingFraction) && remainingFraction >= 0 && remainingFraction <= 1) {
+    return clampPercent((1 - remainingFraction) * 100);
+  }
+  const usedFraction = raw.used_fraction ?? raw.usedFraction;
+  if (typeof usedFraction === "number" && Number.isFinite(usedFraction) && usedFraction >= 0 && usedFraction <= 1) {
+    return clampPercent(usedFraction * 100);
+  }
+  const usedPercent = raw.used_percent ?? raw.usedPercent ?? raw.percentage;
+  if (typeof usedPercent === "number" && Number.isFinite(usedPercent) && usedPercent >= 0 && usedPercent <= 100) {
+    return clampPercent(usedPercent);
+  }
+  const remainingPercent = raw.remaining_percent ?? raw.remainingPercent;
+  if (typeof remainingPercent === "number" && Number.isFinite(remainingPercent) && remainingPercent >= 0 && remainingPercent <= 100) {
+    return clampPercent(100 - remainingPercent);
+  }
+  return undefined;
+}
+
+function formatGroupLabel(groupName: string | undefined, bucketId: string | undefined): string | undefined {
+  const raw = groupName ?? bucketId;
+  if (!raw) return undefined;
+  const lower = raw.toLowerCase();
+  if (lower.startsWith("gemini") || lower.includes("gemini")) return "Gemini";
+  if (lower.startsWith("3p") || /third[\s_-]*party/i.test(lower)) return "第三方模型";
+  if (lower.includes("claude") || lower.includes("gpt")) return cleanText(raw, 32);
+  const cleaned = raw.replace(/[-_](?:5h|weekly|7d|daily|monthly|24h)$/i, "").trim();
+  return cleanText(cleaned, 32);
+}
+
+function windowPeriodText(minutes: number | null): string | undefined {
+  if (minutes === null) return undefined;
+  if (minutes === 300) return "5 小时";
+  if (minutes === 10_080) return "每周";
+  if (minutes === 1_440) return "24 小时";
+  if (minutes === 43_200) return "每月";
+  if (minutes % 1_440 === 0) return `${minutes / 1_440} 天`;
+  if (minutes % 60 === 0) return `${minutes / 60} 小时`;
+  return `${minutes} 分钟`;
+}
+
+function collectBuckets(
+  items: unknown[],
+  groupName: string | undefined,
+  windows: AgentUsageWindow[],
+  seen: Set<string>,
+): void {
+  for (const item of items) {
+    const raw = asRecord(item);
+    if (!raw) continue;
+    const usedPercent = extractUsedPercent(raw);
+    if (usedPercent === undefined) continue;
+    const durationMinutes = inferDurationMinutes(raw);
+    const resetsAt = parseTimestamp(raw.reset_time ?? raw.resetTime ?? raw.resets_at ?? raw.resetsAt);
+    const bucketId = cleanText(raw.id ?? raw.label ?? raw.name, 48);
+    const pool = formatGroupLabel(groupName, bucketId);
+    const period = windowPeriodText(durationMinutes);
+    const label = pool && period ? `${pool} · ${period}` : pool ?? bucketId;
+    const key = `${label ?? ""}:${durationMinutes ?? "x"}:${resetsAt ?? "x"}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    windows.push({
+      durationMinutes,
+      usedPercent,
+      resetsAt,
+      ...(label ? { label } : {}),
+    });
+  }
+}
+
+export function parseAntigravityUsagePayload(value: unknown): AntigravityReadResult {
+  const root = asRecord(value);
+  if (!root) return { windows: [] };
+  const command = asRecord(root.command);
+  const data = asRecord(command?.data) ?? asRecord(root.data) ?? asRecord(root.result) ?? root;
+  const plan = cleanText(
+    data.plan ?? data.plan_name ?? data.planName ?? data.tier ?? data.subscription_tier ?? root.plan,
+    40,
+  );
+  const windows: AgentUsageWindow[] = [];
+  const seen = new Set<string>();
+
+  const groups = Array.isArray(data.groups) ? data.groups : Array.isArray(root.groups) ? root.groups : undefined;
+  if (groups) {
+    for (const entry of groups) {
+      const group = asRecord(entry);
+      if (!group) continue;
+      const groupName = cleanText(group.name ?? group.title ?? group.label ?? group.id, 36);
+      if (Array.isArray(group.buckets)) {
+        collectBuckets(group.buckets, groupName, windows, seen);
+      } else {
+        collectBuckets([group], groupName, windows, seen);
+      }
+    }
+  }
+
+  for (const candidate of [data.buckets, data.quotas, data.models, root.buckets, root.quotas]) {
+    if (Array.isArray(candidate) && windows.length === 0) {
+      collectBuckets(candidate, undefined, windows, seen);
+    }
+  }
+
+  return {
+    windows,
+    ...(plan ? { plan } : {}),
+    ...(windows.length > 0 ? { sourceTag: "agy CLI" } : {}),
+  };
+}
+
+export function parseAntigravityUsageText(text: string): AntigravityReadResult {
+  const trimmed = text.trim();
+  if (!trimmed) return { windows: [] };
+  try {
+    return parseAntigravityUsagePayload(JSON.parse(trimmed));
+  } catch {
+    // 兼容 stream-json / 含前置提示行的 NDJSON 输出，倒序查找最后一个有效 JSON 对象。
+    const lines = trimmed.split(/\r?\n/).reverse();
+    for (const line of lines) {
+      const candidate = line.trim();
+      if (!candidate.startsWith("{") || !candidate.endsWith("}")) continue;
+      try {
+        const parsed = parseAntigravityUsagePayload(JSON.parse(candidate));
+        if (parsed.windows.length > 0 || parsed.plan) return parsed;
+      } catch {
+        continue;
+      }
+    }
+    return { windows: [] };
+  }
+}
+
+function isAuthRequiredText(text: string): boolean {
+  return /authentication required|accounts\.google\.com\/o\/oauth2|please visit the url to log in|run\s+`?agy login`?/i.test(text);
+}
+
+function executable(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export function resolveAgyBinary(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const windows = process.platform === "win32";
+  const filename = windows ? "agy.exe" : "agy";
+  const directories = (env.PATH ?? "")
+    .split(delimiter)
+    .map((dir) => dir.replace(/^"(.*)"$/, "$1"))
+    .filter(isAbsolute);
+  if (windows && env.LOCALAPPDATA && isAbsolute(env.LOCALAPPDATA)) {
+    directories.push(join(env.LOCALAPPDATA, "agy", "bin"));
+  }
+  const home = homedir();
+  if (home && isAbsolute(home)) {
+    directories.push(join(home, ".local", "bin"));
+    if (windows) directories.push(join(home, "AppData", "Local", "agy", "bin"));
+  }
+  for (const directory of directories) {
+    const candidate = join(directory, filename);
+    if (executable(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+export async function runAgyCommand(
+  binary: string,
+  args: string[],
+  signal: AbortSignal,
+  timeoutMs = READ_TIMEOUT_MS,
+): Promise<{ stdout: string; stderr: string; exitCode: number | null; authRequired: boolean; timedOut: boolean }> {
+  if (signal.aborted) return { stdout: "", stderr: "", exitCode: null, authRequired: false, timedOut: false };
+  return new Promise((resolve) => {
+    const child = spawn(binary, args, {
+      cwd: homedir(),
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    let bytes = 0;
+    let finished = false;
+    let authRequired = false;
+    let timedOut = false;
+
+    function finish(exitCode: number | null): void {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      child.stdout.destroy();
+      child.stderr.destroy();
+      try { child.kill(); } catch { /* 已退出 */ }
+      resolve({ stdout, stderr, exitCode, authRequired, timedOut });
+    }
+
+    function onAbort(): void { finish(null); }
+    const timer = setTimeout(() => { timedOut = true; finish(null); }, timeoutMs);
+    signal.addEventListener("abort", onAbort, { once: true });
+
+    const consume = (target: "stdout" | "stderr", chunk: string) => {
+      bytes += Buffer.byteLength(chunk);
+      if (bytes > OUTPUT_LIMIT_BYTES) {
+        finish(null);
+        return;
+      }
+      if (target === "stdout") stdout += chunk;
+      else stderr += chunk;
+      if (isAuthRequiredText(stdout) || isAuthRequiredText(stderr)) {
+        authRequired = true;
+        finish(null);
+      }
+    };
+
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => consume("stdout", chunk));
+    child.stderr.on("data", (chunk: string) => consume("stderr", chunk));
+    child.on("error", () => finish(null));
+    child.on("close", (code) => finish(code));
+  });
+}
+
+export async function readAntigravityUsageFromBinary(
+  binary: string,
+  signal: AbortSignal,
+  timeoutMs = READ_TIMEOUT_MS,
+  run: typeof runAgyCommand = runAgyCommand,
+): Promise<AntigravityReadResult> {
+  // 优先使用 v1.5.22+ 专用子命令 `agy usage --json`；旧版 CLI 不支持时回退 `-p /usage --output-format json`。
+  const primary = await run(binary, ["usage", "--json"], signal, timeoutMs);
+  if (primary.authRequired) return { windows: [], reason: "auth_required" };
+  const parsedPrimary = parseAntigravityUsageText(primary.stdout);
+  if (parsedPrimary.windows.length > 0) return parsedPrimary;
+
+  if (signal.aborted || primary.timedOut) return { windows: [], reason: "network_error" };
+  const unknownCommand = primary.exitCode !== 0 &&
+    /unknown|unrecognized|flag provided but not defined|usage of agy/i.test(`${primary.stderr}\n${primary.stdout}`);
+  if (!unknownCommand) {
+    return { windows: [], reason: isAuthRequiredText(`${primary.stdout}\n${primary.stderr}`) ? "auth_required" : "network_error" };
+  }
+
+  const fallback = await run(binary, ["-p", "/usage", "--output-format", "json"], signal, timeoutMs);
+  if (fallback.authRequired) return { windows: [], reason: "auth_required" };
+  const parsedFallback = parseAntigravityUsageText(fallback.stdout);
+  if (parsedFallback.windows.length > 0) return parsedFallback;
+  return { windows: [], reason: "network_error" };
+}
+
+async function readLocalAntigravityUsage(signal: AbortSignal): Promise<AntigravityReadResult> {
+  const binary = resolveAgyBinary();
+  if (!binary) return { windows: [], reason: "not_installed" };
+  return readAntigravityUsageFromBinary(binary, signal);
+}

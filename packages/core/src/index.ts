@@ -28,10 +28,24 @@ export {
 } from "./validate-pet-pack.js";
 export * from "./personal-assistant.js";
 export * from "./session-observation.js";
-export { CLAUDE_CODE_USAGE_CLIENT } from "./agent-usage.js";
+export {
+  CLAUDE_CODE_USAGE_CLIENT,
+  apiUsageProviders,
+  isApiUsageProvider,
+  isUsageProvider,
+  localUsageProviders,
+  usageProviderLabel,
+  usageProviders,
+} from "./agent-usage.js";
 export type {
+  AgentUsageReason,
   AgentUsageView,
   AgentUsageWindow,
+  ApiUsageProvider,
+  LocalUsageProvider,
+  UsageProvider,
+  UsageProviderConfigSummary,
+  UsageRegion,
   AgentUsageView as CodexUsageView,
   AgentUsageWindow as CodexUsageWindow,
 } from "./agent-usage.js";

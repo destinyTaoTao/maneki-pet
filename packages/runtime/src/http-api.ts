@@ -1,7 +1,15 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
 
-import { CLAUDE_CODE_USAGE_CLIENT, localParts, type AgentUsageView, type DailyQuotaPolicy, type WorkBriefing } from "@maneki-pet/core";
+import {
+  CLAUDE_CODE_USAGE_CLIENT,
+  isApiUsageProvider,
+  isUsageProvider,
+  localParts,
+  type AgentUsageView,
+  type DailyQuotaPolicy,
+  type WorkBriefing,
+} from "@maneki-pet/core";
 
 import {
   ADMIN_SCOPE,
@@ -36,6 +44,8 @@ import { ObservationReportError, type SessionObservations } from "./session-obse
 import { AssistantError } from "./assistant-settings.js";
 import { parseClaudeUsageReport } from "./claude-usage.js";
 import { CodexUsage, type ReadCodexUsage } from "./codex-usage.js";
+import type { MultiProviderUsageManager } from "./api-usage-providers.js";
+import { UsageConfigError } from "./usage-config.js";
 
 const MAX_BODY_BYTES = 64 * 1024;
 const EXPRESSION_SAY_WINDOW_MS = 60_000;
@@ -77,6 +87,7 @@ export interface LocalHttpApiDeps {
   assistant?: AssistantService;
   observations?: SessionObservations;
   readCodexUsage?: ReadCodexUsage;
+  usageManager?: MultiProviderUsageManager;
   host: string;
   port: number;
   store: RuntimeStore;
@@ -136,6 +147,7 @@ export class LocalHttpApi {
     if (!server) return;
     this.stopping = true;
     this.codexUsage.close();
+    this.deps.usageManager?.close();
     this.stopPromise = new Promise<void>((resolve) => {
       let done = false;
       const finish = () => {
@@ -180,7 +192,7 @@ export class LocalHttpApi {
       res.setHeader("access-control-allow-origin", req.headers.origin);
       res.setHeader("vary", "Origin");
       res.setHeader("access-control-allow-headers", "Authorization, Content-Type");
-      res.setHeader("access-control-allow-methods", "GET, POST, PUT, OPTIONS");
+      res.setHeader("access-control-allow-methods", "GET, POST, PUT, DELETE, OPTIONS");
     }
     if (req.method === "OPTIONS") {
       res.writeHead(204);
@@ -545,23 +557,95 @@ export class LocalHttpApi {
       return;
     }
 
-    const readUsage = method === "GET" && url === "/v1/usage/codex";
-    const refreshUsage = method === "POST" && url === "/v1/usage/codex/refresh";
-    const readClaudeUsage = method === "GET" && url === "/v1/usage/claude-code";
-    if (readUsage || refreshUsage || readClaudeUsage) {
+    if (method === "GET" && url === "/v1/usage/providers") {
       if (!hasScope(client, DESKTOP_SCOPE)) {
         this.forbidden(res, "desktop scope required");
         return;
       }
       res.setHeader("cache-control", "no-store");
-      if (readClaudeUsage) {
+      this.sendJson(res, 200, { providers: this.deps.usageManager?.listConfigs() ?? [] });
+      return;
+    }
+
+    const usageConfigMatch = /^\/v1\/usage\/([a-z0-9-]+)\/config$/.exec(url);
+    if (usageConfigMatch && (method === "PUT" || method === "DELETE")) {
+      const provider = usageConfigMatch[1]!;
+      if (!isApiUsageProvider(provider)) {
+        this.sendJson(res, 404, { error: "not_found" });
+        return;
+      }
+      if (!hasScope(client, DESKTOP_SCOPE)) {
+        this.forbidden(res, "desktop scope required");
+        return;
+      }
+      if (!this.deps.usageManager) {
+        this.sendJson(res, 503, { error: "usage_unavailable" });
+        return;
+      }
+      res.setHeader("cache-control", "no-store");
+      if (method === "DELETE") {
+        this.sendJson(res, 200, { config: this.deps.usageManager.deleteConfig(provider) });
+        return;
+      }
+      const body = await this.readJson(req, res, 4096);
+      if (body === undefined) return;
+      const allowedKeys = new Set(["apiKey", "region", "targetBalance"]);
+      if (Object.keys(body).some((key) => !allowedKeys.has(key))) {
+        this.sendJson(res, 400, { error: "unknown_usage_config_field" });
+        return;
+      }
+      try {
+        const config = this.deps.usageManager.updateConfig(provider, body);
+        this.sendJson(res, 200, { config });
+      } catch (error) {
+        if (error instanceof UsageConfigError) {
+          this.sendJson(res, error.status, { error: error.code });
+          return;
+        }
+        throw error;
+      }
+      return;
+    }
+
+    const usageMatch = /^\/v1\/usage\/([a-z0-9-]+)(\/refresh)?$/.exec(url);
+    if (usageMatch && ((method === "GET" && !usageMatch[2]) || (method === "POST" && usageMatch[2] === "/refresh"))) {
+      const provider = usageMatch[1]!;
+      const isRefresh = usageMatch[2] === "/refresh";
+      if (!isUsageProvider(provider) || (provider === "claude-code" && isRefresh)) {
+        this.sendJson(res, 404, { error: "not_found" });
+        return;
+      }
+      if (!hasScope(client, DESKTOP_SCOPE)) {
+        this.forbidden(res, "desktop scope required");
+        return;
+      }
+      res.setHeader("cache-control", "no-store");
+      if (provider === "claude-code") {
         const usage: AgentUsageView = this.claudeUsage
           ? { status: "ready", snapshot: this.claudeUsage.snapshot }
           : { status: "idle", snapshot: null };
         this.sendJson(res, 200, usage);
         return;
       }
-      const usage = refreshUsage ? await this.codexUsage.refresh() : this.codexUsage.current();
+      if (provider === "codex") {
+        const usage = isRefresh ? await this.codexUsage.refresh() : this.codexUsage.current();
+        this.sendJson(res, 200, usage);
+        return;
+      }
+      if (!this.deps.usageManager) {
+        this.sendJson(res, 503, { error: "usage_unavailable" });
+        return;
+      }
+      if (provider === "antigravity") {
+        const usage = isRefresh
+          ? await this.deps.usageManager.antigravity.refresh()
+          : this.deps.usageManager.antigravity.current();
+        this.sendJson(res, 200, usage);
+        return;
+      }
+      const usage = isRefresh
+        ? await this.deps.usageManager.refreshApi(provider)
+        : this.deps.usageManager.currentApi(provider);
       this.sendJson(res, 200, usage);
       return;
     }

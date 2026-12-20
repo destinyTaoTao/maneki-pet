@@ -7,6 +7,9 @@ export {
   type RuntimeState,
 } from "./lifecycle.js";
 export { LocalHttpApi, type LocalHttpApiDeps } from "./http-api.js";
+export { AntigravityUsage, parseAntigravityUsagePayload, parseAntigravityUsageText, type ReadAntigravityUsage } from "./antigravity-usage.js";
+export { MultiProviderUsageManager, parseDeepSeekUsage, parseGlmUsage, parseKimiCodeUsage, parseOpenRouterUsage } from "./api-usage-providers.js";
+export { UsageConfigStore, UsageConfigError } from "./usage-config.js";
 export {
   NotificationBudget,
   ConfigError,
