@@ -96,6 +96,11 @@ petButton.setAttribute("aria-expanded", "false");
 quickMenu.className="pet-quick-menu";
 quickMenu.hidden=true;
 quickMenu.setAttribute("aria-label",uiText.quickSettings);
+// 只在本机字体确认可用后切换。未安装或不允许读取时保留自带图标。
+void document.fonts.load('20px "Maneki Menu"').then(
+  faces => { if (faces.length) quickMenu.dataset.systemIcons = ""; },
+  () => { /* SVG 兜底。 */ },
+);
 
 function orbitItem(kind: string, label: string, extraClass = ""): HTMLButtonElement {
   const item = document.createElement("button");

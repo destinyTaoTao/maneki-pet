@@ -57,7 +57,6 @@
 :root {
   /* 透明窗口上用实线和短投影分层，避免为大面积模糊保留额外的绘制表面。 */
   --paper-shadow: 0 3px 0 color-mix(in srgb, var(--ink) 12%, transparent);
-  --menu-shadow: 0 4px 10px color-mix(in srgb, var(--ink) 14%, transparent);
   --paper-lift: 0 0 0 1px var(--rule), var(--paper-shadow);
   font-family: "Microsoft YaHei UI", system-ui, sans-serif;
   color: var(--ink);
@@ -458,14 +457,19 @@ body,
 }
 
 /* 星弧罗盘：五枚环绕桌宠头冠与双肩的圆章，锚定桌宠中线并保留透明间隙穿透。 */
+/* Windows 有可用的系统图标时，避免每次展开菜单都绘制五个 SVG 蒙版。 */
+@font-face {
+  font-family: "Maneki Menu";
+  src: local("Segoe Fluent Icons"), local("Segoe MDL2 Assets");
+}
 .pet-quick-menu {
   position: absolute;
   z-index: 8;
-  left: 50%;
+  inset-inline: 0;
+  margin-inline: auto;
   bottom: 112px;
   width: 300px;
   height: 248px;
-  transform: translateX(-50%);
   pointer-events: none;
 }
 .pet-quick-menu[hidden] { display: none; }
@@ -488,18 +492,17 @@ body,
   font: 600 11px/1.2 "Segoe UI Variable Text", "Microsoft YaHei UI", sans-serif;
   cursor: pointer;
 }
-.orbit-item[data-orbit="watch"] { --ox: 42px; --oy: 112px; --delay: 0ms; --from-x: 42px; --from-y: 34px; --icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20stroke%3D%22black%22%20stroke-width%3D%222%22%20fill%3D%22none%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20d%3D%22M2%2012s3.8-6.5%2010-6.5S22%2012%2022%2012s-3.8%206.5-10%206.5S2%2012%202%2012Z%22%2F%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212%22%20r%3D%222.8%22%20fill%3D%22black%22%2F%3E%3C%2Fsvg%3E"); }
-.orbit-item[data-orbit="usage"] { --ox: 86px; --oy: 64px; --delay: 24ms; --from-x: 24px; --from-y: 44px; --icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20stroke%3D%22black%22%20stroke-width%3D%222.1%22%20fill%3D%22none%22%20stroke-linecap%3D%22round%22%20d%3D%22M12%203a9%209%200%201%201-7.8%204.5M12%2012l4.5-4.5%22%2F%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212%22%20r%3D%221.7%22%20fill%3D%22black%22%2F%3E%3C%2Fsvg%3E"); }
-.orbit-item[data-orbit="say"] { --ox: 150px; --oy: 44px; --delay: 48ms; --from-x: 0px; --from-y: 50px; --icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20stroke%3D%22black%22%20stroke-width%3D%222%22%20fill%3D%22none%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20d%3D%22M12%203l1.9%205.2L19%2010l-5.1%201.8L12%2017l-1.9-5.2L5%2010l5.1-1.8L12%203ZM18.5%2015.5l.8%202.2%202.2.8-2.2.8-.8%202.2-.8-2.2-2.2-.8%202.2-.8.8-2.2Z%22%2F%3E%3C%2Fsvg%3E"); }
-.orbit-item[data-orbit="dnd"] { --ox: 214px; --oy: 64px; --delay: 72ms; --from-x: -24px; --from-y: 44px; --icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20stroke%3D%22black%22%20stroke-width%3D%222%22%20fill%3D%22none%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20d%3D%22M20.5%2014.2A8.5%208.5%200%200%201%209.8%203.5a8.5%208.5%200%201%200%2010.7%2010.7Z%22%2F%3E%3C%2Fsvg%3E"); }
-.orbit-item[data-orbit="settings"] { --ox: 258px; --oy: 112px; --delay: 96ms; --from-x: -42px; --from-y: 34px; --icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20stroke%3D%22black%22%20stroke-width%3D%222%22%20fill%3D%22none%22%20stroke-linecap%3D%22round%22%20d%3D%22M4%207h9m5%200h2M4%2012h2m5%200h9M4%2017h11m5%200h0%22%2F%3E%3Ccircle%20cx%3D%2215.5%22%20cy%3D%227%22%20r%3D%222.2%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20fill%3D%22none%22%2F%3E%3Ccircle%20cx%3D%228.5%22%20cy%3D%2212%22%20r%3D%222.2%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20fill%3D%22none%22%2F%3E%3Ccircle%20cx%3D%2217.5%22%20cy%3D%2217%22%20r%3D%222.2%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20fill%3D%22none%22%2F%3E%3C%2Fsvg%3E"); }
+.orbit-item[data-orbit="watch"] { --ox: 42px; --oy: 112px; --delay: 0ms; --from-x: 42px; --from-y: 34px; --glyph: "\E890"; --icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20stroke%3D%22black%22%20stroke-width%3D%222%22%20fill%3D%22none%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20d%3D%22M2%2012s3.8-6.5%2010-6.5S22%2012%2022%2012s-3.8%206.5-10%206.5S2%2012%202%2012Z%22%2F%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212%22%20r%3D%222.8%22%20fill%3D%22black%22%2F%3E%3C%2Fsvg%3E"); }
+.orbit-item[data-orbit="usage"] { --ox: 86px; --oy: 64px; --delay: 24ms; --from-x: 24px; --from-y: 44px; --glyph: "\EC4A"; --icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20stroke%3D%22black%22%20stroke-width%3D%222.1%22%20fill%3D%22none%22%20stroke-linecap%3D%22round%22%20d%3D%22M12%203a9%209%200%201%201-7.8%204.5M12%2012l4.5-4.5%22%2F%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212%22%20r%3D%221.7%22%20fill%3D%22black%22%2F%3E%3C%2Fsvg%3E"); }
+.orbit-item[data-orbit="say"] { --ox: 150px; --oy: 44px; --delay: 48ms; --from-x: 0px; --from-y: 50px; --glyph: "\E734"; --icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20stroke%3D%22black%22%20stroke-width%3D%222%22%20fill%3D%22none%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20d%3D%22M12%203l1.9%205.2L19%2010l-5.1%201.8L12%2017l-1.9-5.2L5%2010l5.1-1.8L12%203ZM18.5%2015.5l.8%202.2%202.2.8-2.2.8-.8%202.2-.8-2.2-2.2-.8%202.2-.8.8-2.2Z%22%2F%3E%3C%2Fsvg%3E"); }
+.orbit-item[data-orbit="dnd"] { --ox: 214px; --oy: 64px; --delay: 72ms; --from-x: -24px; --from-y: 44px; --glyph: "\E708"; --icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20stroke%3D%22black%22%20stroke-width%3D%222%22%20fill%3D%22none%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20d%3D%22M20.5%2014.2A8.5%208.5%200%200%201%209.8%203.5a8.5%208.5%200%201%200%2010.7%2010.7Z%22%2F%3E%3C%2Fsvg%3E"); }
+.orbit-item[data-orbit="settings"] { --ox: 258px; --oy: 112px; --delay: 96ms; --from-x: -42px; --from-y: 34px; --glyph: "\E713"; --icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20stroke%3D%22black%22%20stroke-width%3D%222%22%20fill%3D%22none%22%20stroke-linecap%3D%22round%22%20d%3D%22M4%207h9m5%200h2M4%2012h2m5%200h9M4%2017h11m5%200h0%22%2F%3E%3Ccircle%20cx%3D%2215.5%22%20cy%3D%227%22%20r%3D%222.2%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20fill%3D%22none%22%2F%3E%3Ccircle%20cx%3D%228.5%22%20cy%3D%2212%22%20r%3D%222.2%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20fill%3D%22none%22%2F%3E%3Ccircle%20cx%3D%2217.5%22%20cy%3D%2217%22%20r%3D%222.2%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20fill%3D%22none%22%2F%3E%3C%2Fsvg%3E"); }
 
 /* 透明主窗常驻。用内描边代替模糊投影，降低菜单收起后 WebView2 的 GPU 进程占用。 */
 .orbit-disc, .orbit-label {
   pointer-events: auto;
   outline: 1.5px solid color-mix(in srgb, var(--accent) 28%, var(--rule));
   outline-offset: -1px;
-  transition: background-color 150ms ease, color 150ms ease;
 }
 .orbit-disc {
   position: relative;
@@ -519,11 +522,19 @@ body,
   background: currentColor;
   mask: var(--icon) center / contain no-repeat;
 }
+.pet-quick-menu[data-system-icons] .orbit-disc::before {
+  display: grid;
+  place-items: center;
+  content: var(--glyph);
+  mask: none;
+  background: none;
+  font: 20px/1 "Maneki Menu";
+}
 .orbit-label {
   padding: 2px 7px;
   border-radius: 999px;
   border: 1px solid transparent;
-  background: color-mix(in srgb, var(--paper) 96%, transparent);
+  background: var(--paper);
   color: var(--ink);
   white-space: nowrap;
 }
@@ -553,7 +564,7 @@ body,
   border: 2px solid var(--field);
 }
 
-/* 设置圆章微微突出主色调作为完整工作面入口。 */
+/* 用浅色底突出设置入口。 */
 .orbit-item.quick-all .orbit-disc {
   background: var(--tonal);
   outline-color: color-mix(in srgb, var(--accent) 42%, var(--rule));
@@ -594,9 +605,6 @@ body,
     }
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .orbit-disc, .orbit-label { transition: none; }
-}
 
 /* 速览和详情共用桌宠头顶的空间，主窗尺寸与桌宠脚下的锚点始终不变。 */
 #app [hidden] { display: none !important; }
@@ -604,9 +612,9 @@ body,
 
 .usage-summary {
   position: absolute;
-  left: 50%;
+  inset-inline: 0;
+  margin-inline: auto;
   bottom: 34px;
-  transform: translateX(-50%);
   pointer-events: auto;
   width: 278px;
   max-height: 206px;
@@ -615,7 +623,6 @@ body,
   border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--rule));
   border-radius: 19px;
   background: var(--field);
-  box-shadow: var(--menu-shadow);
   scrollbar-width: thin;
   scrollbar-color: var(--rule) transparent;
   overscroll-behavior: contain;
@@ -661,12 +668,8 @@ body,
   font-size: 0;
 }
 .usage-summary-back::before {
-  content: "";
-  width: 7px;
-  height: 7px;
-  border: solid currentColor;
-  border-width: 0 0 2px 2px;
-  transform: rotate(45deg);
+  content: "‹";
+  font: 600 23px/1 "Segoe UI", sans-serif;
 }
 .usage-summary .brief-close, .usage-summary .brief-refresh { font-size: 19px; line-height: 1; }
 .usage-summary .usage-summary-details { color: var(--accent); }

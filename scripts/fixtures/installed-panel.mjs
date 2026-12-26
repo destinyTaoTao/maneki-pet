@@ -79,7 +79,11 @@ function menuGeometry() {
   if (items.length !== 5) return;
   if (items.some(item => item.getAnimations().some(animation => animation.playState === "running"))) return;
   const hits = items.map(item => {
-    const disc = item.querySelector(".orbit-disc").getBoundingClientRect();
+    const badge = item.querySelector(".orbit-disc");
+    const icon = getComputedStyle(badge, "::before");
+    const hasGlyph = icon.fontFamily.includes("Maneki Menu") && /[\ue000-\uf8ff]/u.test(icon.content);
+    if (!hasGlyph && !icon.maskImage.includes("data:image/svg+xml")) return false;
+    const disc = badge.getBoundingClientRect();
     const label = item.querySelector(".orbit-label").getBoundingClientRect();
     const bounds = item.getBoundingClientRect();
     const x = disc.left + disc.width / 2;
