@@ -226,6 +226,23 @@ export async function verifyInstalledPanel({ cdp, evidence, appdata, install, en
       return names.length === order.length && await page.evaluate('document.querySelector(".usage-sort-toggle")?.checkVisibility()');
     }, "inline usage sources");
     assert.deepEqual(await evaluate(page, cards), order);
+    if (order.length === 3) {
+      await until(() => page.evaluate('document.querySelector(".usage-add-toggle")?.checkVisibility()'), "optional usage sources");
+      const layout = await evaluate(page, () => {
+        const main = document.querySelector(".assistant-paper main");
+        const add = main.querySelector(".usage-add-toggle");
+        const more = main.querySelector(".usage-more-providers");
+        const compact = main.scrollHeight <= main.clientHeight + 1 && main.scrollWidth <= main.clientWidth + 1;
+        const collapsed = more.hidden && add.getAttribute("aria-expanded") === "false";
+        add.click();
+        const expanded = more.checkVisibility() && add.getAttribute("aria-expanded") === "true";
+        const first = [...more.querySelectorAll("button")].find(button => button.checkVisibility());
+        first.focus();
+        first.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        return { compact, collapsed, expanded, restored: more.hidden && document.activeElement === add };
+      });
+      assert.deepEqual(layout, { compact: true, collapsed: true, expanded: true, restored: true });
+    }
     return { page, order, icons };
   }
   const close = () => closeInstalledMenu(cdp, until);

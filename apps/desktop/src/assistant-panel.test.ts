@@ -939,6 +939,46 @@ it("总览仅提供接入引导，在 Claude 明细中显示命令，离开后�
   } finally { panel.dispose(); }
 });
 
+it("用量管理默认只显示已启用的来源，按需添加，返回时恢复触发按钮", async () => {
+  const { host, panel, close } = setup();
+  local.mockImplementation(async (_token, path) => {
+    if (path === "/usage/providers") return { providers: [{ provider: "kimi-code", configured: false }] };
+    return { status: "idle", snapshot: null };
+  });
+  const find = (cls: string) => host.all().find(node => node.className === cls)!;
+  const click = (node: PanelNode) => node.dispatchEvent(new Event("click"));
+  try {
+    await panel.open("usage");
+    const add = find("usage-add-toggle");
+    const extra = find("usage-more-providers");
+    const chip = host.all().find(node => node.textContent === "+ Kimi Code")!;
+    expect(extra.hidden).toBe(true);
+    expect(add.hidden).toBe(false);
+    expect(add.attributes["aria-expanded"]).toBe("false");
+    click(add);
+    expect(extra.hidden).toBe(false);
+    expect(add.attributes["aria-expanded"]).toBe("true");
+    expect(local.mock.calls.some(([, path]) => path.startsWith("/usage/kimi-code"))).toBe(false);
+    panel.backOrClose();
+    expect(extra.hidden).toBe(true);
+    expect(document.activeElement).toBe(add);
+    expect(close).not.toHaveBeenCalled();
+    click(add);
+    click(chip);
+    await vi.waitFor(() => expect(find("usage-panel-root").dataset.usageView).toBe("kimi-code"));
+    panel.backOrClose();
+    await vi.waitFor(() => expect(document.activeElement).toBe(chip));
+    expect(extra.hidden).toBe(false);
+    click(find("usage-sort-toggle"));
+    expect(extra.hidden).toBe(true);
+    expect(add.hidden).toBe(true);
+    panel.close();
+    await panel.open("usage");
+    expect(add.hidden).toBe(false);
+    expect(extra.hidden).toBe(true);
+  } finally { panel.dispose(); }
+});
+
 it("支持通过官方 API 密钥配置更多订阅平台，保存后自动刷新并在总览可见", async () => {
   let kimiConfigured = false;
   local.mockImplementation(async (_token, path, body, method) => {

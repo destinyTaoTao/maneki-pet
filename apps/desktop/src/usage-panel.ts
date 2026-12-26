@@ -93,8 +93,7 @@ export function createUsagePanel(
         // 已提交的写入可以跨越重开。在途全量读取负责再次核对，不能用单项写入结果覆盖其他来源。
         if (pendingConfigs) return;
         configSummaries.set(provider, summary);
-        syncProviderChips();
-        syncOrderControls();
+        syncControls();
         if (active && currentView === "overview") void showCards(false);
       },
     } : undefined,
@@ -106,14 +105,16 @@ export function createUsagePanel(
 
   const sortToggle = button(t.usageSort, () => {
     sorting = !sorting;
-    syncOrderControls();
+    syncControls();
   });
   sortToggle.className = "usage-sort-toggle";
   sortToggle.setAttribute("aria-label", t.usageSortLabel);
   sortToggle.setAttribute("aria-pressed", "false");
 
   const heading = el("strong", t.usageManageAlerts);
-  usageOptions.append(usageButtons.overview, heading, sortToggle);
+  const addToggle = button(t.usageMoreProviders, () => setAdding(moreSection.hidden));
+  addToggle.className = "usage-add-toggle";
+  usageOptions.append(usageButtons.overview, heading, addToggle, sortToggle);
 
   // 为每张总览卡片挂载轻巧的上移/下移排序条，仅在开启「排序」时出现。
   const cardOrderControls = new Map<UsageProvider, { wrap: HTMLElement; up: HTMLButtonElement; down: HTMLButtonElement }>();
@@ -160,12 +161,16 @@ export function createUsagePanel(
     });
   }
 
-  // 总览底部提供「添加更多平台」芯片条，不把未配置的 API 平台堆满首屏。
-  const moreSection = el("section");
+  // 首屏留给已启用来源。展开时仅显示选项，选择来源后才进入配置。
+  const moreSection = el("div");
   moreSection.className = "usage-more-providers";
-  const moreTitle = el("small", t.usageMoreProviders);
-  const moreChips = el("div");
-  moreChips.className = "usage-more-chips";
+  moreSection.id = "usage-more-providers";
+  moreSection.hidden = true;
+  addToggle.setAttribute("aria-controls", moreSection.id);
+  function setAdding(open: boolean) {
+    moreSection.hidden = !open || addToggle.hidden;
+    addToggle.setAttribute("aria-expanded", String(!moreSection.hidden));
+  }
   const moreButtons = new Map<ApiUsageProvider, HTMLButtonElement>();
   for (const provider of apiUsageProviders) {
     const chip = button(`+ ${usageProviderLabel[provider]}`, () => {
@@ -174,16 +179,15 @@ export function createUsagePanel(
       });
     });
     moreButtons.set(provider, chip);
-    moreChips.append(chip);
+    moreSection.append(chip);
   }
-  moreSection.append(moreTitle, moreChips);
 
   const cardsWrap = el("div");
   cardsWrap.className = "usage-cards-stack";
   const usageHint = el("small", t.usageAlertsHint);
   usageHint.className = "usage-overview-hint";
 
-  usageRoot.append(usageOptions, configError, cardsWrap, moreSection);
+  usageRoot.append(usageOptions, configError, moreSection, cardsWrap);
   if (alerts) usageRoot.append(usageHint);
 
   function currentOrder(): UsageProvider[] {
@@ -210,14 +214,15 @@ export function createUsagePanel(
       cardsWrap.replaceChildren(...desiredCards);
     }
 
-    syncOrderControls();
+    syncControls();
   }
 
-  function syncOrderControls(): void {
+  function syncControls(): void {
     const visible = currentView === "overview" ? overviewProviders() : [];
     const canSort = currentView === "overview" && visible.length > 1;
     sortToggle.hidden = !canSort;
     if (!canSort && sorting) sorting = false;
+    syncAddOptions();
     usageRoot.dataset.usageSorting = String(sorting);
     sortToggle.setAttribute("aria-pressed", String(sorting));
     sortToggle.textContent = sorting ? t.usageSortDone : t.usageSort;
@@ -240,7 +245,7 @@ export function createUsagePanel(
     (hold.disabled ? controls[direction === "up" ? "down" : "up"] : hold).focus();
   }
 
-  function syncProviderChips(): void {
+  function syncAddOptions(): void {
     let hasUnconfigured = false;
     for (const provider of apiUsageProviders) {
       const show = configSummaries.get(provider)?.configured === false;
@@ -248,7 +253,8 @@ export function createUsagePanel(
       if (show) hasUnconfigured = true;
     }
     configError.hidden = currentView !== "overview" || !active || configState !== "failed";
-    moreSection.hidden = currentView !== "overview" || !options.saveConfig || !hasUnconfigured;
+    addToggle.hidden = !active || sorting || currentView !== "overview" || !options.saveConfig || !hasUnconfigured;
+    setAdding(!moreSection.hidden);
   }
 
   function loadConfigs(): Promise<void> {
@@ -285,8 +291,7 @@ export function createUsagePanel(
       configSummaries.clear();
       for (const provider of apiUsageProviders) usageCards[provider].hide();
     }
-    syncProviderChips();
-    syncOrderControls();
+    syncControls();
   }
 
   async function selectUsage(provider: UsageProvider | "overview", refocus?: UsageProvider): Promise<void> {
@@ -309,13 +314,16 @@ export function createUsagePanel(
       await (pendingConfigs ?? loadConfigs());
       if (current !== selection) return;
     } else {
-      syncProviderChips();
-      syncOrderControls();
+      syncControls();
     }
     const reading = showCards(false);
     if (refocus) {
-      const add = isApiUsageProvider(refocus) && !configSummaries.get(refocus)?.configured;
-      (add ? moreButtons.get(refocus) : usageButtons[refocus])?.focus();
+      if (isApiUsageProvider(refocus) && configSummaries.get(refocus)?.configured === false) {
+        setAdding(true);
+        moreButtons.get(refocus)?.focus();
+      } else if (usageCards[refocus].root.hidden) {
+        sortToggle.focus();
+      } else usageButtons[refocus].focus();
     }
     await reading;
   }
@@ -332,11 +340,15 @@ export function createUsagePanel(
   }
 
   applyOrder(localOrder);
-  syncProviderChips();
   return {
     root: usageRoot,
     select: selectUsage,
     back() {
+      if (!moreSection.hidden) {
+        setAdding(false);
+        addToggle.focus();
+        return true;
+      }
       if (!active || currentView === "overview" || !fromOverview) return false;
       showOverview();
       return true;
@@ -352,11 +364,10 @@ export function createUsagePanel(
       configState = "idle";
       configSummaries.clear();
       configError.hidden = true;
-      moreSection.hidden = true;
       sorting = false;
       draggingProvider = undefined;
       for (const card of Object.values(usageCards)) card.hide();
-      syncOrderControls();
+      syncControls();
     },
     refresh() {
       const current = ++selection;

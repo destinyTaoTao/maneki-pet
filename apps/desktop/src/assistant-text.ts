@@ -136,7 +136,7 @@ export const assistantText = {
     `${days} 天${hours ? ` ${hours} 小时` : ""}后重置（${exact}）`,
   usageAlerts: "用量告急时提醒",
   usageManageAlerts: "告急提醒",
-  usageAlertsHint: "额度剩余 10% 或更少时，同一窗口提醒一次。",
+  usageAlertsHint: "剩余 ≤ 10% 时，每个周期提醒一次。",
   balanceAlertsHint: "设置目标余额后，余额不超过目标的 10% 时提醒，间隔至少 12 小时。",
   usageAlertMessage: (host: string, label: string, percent: string, reset: string | null) =>
     reset ? `${host} ${label}仅剩 ${percent}，${reset} 重置。` : `${host} ${label}仅剩 ${percent}。`,
