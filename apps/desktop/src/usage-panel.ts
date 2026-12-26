@@ -51,6 +51,8 @@ export function createUsagePanel(
 
   let currentView: UsageProvider | "overview" = "overview";
   let configsLoaded = false;
+  let selection = 0;
+  let configRequest = 0;
   let sorting = false;
   let draggingProvider: UsageProvider | undefined;
   let localOrder: UsageProvider[] = normalizeUsageOrder(options.order?.current());
@@ -69,6 +71,7 @@ export function createUsagePanel(
       save: patch => options.saveConfig!(provider, patch),
       remove: () => options.deleteConfig!(provider),
       onConfigChanged: summary => {
+        configRequest++;
         configSummaries.set(provider, summary);
         syncProviderChips();
         syncOrderControls();
@@ -241,11 +244,14 @@ export function createUsagePanel(
 
   async function loadConfigs(): Promise<void> {
     if (!options.listConfigs) return;
+    const current = ++configRequest;
     try {
       const list = await options.listConfigs();
+      if (current !== configRequest) return;
       for (const item of list) configSummaries.set(item.provider, item);
       configsLoaded = true;
     } catch {
+      if (current !== configRequest) return;
       // 旧版 Runtime 无 /usage/providers 时仅保留本机 CLI 平台，不阻断用量查看。
     }
     syncProviderChips();
@@ -253,6 +259,7 @@ export function createUsagePanel(
   }
 
   async function selectUsage(provider: UsageProvider | "overview"): Promise<void> {
+    const current = ++selection;
     options.resetScroll();
     currentView = provider;
     if (provider !== "overview") sorting = false;
@@ -264,6 +271,7 @@ export function createUsagePanel(
     applyOrder(currentOrder());
     if (!configsLoaded && (provider === "overview" || isApiUsageProvider(provider))) {
       await loadConfigs();
+      if (current !== selection) return;
     } else {
       syncProviderChips();
       syncOrderControls();
@@ -287,6 +295,8 @@ export function createUsagePanel(
       applyOrder(currentOrder());
     },
     hide() {
+      selection++;
+      configRequest++;
       configsLoaded = false;
       sorting = false;
       draggingProvider = undefined;
@@ -294,7 +304,9 @@ export function createUsagePanel(
       syncOrderControls();
     },
     refresh() {
+      const current = selection;
       void loadConfigs().then(() => {
+        if (current !== selection) return;
         for (const card of Object.values(usageCards)) if (!card.root.hidden) void card.refresh();
       });
     },

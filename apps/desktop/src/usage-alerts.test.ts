@@ -58,6 +58,70 @@ it("默认关闭，开启后每 10 分钟最多查询一次，已显示窗口在
   expect(show).toHaveBeenCalledTimes(2);
 });
 
+it.each([1440, 10_080, 43_200])("OpenRouter %i 分钟限额没有重置时刻时跨重启只提醒一次，恢复后可再次告急", async durationMinutes => {
+  let usedPercent = 97;
+  let revision = "2026-12-26T01:00:00.000Z";
+  let fresh = true;
+  const fixture = setup(vi.fn(async (): Promise<AgentUsageView> => ({
+    status: "ready", configUpdatedAt: revision, snapshot: {
+      observedAt: Date.now() - (fresh ? 0 : 180_000),
+      windows: [{ durationMinutes, usedPercent, resetsAt: null, label: "密钥剩余额度", valueText: "fixture-amount" }],
+    },
+  })));
+  const first = new UsageAlerts("openrouter", fixture);
+  first.setEnabled(true);
+  first.setAvailable(true);
+  await vi.advanceTimersByTimeAsync(0);
+  first.setAvailable(false);
+  expect(fixture.show).toHaveBeenCalledOnce();
+  const stored = fixture.storage.getItem("maneki.openrouterUsageAlerts.shown");
+  expect(stored).toBeTruthy();
+  expect(stored).not.toContain("fixture-amount");
+  vi.setSystemTime(now + 13 * 60 * 60_000);
+  const next = new UsageAlerts("openrouter", fixture);
+  next.setAvailable(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fixture.show).toHaveBeenCalledOnce();
+  fresh = false;
+  usedPercent = 10;
+  await vi.advanceTimersByTimeAsync(interval);
+  fresh = true;
+  usedPercent = 90;
+  await vi.advanceTimersByTimeAsync(interval);
+  expect(fixture.show).toHaveBeenCalledOnce();
+  usedPercent = 89;
+  await vi.advanceTimersByTimeAsync(interval);
+  next.setAvailable(false);
+  usedPercent = 98;
+  const recovered = new UsageAlerts("openrouter", fixture);
+  recovered.setAvailable(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fixture.show).toHaveBeenCalledTimes(2);
+  revision = "2026-12-27T12:00:00.000Z";
+  await vi.advanceTimersByTimeAsync(interval);
+  expect(fixture.show).toHaveBeenCalledTimes(3);
+});
+
+it("DeepSeek 只有显式目标余额才参与告急，无周期余额保留十二小时冷却", async () => {
+  let configured = false;
+  const fixture = setup(vi.fn(async (): Promise<AgentUsageView> => ({
+    status: "ready", balanceTargetConfigured: configured,
+    snapshot: { observedAt: Date.now(), windows: [
+      { durationMinutes: null, usedPercent: 96, resetsAt: null, valueText: "¥4.00" },
+    ] },
+  })));
+  const alerts = new UsageAlerts("deepseek", fixture);
+  alerts.setEnabled(true);
+  alerts.setAvailable(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fixture.show).not.toHaveBeenCalled();
+  configured = true;
+  await vi.advanceTimersByTimeAsync(interval * 72);
+  expect(fixture.show).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(interval);
+  expect(fixture.show).toHaveBeenCalledTimes(2);
+});
+
 it("丢弃切换到勿扰、隐藏或有待答后才返回的读数", async () => {
   let resolveRead!: (value: AgentUsageView) => void;
   const pending = new Promise<AgentUsageView>(resolve => { resolveRead = resolve; });

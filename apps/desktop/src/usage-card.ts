@@ -33,13 +33,13 @@ function formatResetCountdown(resetsAt: number, now: number): string {
   if (diffMs <= 0) return t.usageResetPassed;
   const totalMinutes = Math.ceil(diffMs / 60_000);
   const exact = dateTime.format(resetsAt);
-  if (totalMinutes < 60) return `${totalMinutes} 分钟后重置（${exact}）`;
+  if (totalMinutes < 60) return t.usageCountdownMinutes(totalMinutes, exact);
   const hours = Math.floor(totalMinutes / 60);
   const mins = totalMinutes % 60;
-  if (hours < 24) return `${hours} 小时${mins ? ` ${mins} 分` : ""}后重置（${exact}）`;
+  if (hours < 24) return t.usageCountdownHours(hours, mins, exact);
   const days = Math.floor(hours / 24);
   const remHours = hours % 24;
-  return `${days} 天${remHours ? ` ${remHours} 小时` : ""}后重置（${exact}）`;
+  return t.usageCountdownDays(days, remHours, exact);
 }
 
 export function usageAlertText(notices: UsageNotice[]): string {
@@ -234,7 +234,7 @@ export function createUsageCard(
       targetLabel.textContent = t.usageTargetBalanceLabel;
       configTargetInput = document.createElement("input");
       configTargetInput.type = "number";
-      configTargetInput.min = "1";
+      configTargetInput.min = "0";
       configTargetInput.max = "1000000";
       configTargetInput.step = "any";
       configTargetInput.placeholder = "100";
@@ -265,13 +265,14 @@ export function createUsageCard(
       void (async () => {
         try {
           const next = await apiConfig.remove();
+          invalidateReading();
           apiConfig.onConfigChanged?.(next);
           configKeyInput!.value = "";
           if (configTargetInput) configTargetInput.value = "";
           view = { status: "idle", reason: "not_configured", snapshot: null };
           configFeedback!.textContent = t.usageConfigCleared;
         } catch {
-          configFeedback!.textContent = t.usageConfigFailed;
+          configFeedback!.textContent = t.usageDeleteFailed;
         } finally {
           savingConfig = false;
           renderConfig();
@@ -314,11 +315,12 @@ export function createUsageCard(
       void (async () => {
         try {
           const next = await apiConfig.save(patch);
+          invalidateReading();
           apiConfig.onConfigChanged?.(next);
           configKeyInput!.value = "";
           configOpen = false;
           configFeedback!.textContent = t.usageConfigSaved;
-          await refresh(true);
+          if (visible) void refresh();
         } catch {
           configFeedback!.textContent = t.usageConfigFailed;
         } finally {
@@ -347,7 +349,7 @@ export function createUsageCard(
     const hint = document.createElement("small");
     hint.id = hintId;
     hint.className = "agent-usage-alert-hint";
-    hint.textContent = t.usageAlertsHint;
+    hint.textContent = provider === "deepseek" ? t.balanceAlertsHint : t.usageAlertsHint;
     label.append(toggle);
     root.append(label, hint);
   }
@@ -387,6 +389,7 @@ export function createUsageCard(
       configClearButton.disabled = savingConfig;
     }
     const expanded = !overview && (configOpen ?? !configured);
+    if (!expanded && configKeyInput) configKeyInput.value = "";
     configSection.hidden = !expanded;
     configToggle.hidden = overview && configured;
     configToggle.textContent = overview
@@ -421,7 +424,8 @@ export function createUsageCard(
     const resetPassed = top.resetsAt !== null && top.resetsAt <= now;
     const previous = outdated || resetPassed;
     const remaining = Math.max(0, Math.min(100, 100 - top.usedPercent));
-    const state = previous ? "previous" : remaining <= lowUsageThreshold ? "low" : remaining <= 25 ? "warn" : "current";
+    const state = previous ? "previous" : view.balanceTargetConfigured === false ? "current"
+      : remaining <= lowUsageThreshold ? "low" : remaining <= 25 ? "warn" : "current";
     ring.dataset.state = state;
     ring.style?.setProperty?.("--ring-pct", String(Math.round(remaining)));
     ringValue.textContent = top.valueText && top.valueText.length <= 7
@@ -464,13 +468,17 @@ export function createUsageCard(
     windows.replaceChildren();
     for (const [index, window] of (data?.windows ?? []).entries()) {
       const resetPassed = window.resetsAt !== null && window.resetsAt <= now;
-      if (window.resetsAt !== null && !resetPassed) nextUpdate = Math.min(nextUpdate, window.resetsAt);
+      if (window.resetsAt !== null && !resetPassed) {
+        const untilMinuteChanges = (window.resetsAt - now) % 60_000 || 60_000;
+        nextUpdate = Math.min(nextUpdate, now + untilMinuteChanges);
+      }
       const remaining = Math.max(0, Math.min(100, 100 - window.usedPercent));
       const label = displayWindowLabel(window, index);
       const row = document.createElement("article");
       const previous = outdated || resetPassed;
-      const low = !previous && remaining <= lowUsageThreshold;
-      const warn = !previous && !low && remaining <= 25;
+      const compared = !previous && view.balanceTargetConfigured !== false;
+      const low = compared && remaining <= lowUsageThreshold;
+      const warn = compared && !low && remaining <= 25;
       row.dataset.usage = previous ? "previous" : low ? "low" : warn ? "warn" : "current";
       const heading = document.createElement("strong");
       heading.textContent = label;
@@ -508,8 +516,15 @@ export function createUsageCard(
     if (Number.isFinite(nextUpdate)) expiry = setTimeout(render, Math.min(nextUpdate - now, 2_147_483_647));
   }
 
-  function refresh(force = false): Promise<void> {
-    if (loading && !force) return loading;
+  function invalidateReading(): void {
+    generation++;
+    loading = undefined;
+    view = { status: "idle", snapshot: null };
+    clearTimeout(expiry);
+  }
+
+  function refresh(): Promise<void> {
+    if (loading) return loading;
     const current = ++generation;
     feedback.textContent = "";
     const job = (async () => {
@@ -562,10 +577,9 @@ export function createUsageCard(
       visible = false;
       root.hidden = true;
       configOpen = null;
-      generation++;
-      loading = undefined;
-      view = { status: "idle", snapshot: null };
-      clearTimeout(expiry);
+      if (configKeyInput) configKeyInput.value = "";
+      if (configFeedback) configFeedback.textContent = "";
+      invalidateReading();
     },
     refresh: () => refresh(),
     openConfig(): void {

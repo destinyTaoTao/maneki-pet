@@ -519,6 +519,41 @@ it("本地设置立即展开，后台配对完成时不重新打开已收起窗�
   } finally { panel.dispose(); }
 });
 
+it("用量明细跨过倒计时分钟边界时只重绘，关闭释放计时器", async () => {
+  vi.useFakeTimers();
+  const now = Date.now();
+  const { host, panel } = setup();
+  local.mockResolvedValue({ status: "ready", snapshot: { observedAt: now,
+    windows: [{ durationMinutes: 300, usedPercent: 20, resetsAt: now + 61_000 }] } });
+  const countdown = () => host.all().find(n => n.textContent.includes("分钟后重置"))?.textContent;
+  try {
+    await panel.open("codex-usage");
+    expect(countdown()).toContain("2 分钟后重置");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(countdown()).toContain("1 分钟后重置");
+    expect(local).toHaveBeenCalledTimes(2);
+    panel.close();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { panel.dispose(); vi.useRealTimers(); }
+});
+
+it("未设目标余额时明细与速览展示金额，不把默认刻度当成告急阈值", async () => {
+  const { host, panel } = setup();
+  const now = Date.now();
+  const view: AgentUsageView = { status: "ready", balanceTargetConfigured: false, snapshot: { observedAt: now, windows: [
+    { durationMinutes: null, usedPercent: 96, resetsAt: null, label: "账户余额", valueText: "¥4.00" },
+  ] } };
+  local.mockImplementation(async (_token, path) => path === "/usage/providers"
+    ? { providers: [{ provider: "deepseek", configured: true }] } : view);
+  try {
+    await panel.open("deepseek-usage");
+    const card = host.all().find(n => n.dataset.provider === "deepseek")!;
+    expect(card.all().some(n => n.textContent === "¥4.00")).toBe(true);
+    expect(card.all().some(n => n.dataset.usage === "low" || n.dataset.state === "low")).toBe(false);
+    expect(usageSummary(view, now)).toMatchObject({ state: "current" });
+  } finally { panel.dispose(); }
+});
+
 it("主动打开用量后才查询，刷新失败保留上次读数并可返回守夜", async () => {
   const observedAt = Date.now();
   const data = { observedAt, windows: [
@@ -674,6 +709,75 @@ it("支持通过官方 API 密钥配置更多订阅平台，保存后自动刷�
     await vi.waitFor(() => expect(kimiCard.all().some(node => node.textContent === "剩余 70%")).toBe(true));
     expect(kimiCard.all().some(node => node.textContent === "Pro")).toBe(true);
     expect(keyInput.value).toBe("");
+  } finally { panel.dispose(); }
+});
+
+it.each(["PUT", "DELETE"])("收起用量面板时等待 %s 完成，清除密钥输入且不发起后台读取", async method => {
+  const pending = pendingResult();
+  const { host, panel } = setup();
+  local.mockImplementation(async (_token, path, _body, verb) => {
+    if (path === "/usage/providers") return { providers: [{ provider: "kimi-code", configured: true }] };
+    if (path === "/usage/kimi-code/config" && verb === method) return pending.promise;
+    return { status: "idle", snapshot: null };
+  });
+  try {
+    await panel.open("kimi-code-usage");
+    const card = host.all().find(node => node.dataset.provider === "kimi-code")!;
+    card.all().find(node => node.textContent === t.usageEditConfig)!.dispatchEvent(new Event("click"));
+    const form = card.all().find(node => node.className === "usage-api-config")!;
+    const input = form.all().find(node => (node as unknown as { type?: string }).type === "password")!;
+    local.mockClear();
+    input.value = "test-key-value";
+    if (method === "PUT") form.requestSubmit();
+    else form.all().find(node => node.textContent === t.usageClearConfig)!.dispatchEvent(new Event("click"));
+    panel.close();
+    let idle = false;
+    const finished = panel.waitIdle().then(() => { idle = true; });
+    await vi.waitFor(() => expect(local).toHaveBeenCalledWith("local-token", "/usage/kimi-code/config", method === "PUT" ? expect.any(Object) : undefined, method));
+    expect(idle).toBe(false);
+    expect(input.value).toBe("");
+    pending.resolve({ config: { provider: "kimi-code", configured: method === "PUT" } });
+    await finished;
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(local.mock.calls.map(([, path]) => path)).toEqual(["/usage/kimi-code/config"]);
+  } finally { panel.dispose(); }
+});
+
+it("删除 API 配置后，迟到的上一轮读取不能恢复旧账户信息", async () => {
+  const reading = pendingResult();
+  const { host, panel } = setup();
+  local.mockImplementation(async (_token, path) => {
+    if (path === "/usage/providers") return { providers: [{ provider: "glm", configured: true }] };
+    if (path === "/usage/glm/config") return { config: { provider: "glm", configured: false } };
+    if (path === "/usage/glm/refresh") return reading.promise;
+    return { status: "idle", snapshot: null };
+  });
+  try {
+    const opening = panel.open("glm-usage");
+    await vi.waitFor(() => expect(local.mock.calls.some(([, path]) => path === "/usage/glm/refresh")).toBe(true));
+    const card = host.all().find(n => n.dataset.provider === "glm")!;
+    card.all().find(n => n.textContent === t.usageEditConfig)!.dispatchEvent(new Event("click"));
+    card.all().find(n => n.textContent === t.usageClearConfig)!.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(card.all().some(n => n.textContent === t.usageConfigCleared)).toBe(true));
+    reading.resolve({ status: "ready", plan: "old-account", snapshot: { observedAt: Date.now(),
+      windows: [{ durationMinutes: 300, usedPercent: 98, resetsAt: Date.now() + 60_000 }] } });
+    await opening;
+    expect(card.all().some(n => n.textContent === "old-account")).toBe(false);
+    expect(card.all().some(n => n.textContent === t.usageApiNotConfigured)).toBe(true);
+  } finally { panel.dispose(); }
+});
+
+it("关闭后迟到的配置列表不再启动用量采集", async () => {
+  const list = pendingResult();
+  const { panel } = setup();
+  local.mockImplementation(async (_token, path) => path === "/usage/providers" ? list.promise : { status: "idle", snapshot: null });
+  try {
+    const opening = panel.open("usage");
+    await vi.waitFor(() => expect(local).toHaveBeenCalledOnce());
+    panel.close();
+    list.resolve({ providers: [{ provider: "glm", configured: true }] });
+    await opening;
+    expect(local).toHaveBeenCalledOnce();
   } finally { panel.dispose(); }
 });
 

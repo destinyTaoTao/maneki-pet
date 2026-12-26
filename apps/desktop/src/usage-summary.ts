@@ -56,7 +56,7 @@ export function usageSummary(view: AgentUsageView, now: number) {
     amount: (previous ? t.briefOld : "") + label + " · " + amountText,
     when: t.usageUpdated(time(data.observedAt, now)) + " · " + reset,
     remainingPercent: Math.max(0, Math.min(100, remaining)),
-    state: previous ? "old" : 100 - selected.usedPercent <= lowUsageThreshold ? "low" : "current",
+    state: previous ? "old" : view.balanceTargetConfigured !== false && 100 - selected.usedPercent <= lowUsageThreshold ? "low" : "current",
     expires: !previous ? expires : undefined,
   };
 }
@@ -249,7 +249,7 @@ export function createUsageSummary(deps: SummaryDeps) {
           if (signal.aborted) return;
           if (data.snapshot?.windows.length) show(data);
           else if (data.status === "unavailable") {
-            render(data.reason === "auth_required" ? "未登录" : t.briefFailed);
+            render(data.reason === "auth_required" ? t.briefAuthRequired : t.briefFailed);
           } else if (provider === "claude-code") {
             const clients = await deps.clients(token, signal);
             if (!signal.aborted) render(t.briefReporter[reporterState(clients)]);

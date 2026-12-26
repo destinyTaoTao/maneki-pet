@@ -44,7 +44,8 @@ export class UsageAlerts {
   private nextPoll = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private displayRetry: ReturnType<typeof setTimeout> | undefined;
-  private readonly shown: Map<string, number>;
+  // null 表示只有周期、无明确重置点；等读数恢复后再允许同一周期告急。
+  private readonly shown: Map<string, number | null>;
   private readonly config: { storageKey: string; intervalMs: number };
 
   constructor(private readonly provider: UsageProvider, private readonly options: UsageAlertOptions) {
@@ -115,27 +116,40 @@ export class UsageAlerts {
     const now = Date.now();
     const snapshot = view.snapshot;
     if (view.status !== "ready" || !snapshot || snapshot.observedAt > now || now - snapshot.observedAt >= freshnessMs) return;
-    for (const [key, reset] of this.shown) if (reset <= now) this.shown.delete(key);
+    if (this.provider === "deepseek" && !view.balanceTargetConfigured) return;
+    for (const [key, reset] of this.shown) if (reset !== null && reset <= now) this.shown.delete(key);
 
-    const candidates = new Map<string, { window: UsageAlertWindow; receiptUntil: number }>();
+    const candidates = new Map<string, { window: UsageAlertWindow; receiptUntil: number | null }>();
+    const revision = view.configUpdatedAt ? view.configUpdatedAt + ":" : "";
+    let recovered = false;
     for (const window of snapshot.windows) {
-      if (window.usedPercent < 100 - lowUsageThreshold) continue;
-      const isBalanceWindow = window.resetsAt === null && Boolean(window.valueText);
-      if (!isBalanceWindow && (window.resetsAt === null || window.resetsAt <= now)) continue;
-      const receiptUntil = window.resetsAt ?? (now + balanceCooldownMs);
+      const periodic = this.provider === "openrouter" && window.durationMinutes !== null && window.resetsAt === null;
+      const balance = window.durationMinutes === null && window.resetsAt === null && !!window.valueText;
+      if (!periodic && !balance && (window.resetsAt === null || window.resetsAt <= now)) continue;
       const id = window.label ?? String(window.durationMinutes);
-      const key = `${id}:${window.resetsAt ?? "balance"}`;
+      const key = revision + id + ":" + (periodic ? "period-" + window.durationMinutes : window.resetsAt ?? "balance");
+      if (window.usedPercent < 100 - lowUsageThreshold) {
+        if (periodic && this.shown.delete(key)) recovered = true;
+        continue;
+      }
+      const receiptUntil = periodic ? null : window.resetsAt ?? (now + balanceCooldownMs);
       if (this.shown.has(key) || (candidates.get(key)?.window.usedPercent ?? 0) >= window.usedPercent) continue;
       candidates.set(key, { window: { ...window, resetsAt: window.resetsAt }, receiptUntil });
     }
+    if (recovered) this.saveReceipts();
     if (!candidates.size) return;
     const windows = [...candidates.values()].map(item => item.window).sort((a, b) => b.usedPercent - a.usedPercent);
     const resetBounds = windows.map(w => w.resetsAt).filter((v): v is number => v !== null);
     const expiresAt = Math.min(snapshot.observedAt + freshnessMs, ...resetBounds);
     if (!this.options.show({ provider: this.provider, windows, expiresAt })) return "blocked";
     for (const [key, entry] of candidates) this.shown.set(key, entry.receiptUntil);
-    this.writeLocal(`${this.config.storageKey}.shown`, [...this.shown].slice(-16));
+    this.saveReceipts();
     return undefined;
+  }
+
+  private saveReceipts(): void {
+    while (this.shown.size > 16) this.shown.delete(this.shown.keys().next().value!);
+    this.writeLocal(`${this.config.storageKey}.shown`, [...this.shown]);
   }
 
   private readLocal(key: string): unknown {
@@ -153,7 +167,8 @@ export class UsageAlerts {
   }
 }
 
-function isActiveReceipt(entry: unknown): entry is [string, number] {
-  return Array.isArray(entry) && typeof entry[0] === "string" && entry[0].length <= 64 &&
-    typeof entry[1] === "number" && Number.isFinite(entry[1]) && entry[1] > Date.now();
+function isActiveReceipt(entry: unknown): entry is [string, number | null] {
+  return Array.isArray(entry) && typeof entry[0] === "string" && entry[0].length <= 192 &&
+    (entry[1] === null ? /:period-\d+$/.test(entry[0])
+      : typeof entry[1] === "number" && Number.isFinite(entry[1]) && entry[1] > Date.now());
 }

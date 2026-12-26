@@ -99,7 +99,7 @@ export function createAssistantPanel(
 ) {
   const standalone = pet?.standalone === true;
   let snapshot: AssistantSnapshot | undefined;
-  const running = new Set<Promise<void>>();
+  const running = new Set<Promise<unknown>>();
   let tab: View = "sessions";
   let disposed = false;
   let refreshing: { controller: AbortController; full: boolean; again: boolean; done: Promise<void> } | undefined;
@@ -209,16 +209,16 @@ export function createAssistantPanel(
       if (!connection.token) return [];
       return listUsageProviders(connection.token);
     },
-    saveConfig: async (provider, patch) => {
+    saveConfig: (provider, patch) => track(async () => {
       await connect(true);
       if (!connection.token) throw new AssistantClientError("assistant_credential_pairing_required");
       return saveUsageProviderConfig(connection.token, provider, patch);
-    },
-    deleteConfig: async (provider) => {
+    }),
+    deleteConfig: provider => track(async () => {
       await connect(true);
       if (!connection.token) throw new AssistantClientError("assistant_credential_pairing_required");
       return deleteUsageProviderConfig(connection.token, provider);
-    },
+    }),
     ...(pet?.usageOrder && { order: pet.usageOrder }),
     returnToBoard: () => {
       selectTab("sessions");
@@ -356,13 +356,17 @@ export function createAssistantPanel(
     setNotice(t.errors[code] ?? `${t.unknown}（${code}）`, "error");
   }
 
-  function perform(action: () => Promise<void>): Promise<void> {
-    setNotice("");
-    const pending = (async () => {
-      try { await action(); } catch (error) { showError(error); }
-    })();
+  function track<T>(action: () => Promise<T>): Promise<T> {
+    const pending = action();
     running.add(pending);
     return pending.finally(() => { running.delete(pending); });
+  }
+
+  function perform(action: () => Promise<void>): Promise<void> {
+    setNotice("");
+    return track(async () => {
+      try { await action(); } catch (error) { showError(error); }
+    });
   }
 
   async function mutate(body: Record<string, unknown>): Promise<void> {
@@ -974,8 +978,8 @@ export function createAssistantPanel(
   selectTab("sessions");
   return {
     async waitIdle(): Promise<void> {
-      // 收起后等待已提交的设置或会话操作完成，再允许副窗回收。
-      await Promise.all(running);
+      // 每个操作在原入口处理错误。单项失败不能让副窗提前销毁，打断其他写入。
+      await Promise.allSettled(running);
     },
     setPetAppearance,
     backOrClose,
