@@ -28,7 +28,7 @@ const same = (a: Point, b: Point) => a.x === b.x && a.y === b.y;
 export class DesktopMotion implements MotionPreference {
   private mode: MotionMode = "off";
   private enabled = false;
-  private pausedForHover = false;
+  private hover: "away" | "active" | "parked" = "away";
   private held = false;
   private disposed = false;
   private next = 0;
@@ -63,12 +63,14 @@ export class DesktopMotion implements MotionPreference {
     if (value) return;
     this.pauseTravel();
   }
+  private get pausedForHover(): boolean {
+    return this.hover === "active" || (this.hover === "parked" && this.mode !== "roam");
+  }
   approach(nearby: boolean, stationary = false) {
     // 角色走到停放的光标下方时，仍可继续漫游。按下、拖动和面板另有独立保护。
-    const pause = nearby && !(this.mode === "roam" && stationary);
-    if (this.pausedForHover === pause) return;
-    this.pausedForHover = pause;
-    if (!pause) return;
+    const paused = this.pausedForHover;
+    this.hover = !nearby ? "away" : stationary ? "parked" : "active";
+    if (paused || !this.pausedForHover) return;
     this.next = this.env.now() + 8000;
     if (this.held) return;
     this.pauseTravel();

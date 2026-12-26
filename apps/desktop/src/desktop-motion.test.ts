@@ -122,6 +122,23 @@ it.each(["peek", "bounce", "patrol", "perch"] as const)("停放光标不改变 %
   expect(f.frames.size).toBe(0);
 });
 
+it("模式改变后按最后一次真实悬停状态判断，无需等下一条光标事件", async () => {
+  const f = setup("roam");
+  f.motion.approach(true, true);
+  f.motion.setMode("patrol");
+  await f.motion.tick();
+  expect(f.read).not.toHaveBeenCalled();
+  f.motion.setMode("roam");
+  await f.motion.tick();
+  expect(f.startStride).toHaveBeenCalledOnce();
+
+  const g = setup("patrol");
+  g.motion.approach(true, true);
+  g.motion.setMode("roam");
+  await g.motion.tick();
+  expect(g.startStride).toHaveBeenCalledOnce();
+});
+
 it.each(["roam", "patrol"] as const)("%s 高频刷新合并步态写入，按累计时间走同一路径", async mode => {
   const a = setup(mode), b = setup(mode);
   if (mode === "patrol") a.scene.window.y = b.scene.window.y = 537;
