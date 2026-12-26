@@ -52,6 +52,7 @@ function Get-WebViewRoles($WebViews, $PreviousRoles) {
 $fields = 'Name', 'ProcessId', 'ParentProcessId', 'CreationDate', 'PrivatePageCount', 'KernelModeTime', 'UserModeTime'
 $cores = [Environment]::ProcessorCount
 $roots = @()
+$desktopName = 'maneki-desktop.exe'
 $roles = @{}
 $previous = $null
 $clock = [Diagnostics.Stopwatch]::new()
@@ -59,7 +60,12 @@ do {
     $processes = Get-CimInstance -ClassName Win32_Process -Property $fields
     $time = $clock.Elapsed.TotalSeconds
     if (!$roots.Count) {
-        $roots += Find-ManekiRoot $processes 'maneki-desktop.exe' $DesktopId '-DesktopId'
+        # 隔离安装版每次生成独立程序名。仅在显式指定它的 PID 时采集，默认仍只匹配日用版。
+        if ($DesktopId) {
+            $trial = $processes | Where-Object { $_.ProcessId -eq $DesktopId -and $_.Name -match '^maneki-acceptance-[0-9a-f]{8}\.exe$' }
+            if ($trial) { $desktopName = $trial.Name }
+        }
+        $roots += Find-ManekiRoot $processes $desktopName $DesktopId '-DesktopId'
         # 先于桌宠独立启动的 Runtime 需显式指定，不能凭同名关联其他实例。
         if ($RuntimeId) { $roots += Find-ManekiRoot $processes 'maneki-runtime.exe' $RuntimeId '-RuntimeId' }
         $clock.Start()
@@ -98,7 +104,7 @@ do {
         $ticks += [long]$item.KernelModeTime + [long]$item.UserModeTime
         $key = "$($item.ProcessId)/$($item.CreationDate.Ticks)"
         switch ($item.Name) {
-            'maneki-desktop.exe' { $desktop += $bytes }
+            $desktopName { $desktop += $bytes }
             'maneki-runtime.exe' { $runtime += $bytes; $runtimeCount++ }
             'msedgewebview2.exe' {
                 $webview += $bytes

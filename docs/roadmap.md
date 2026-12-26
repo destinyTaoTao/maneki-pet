@@ -21,6 +21,10 @@
 
 在 `pnpm acceptance:windows prepare --headless` 与 `pnpm acceptance:windows finish` 之间运行 `node scripts/acceptance-watchdog-frames.mjs --panel`。默认只验菜单和排序，显式设置 `MANEKI_TOAST_ACCEPTANCE=1` 后会向隔离 Runtime 排入 6 项提醒并实际调用一次 Windows 通知。仅用于隔离验收，系统受理不代表人眼看到横幅。两套安装器中的旧版由当前源码改版本号生成，真实旧包升级另验。
 
+同一隔离环境下，单独运行 `node scripts/acceptance-watchdog-frames.mjs --menu` 检查主窗开合。播放器就绪 15 秒后，在 WebView2 内模拟右键与 Shift+F10 交替展开 6 次，核对五项图文的 DOM 命中区、中间和两侧空隙、Esc 收起后的页面焦点。Windows 原生穿透和系统焦点需另验。
+
+断开调试连接后每 5 秒记录一次全树私有内存，持续 90 秒。核对 19 个采样时段、Runtime 和渲染进程存续，断开前和重连后确认同一页面上的视频可见且正在播放。第 30 秒起的 13 个样本中，任一全树超过 300 MiB 或 Runtime 超过 75 MiB，脚本均返回失败。原始读数保存在该次 `frames.json` 的 `menu.rows`。这一项只覆盖菜单，进入用量速览、独立看板和长时间驻留需要另测。
+
 ### alpha.6 升级实测
 
 2026-12-26，Windows x64。桌面与 Runtime `0.2.0-alpha.6`，插件 `0.4.4`。本机试用包来自干净提交 [`d71b668`](https://github.com/destinyTaoTao/maneki-pet/commit/d71b6684488705480756191192c49a527eb35cf4)。执行 `pnpm release:windows --dogfood`，重跑构建、类型检查、内置素材校验和常规测试，770 项通过、2 项需单独开启。安装包未签名，未对外发布。

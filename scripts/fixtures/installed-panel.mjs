@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 // 仅在已验证的隔离安装目录上显式启用。通过正式接口排到同一毫秒，会产生一条 Windows 测试通知。
 async function scheduleBatch(appdata) {
@@ -28,15 +29,53 @@ async function scheduleBatch(appdata) {
 function menuGeometry() {
   const items = [...document.querySelectorAll(".orbit-item")].filter(el => el.checkVisibility());
   if (items.length !== 5) return;
+  if (items.some(item => item.getAnimations().some(animation => animation.playState === "running"))) return;
   const hits = items.map(item => {
     const disc = item.querySelector(".orbit-disc").getBoundingClientRect();
     const label = item.querySelector(".orbit-label").getBoundingClientRect();
+    const bounds = item.getBoundingClientRect();
     const x = disc.left + disc.width / 2;
-    const at = y => document.elementFromPoint(x, y)?.closest(".orbit-item");
-    return at(disc.top + disc.height / 2) === item && at(label.top + label.height / 2) === item &&
-      label.top > disc.bottom && !at((disc.bottom + label.top) / 2);
+    const y = disc.top + disc.height / 2;
+    // DOM 只能看到主窗底层和桌宠按钮，原生层再按视频透明度决定是否穿透。
+    const gap = (left, top) => document.elementFromPoint(left, top)?.matches("html,body,#app,.pet-button,.pet-button *");
+    return document.elementFromPoint(x, y)?.closest(".orbit-item") === item &&
+      document.elementFromPoint(x, label.top + label.height / 2)?.closest(".orbit-item") === item &&
+      label.top > disc.bottom && gap(x, (disc.bottom + label.top) / 2) &&
+      disc.left > bounds.left && disc.right < bounds.right &&
+      gap((bounds.left + disc.left) / 2, y) && gap((disc.right + bounds.right) / 2, y);
   });
   return hits.every(Boolean) && items.map(el => el.dataset.orbit);
+}
+
+async function openMenu(cdp, until, keyboard = false) {
+  const open = useKeyboard => {
+    const button = document.querySelector(".pet-button");
+    if (button.getAttribute("aria-expanded") === "true") return;
+    if (useKeyboard) {
+      button.focus();
+      button.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true }));
+    } else {
+      button.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    }
+  };
+  await cdp.evaluate(`(${open})(${keyboard})`);
+  await delay(450);
+  const icons = await until(() => cdp.evaluate("(" + menuGeometry.toString() + ")()"), "five menu icons and labels with transparent gaps");
+  assert.deepEqual(icons, ["watch", "usage", "say", "dnd", "settings"]);
+  return icons;
+}
+
+// 只操作主窗，不创建看板、不读用量、不截图。轮流覆盖右键和键盘路径。
+export async function exerciseInstalledMenu(cdp, until) {
+  const count = 6;
+  for (let i = 0; i < count; i++) {
+    await openMenu(cdp, until, i % 2 === 1);
+    assert.ok(await cdp.evaluate('document.activeElement.matches(".quick-watch")'));
+    await cdp.evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))');
+    assert.ok(await cdp.evaluate('document.querySelector(".pet-quick-menu").hidden && document.activeElement.matches(".pet-button")'));
+    await delay(400);
+  }
+  return count;
 }
 
 export async function verifyInstalledPanel({ cdp, evidence, appdata, until, openBoard, testToast }) {
@@ -46,17 +85,8 @@ export async function verifyInstalledPanel({ cdp, evidence, appdata, until, open
   const summary = () => [...document.querySelectorAll(".usage-summary-row")]
     .filter(el => el.checkVisibility()).map(row => row.dataset.provider);
   const stored = () => JSON.parse(localStorage.getItem("maneki.usageProviderOrder") || "[]");
-  const openMenu = async () => {
-    await evaluate(cdp, () => {
-      const button = document.querySelector(".pet-button");
-      if (button.getAttribute("aria-expanded") !== "true") {
-        button.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-      }
-    });
-    return until(() => evaluate(cdp, menuGeometry), "five menu icons and labels with transparent gaps");
-  };
   async function openUsage(expected) {
-    const icons = await openMenu();
+    const icons = await openMenu(cdp, until);
     await evaluate(cdp, () => document.querySelector('[data-orbit="usage"] .orbit-disc').click());
     const order = await until(async () => {
       const names = await evaluate(cdp, summary);
@@ -101,7 +131,7 @@ export async function verifyInstalledPanel({ cdp, evidence, appdata, until, open
   const proof = { icons, order, reopened: next };
   if (!testToast) return proof;
 
-  await openMenu();
+  await openMenu(cdp, until);
   await evaluate(cdp, () => document.querySelector(".quick-watch .orbit-label").click());
   const board = await openBoard();
   try {

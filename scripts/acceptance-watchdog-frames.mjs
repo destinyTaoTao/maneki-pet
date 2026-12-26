@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 import { createManekiClient } from "../packages/sdk/dist/index.js";
 import { acceptanceProfile } from "./fixtures/windows-profile.mjs";
 import { verifyInstalledDsh } from "./fixtures/installed-dsh-watchdog.mjs";
-import { verifyInstalledPanel } from "./fixtures/installed-panel.mjs";
+import { exerciseInstalledMenu, verifyInstalledPanel } from "./fixtures/installed-panel.mjs";
 
 // 用法：prepare --headless 后运行本脚本，最后由 acceptance:windows finish 卸载。
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
@@ -33,9 +33,10 @@ const sdkCycles = 24;
 const hookCycles = 12;
 const dshMode = process.argv[2] === "--dsh";
 const panelMode = process.argv[2] === "--panel";
-assert.ok(process.argv.length === (dshMode || panelMode ? 3 : 2), "Usage: node scripts/acceptance-watchdog-frames.mjs [--dsh|--panel]");
+const menuMode = process.argv[2] === "--menu";
+assert.ok(process.argv.length === (dshMode || panelMode || menuMode ? 3 : 2), "Usage: node scripts/acceptance-watchdog-frames.mjs [--dsh|--panel|--menu]");
 const result = { release: meta.evidence.release, os: release(), cpu: cpus()[0].model,
-  ...(dshMode ? { dshVersion: meta.evidence.dshVersion } : panelMode ? {} : { sampleCountPlanned: 2 * (sdkCycles + hookCycles), samples: [] }) };
+  ...(dshMode ? { dshVersion: meta.evidence.dshVersion } : panelMode || menuMode ? {} : { sampleCountPlanned: 2 * (sdkCycles + hookCycles), samples: [] }) };
 const evidence = mkdtempSync(join(lab, "frame-timing-"));
 
 async function until(check, label, timeoutMs = 15000) {
@@ -118,7 +119,7 @@ async function connect(label) {
     if (reply.exceptionDetails) throw new Error(reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text);
     return reply.result.value;
   }
-  await send("Network.enable", {});
+  if (!menuMode) await send("Network.enable", {});
   async function capture(path) {
     const { data } = await send("Page.captureScreenshot", { format: "png" });
     writeFileSync(path, Buffer.from(data, "base64"));
@@ -270,19 +271,7 @@ async function measure(cdp, clips, path, cycles, report) {
   return timing;
 }
 
-let app, cdp, env;
-try {
-  await clearSetupSessions();
-  // 清除同一隔离夹具上次可能残留的状态，避免在探针装好前就创建 thinking 的 Blob。
-  await observer.reportSession({ ...session, phase: "cancelled" });
-  env = {
-    ...acceptanceProfile(appdata, evidence),
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-address=127.0.0.1 --remote-debugging-port=0",
-  };
-  app = spawn(executable, [], { stdio: "ignore", windowsHide: true, env });
-  await once(app, "spawn");
-  cdp = await connect("main");
-  await until(() => cdp.evaluate('!!document.querySelector(".player-root")'), "desktop player");
+async function verifyFrames(cdp, env) {
   const defaultPack = read(new URL("../apps/desktop/config/builtin-packs.json", import.meta.url))[0];
   const manifest = await cdp.evaluate(`fetch(${JSON.stringify("/packs/" + defaultPack + "/assets.manifest.json")}).then((response) => response.json())`);
   const clips = Object.fromEntries(["thinking", "wave", "working"].map((id) =>
@@ -318,6 +307,68 @@ try {
     console.log(JSON.stringify(result.timing, null, 2));
     assert.ok(Object.values(result.timing.sdk).every((group) => group.p95Ms < 300), "Event to frame p95 must be below 300 ms");
   }
+}
+
+async function verifyMenu(cdp, desktopId, env) {
+  const lock = join(appdata, "com.manekipet.desktop/runtime/runtime.lock");
+  const { pid, heldSince } = read(lock);
+  assert.ok([desktopId, pid].every(n => Number.isSafeInteger(n) && n > 0) && typeof heldSince === "string");
+  const player = () => {
+    const video = document.querySelector(".player-root video");
+    if (document.visibilityState === "visible" && video?.checkVisibility() &&
+        video.readyState >= 2 && !video.paused && !video.ended) return performance.timeOrigin;
+  };
+  const playing = page => until(() => page.evaluate("(" + player.toString() + ")()"), "visible playing video");
+  const pageOrigin = await playing(cdp);
+  await delay(15000);
+  const cycles = await exerciseInstalledMenu(cdp, until);
+  assert.equal(await playing(cdp), pageOrigin, "main WebView reloaded during menu interaction");
+  const closed = once(cdp.socket, "close", { signal: AbortSignal.timeout(3000) });
+  cdp.socket.close();
+  await closed;
+
+  const shell = join(env.SystemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe");
+  const { stdout } = await promisify(execFile)(shell, ["-NoProfile", "-NonInteractive", "-Command",
+    `& ./scripts/measure-windows-resources.ps1 -DesktopId ${desktopId} -RuntimeId ${pid} -WebViewBreakdown -DurationSeconds 90 -IntervalSeconds 5 | ConvertTo-Json -Compress`,
+  ], { cwd: new URL("../", import.meta.url), env, windowsHide: true, timeout: 120000 });
+  const rows = JSON.parse(stdout);
+  result.menu = { cycles, rows };
+  const owner = read(lock);
+  assert.ok(owner.pid === pid && owner.heldSince === heldSince, "Runtime changed during measurement");
+  assert.ok(Array.isArray(rows) && rows.length === 19 &&
+    rows.every((r, i) => Math.floor(r.ElapsedSeconds / 5) === i), "incomplete 5-second sampling windows");
+  assert.ok(rows.every(r => r.RuntimeProcesses === 1 && r.DesktopMiB > 0 && r.RuntimeMiB > 0 &&
+    r.WebView2RendererMiB > 0 && r.TotalMiB > 0), "missing desktop, Runtime or WebView2 renderer");
+  const after = await connect("main");
+  try {
+    assert.equal(await playing(after), pageOrigin, "main WebView reloaded during measurement");
+  } finally { after.socket.close(); }
+  const idle = rows.filter(r => r.ElapsedSeconds >= 30);
+  assert.equal(idle.length, 13);
+  const total = idle.map(r => r.TotalMiB).sort((a, b) => a - b);
+  const summary = { cycles, samples: idle.length, medianMiB: total[Math.floor(total.length / 2)],
+    peakMiB: total.at(-1), runtimePeakMiB: Math.max(...idle.map(r => r.RuntimeMiB)),
+    overBudget: idle.filter(r => r.TotalMiB > 300 || r.RuntimeMiB > 75).length };
+  result.menu = { ...summary, rows };
+  console.log("Menu idle memory", JSON.stringify(summary));
+  assert.equal(summary.overBudget, 0, "menu idle memory exceeds Windows budget");
+}
+
+let app, cdp, env;
+try {
+  await clearSetupSessions();
+  // 清除同一隔离夹具上次可能残留的状态，避免在探针装好前就创建 thinking 的 Blob。
+  await observer.reportSession({ ...session, phase: "cancelled" });
+  env = {
+    ...acceptanceProfile(appdata, evidence),
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-address=127.0.0.1 --remote-debugging-port=0",
+  };
+  app = spawn(executable, [], { stdio: "ignore", windowsHide: true, env });
+  await once(app, "spawn");
+  cdp = await connect("main");
+  await until(() => cdp.evaluate('!!document.querySelector(".player-root")'), "desktop player");
+  if (menuMode) await verifyMenu(cdp, app.pid, env);
+  else await verifyFrames(cdp, env);
   result.passed = true;
 } catch (error) {
   result.passed = false;
