@@ -108,20 +108,23 @@ function parseTimestamp(value: unknown): number | null {
 function inferDurationMinutes(raw: Record<string, unknown>): number | null {
   const explicit = raw.durationMinutes ?? raw.duration_minutes ?? raw.windowDurationMins ?? raw.window_duration_mins;
   if (typeof explicit === "number" && Number.isSafeInteger(explicit) && explicit > 0) return explicit;
-  const hint = [raw.id, raw.window, raw.name, raw.label, raw.period]
-    .filter((item): item is string => typeof item === "string")
-    .join(" ")
-    .toLowerCase();
-  if (!hint) return null;
-  const hours = /(\d+)\s*(?:h|hr|hour|hours|小时)\b/.exec(hint);
-  if (hours) {
-    const n = Number(hours[1]);
-    if (n > 0 && n <= 720) return n * 60;
+  // 先取周期字段，再看桶名。分别匹配，避免把一个字段末尾的数字和另一个字段的单位拼起来。
+  for (const value of [raw.period, raw.window, raw.id, raw.name, raw.label]) {
+    if (typeof value !== "string") continue;
+    const hint = value.toLowerCase().replaceAll("_", " ");
+    // 中文的“时”后面没有英文单词边界。数字前排除小数点，避免把 1.5h 读成 5h。
+    const amount = /(?:^|[^a-z\d.,])(\d{1,3})[\s-]*(hours?\b|hr\b|h\b|小时|days?\b|d\b|天)/.exec(hint);
+    if (amount?.[2]) {
+      const n = Number(amount[1]);
+      if (amount[2] === "天" || amount[2].startsWith("d")) {
+        if (n === 1 || n === 7 || n === 30) return n * 1_440;
+      } else if (n > 0 && n <= 720) return n * 60;
+    }
+    if (/\bfive[\s-]?hour\b/.test(hint)) return 300;
+    if (/\b(weekly|week|seven[\s-]?day)\b|每周/.test(hint)) return 10_080;
+    if (/\bdaily\b|每日/.test(hint) || (!amount && /\bday\b/.test(hint))) return 1_440;
+    if (/\b(monthly|month)\b|每月/.test(hint)) return 43_200;
   }
-  if (/\b(five[_\s-]?hour|5h)\b/.test(hint)) return 300;
-  if (/\b(weekly|week|7d|seven[_\s-]?day)\b/.test(hint) || hint.includes("每周") || hint.includes("7 天")) return 10_080;
-  if (/\b(daily|day|24h|1d)\b/.test(hint) || hint.includes("每日")) return 1_440;
-  if (/\b(monthly|month|30d)\b/.test(hint) || hint.includes("每月")) return 43_200;
   return null;
 }
 
@@ -152,7 +155,7 @@ function formatGroupLabel(groupName: string | undefined, bucketId: string | unde
   if (lower.startsWith("gemini") || lower.includes("gemini")) return "Gemini";
   if (lower.startsWith("3p") || /third[\s_-]*party/i.test(lower)) return "第三方模型";
   if (lower.includes("claude") || lower.includes("gpt")) return cleanText(raw, 32);
-  const cleaned = raw.replace(/[-_](?:5h|weekly|7d|daily|monthly|24h)$/i, "").trim();
+  const cleaned = raw.replace(/[-_](?:5h|5\s*小时|weekly|7d|daily|1d|monthly|30d|24h)$/i, "").trim();
   return cleanText(cleaned, 32);
 }
 

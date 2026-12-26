@@ -77,6 +77,39 @@ describe("Antigravity 订阅额度读取与解析", () => {
     });
   });
 
+  it("下划线分隔的窗口和中文小时数保留各自周期，池名不重复周期", () => {
+    const parsed = parseAntigravityUsagePayload({ buckets: [
+      { id: "desk_5h", remaining_fraction: 0.8 },
+      { id: "desk_weekly", remaining_fraction: 0.7 },
+      { id: "desk_monthly", remaining_fraction: 0.1 },
+      { id: "other", period: "5 小时", remaining_fraction: 0.5 },
+      { id: "daily", window: "5小时额度", remaining_fraction: 0.3 },
+      { id: "extra_5小时", remaining_fraction: 0.65 },
+      { id: "alt", period: "30_day", remaining_fraction: 0.2 },
+    ] });
+    expect(parsed.windows.map(w => [w.durationMinutes, w.label, w.usedPercent])).toEqual([
+      [300, "desk · 5 小时", 20],
+      [10_080, "desk · 每周", 30],
+      [43_200, "desk · 每月", 90],
+      [300, "other · 5 小时", 50],
+      [300, "daily · 5 小时", 70],
+      [300, "extra · 5 小时", 35],
+      [43_200, "alt · 每月", 80],
+    ]);
+  });
+
+  it("明确的周期优先，不从小数、较长单词或不同字段凑出窗口", () => {
+    const parsed = parseAntigravityUsagePayload({ buckets: [
+      { id: "gemini-5h", period: "weekly", duration_minutes: 1_440 },
+      { id: "gemini-5h", period: "monthly" },
+      { id: "pool-1.5h" },
+      { id: "desk_monthlyrate" },
+      { id: "pool-5", label: "hours" },
+      { id: "pool", period: "17 天" },
+    ].map(bucket => ({ ...bucket, used_percent: 60 })) });
+    expect(parsed.windows.map(w => w.durationMinutes)).toEqual([1_440, 43_200, null, null, null, null]);
+  });
+
   it("相同显示名、时长和重置点下按原始组和桶去重，保留最低余量的模型池", () => {
     const base = { id: "weekly", remaining_fraction: 0.6 };
     const parsed = parseAntigravityUsagePayload({ groups: [
