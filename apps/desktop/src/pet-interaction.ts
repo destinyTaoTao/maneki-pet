@@ -172,7 +172,11 @@ export async function attachPetInteraction(
       context.drawImage(still, fit.left, fit.top, fit.width, fit.height);
     }
     const mask = packAlphaMask(context.getImageData(0, 0, MASK_SIZE, MASK_SIZE).data, facingLeft);
-    if (media && frame !== undefined) cached = { media, frame, mask };
+    if (media && frame !== undefined) {
+      // 暂停时只保留一张静帧，避免在满额的播放缓存外再存一张。
+      videoMasks.clear();
+      cached = { media, frame, mask };
+    }
     // 仍用原视频绘制，避免 VideoFrame 的缩放改变透明边缘。跨帧的读回不写入缓存。
     if (video && timestamp !== undefined && videoMasks.size < MAX_VIDEO_MASKS && frameTimestamp(video) === timestamp) {
       videoMasks.set(timestamp, mask);

@@ -325,6 +325,26 @@ describe("pet interaction native bridge", () => {
     expect(unavailable).not.toHaveBeenCalled();
   });
 
+  it("长视频暂停后只保留当前静帧，恢复播放时重新缓存循环帧", async () => {
+    const video = { paused: false, currentTime: 0, readyState: 4, currentSrc: "blob:pause", videoWidth: 320, videoHeight: 320 };
+    Object.assign(pet, { querySelector: (selector: string) => selector === "video" ? video : null });
+    Object.assign(context, { drawImage: vi.fn() });
+    let timestamp = 0;
+    vi.stubGlobal("VideoFrame", class { timestamp = timestamp; close() {} });
+    interaction = await attach(); await settle();
+    for (timestamp = 1; timestamp < 128; timestamp += 1) timer();
+    expect(context.getImageData).toHaveBeenCalledTimes(128);
+    video.paused = true;
+    video.currentTime = 5;
+    timer(); timer();
+    expect(context.getImageData).toHaveBeenCalledTimes(129);
+    video.paused = false;
+    timestamp = 0;
+    timer(); timer();
+    expect(context.getImageData).toHaveBeenCalledTimes(130);
+    expect(unavailable).not.toHaveBeenCalled();
+  });
+
   it("采样中途换帧或读不到时间戳时不复用错帧，也不报告轮廓故障", async () => {
     const video = { paused: false, readyState: 4, currentSrc: "blob:cat", videoWidth: 320, videoHeight: 320 };
     Object.assign(pet, { querySelector: (selector: string) => selector === "video" ? video : null });
