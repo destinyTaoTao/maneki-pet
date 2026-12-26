@@ -105,7 +105,8 @@ Runtime 在内存中维护按 `clientId + sourceId` 隔离的会话观察表，�
   - `thinking` 和 `working` 保留 30 分钟，`waiting_input` 保留 8 小时，终态保留 10 分钟。事件来源只要还有有效会话就在线。
   - 新观测更新阶段；较旧事件不得覆盖新阶段。聚合状态控制持续动画。
   - 等待身份默认由已鉴权的客户端、来源、宿主和会话 ID 组成。仅 Claude Code、Codex、dsh 的规范 UUID 会话可以在同一客户端、profile 和宿主内跨来源合并。聚合优先采用在线来源的最新观测，同一逻辑会话在看板、简报和等待计数中各占一项。项目显示名拒绝路径分隔符及控制字符。
-  - 新等待在勿扰关闭时向桌面发送 observations.waiting，携带 waitingId（供桌面作等值比较的标识）、clientId、sourceId、host、projectName、sessionId、可选 summary 与当前 waitingCount。等待结束、失效或用户标为已看见时，桌面收到 observations.waiting_cleared（同一 waitingId 和最新 waitingCount）并撤下对应提示。两类等待消息使用同一授权边界。
+  - 新等待在勿扰关闭时向桌面发送 observations.waiting，携带 waitingId（用于撤下提示）、clientId、sourceId、host、projectName、sessionId、selectionId（与当前看板快照相同的选择标识）、可选 summary 与当前 waitingCount。等待结束、失效或用户标为已看见时，桌面收到 observations.waiting_cleared（同一 waitingId 和最新 waitingCount）并撤下对应提示。两类等待消息使用同一授权边界。
+  - 桌面从收到气泡时就保留 selectionId。点击时复核来源、宿主、会话及该标识，已换轮的旧气泡不能切窗或选中新一轮。旧版 Runtime 未附该字段时沿用首次快照定位，显式收到无效标识时仅打开普通看板。同源同会话仍在等待时，原定位结束后保留当前卡片并提示待答已更新，不沿用上一轮操作菜单和焦点。简报、MCP 和宿主上报不增加此字段。
   - 桌面使用 desktop 权限向 /v1/observations/ack 提交 clientId / sourceId / host / sessionId / sequence，标为已看见。已看见保持宿主的等待状态，看板显示 acknowledged，简报仍计入。宿主恢复后的新等待可再次招手。既有 /v1/observations/dismiss 保留隐藏语义。看板快照为每一轮可操作的观察提供 Runtime 生成的 selectionId。新桌面确认或忽略时必须回传；Runtime 对 ack 强制校验，对兼容的旧版 dismiss 仅在调用方提供时校验。即使观察到期重建或 Runtime 重启且序号复用，旧选择仍应冲突。
 
 ### 4.2 全量快照上报（`POST /v1/observations/sessions`，需 `observe`）
