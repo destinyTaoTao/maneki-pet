@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   apiUsageProviders,
@@ -40,6 +41,7 @@ export class UsageConfigError extends Error {
 export class UsageConfigStore {
   private readonly filePath: string;
   private configs: Partial<Record<ApiUsageProvider, StoredUsageProviderConfig>> = {};
+  private lastUpdateMs = 0;
 
   constructor(configDir: string) {
     this.filePath = join(configDir, "usage-providers.json");
@@ -103,24 +105,27 @@ export class UsageConfigStore {
       ) {
         throw new UsageConfigError("invalid_target_balance");
       } else {
-        targetBalance = Math.round(patch.targetBalance * 100) / 100;
+        targetBalance = Math.round(patch.targetBalance * 100) / 100 || patch.targetBalance;
       }
     }
 
-    this.configs[provider] = {
+    const updated = Math.max(Date.now(), this.lastUpdateMs + 1);
+    const next: StoredUsageProviderConfig = {
       apiKey,
       ...(region ? { region } : {}),
       ...(targetBalance !== undefined ? { targetBalance } : {}),
-      updatedAt: new Date().toISOString(),
+      updatedAt: new Date(updated).toISOString(),
     };
-    this.save();
+    this.save({ ...this.configs, [provider]: next });
+    this.lastUpdateMs = updated;
     return this.summary(provider);
   }
 
   deleteConfig(provider: ApiUsageProvider): UsageProviderConfigSummary {
     if (this.configs[provider]) {
-      delete this.configs[provider];
-      this.save();
+      const next = { ...this.configs };
+      delete next[provider];
+      this.save(next);
     }
     return this.summary(provider);
   }
@@ -144,11 +149,14 @@ export class UsageConfigStore {
           candidate.targetBalance <= 1_000_000
           ? candidate.targetBalance
           : undefined;
+        const parsedTime = typeof candidate.updatedAt === "string" ? Date.parse(candidate.updatedAt) : NaN;
+        const updated = Number.isFinite(parsedTime) ? parsedTime : Date.now();
+        this.lastUpdateMs = Math.max(this.lastUpdateMs, Math.min(Date.now(), updated));
         this.configs[key] = {
           apiKey: candidate.apiKey,
           ...(region ? { region } : {}),
           ...(targetBalance !== undefined ? { targetBalance } : {}),
-          updatedAt: typeof candidate.updatedAt === "string" ? candidate.updatedAt : new Date().toISOString(),
+          updatedAt: new Date(updated).toISOString(),
         };
       }
     } catch {
@@ -157,13 +165,27 @@ export class UsageConfigStore {
     }
   }
 
-  private save(): void {
-    mkdirSync(dirname(this.filePath), { recursive: true });
-    const temp = `${this.filePath}.tmp-${process.pid}-${Date.now()}`;
-    const payload: StoredFile = { version: 1, providers: this.configs };
-    writeFileSync(temp, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-    try { chmodSync(temp, 0o600); } catch { /* Windows 忽略 POSIX mode */ }
-    renameSync(temp, this.filePath);
-    try { chmodSync(this.filePath, 0o600); } catch { /* Windows 忽略 POSIX mode */ }
+  private save(providers: StoredFile["providers"]): void {
+    const temp = `${this.filePath}.tmp-${randomUUID()}`;
+    const payload: StoredFile = { version: 1, providers };
+    let owned = false;
+    try {
+      mkdirSync(dirname(this.filePath), { recursive: true });
+      const fd = openSync(temp, "wx", 0o600);
+      owned = true;
+      try {
+        writeFileSync(fd, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      renameSync(temp, this.filePath);
+    } catch {
+      if (owned) {
+        try { unlinkSync(temp); } catch { /* 清理失败也不暴露临时文件路径。 */ }
+      }
+      throw new UsageConfigError("usage_config_write_failed", 503);
+    }
+    this.configs = providers;
   }
 }

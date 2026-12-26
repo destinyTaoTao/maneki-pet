@@ -357,20 +357,27 @@ export async function readAntigravityUsageFromBinary(
   run: typeof runAgyCommand = runAgyCommand,
 ): Promise<AntigravityReadResult> {
   // 优先使用 v1.5.22+ 专用子命令 `agy usage --json`；旧版 CLI 不支持时回退 `-p /usage --output-format json`。
+  if (signal.aborted || timeoutMs <= 0) return { windows: [], reason: "network_error" };
+  const deadline = performance.now() + timeoutMs;
   const primary = await run(binary, ["usage", "--json"], signal, timeoutMs);
+  if (signal.aborted || primary.timedOut || performance.now() >= deadline) return { windows: [], reason: "network_error" };
   if (primary.authRequired) return { windows: [], reason: "auth_required" };
+  if (primary.exitCode === null) return { windows: [], reason: "network_error" };
   const parsedPrimary = parseAntigravityUsageText(primary.stdout);
   if (parsedPrimary.windows.length > 0) return parsedPrimary;
 
-  if (signal.aborted || primary.timedOut) return { windows: [], reason: "network_error" };
   const unknownCommand = primary.exitCode !== 0 &&
     /unknown|unrecognized|flag provided but not defined|usage of agy/i.test(`${primary.stderr}\n${primary.stdout}`);
   if (!unknownCommand) {
     return { windows: [], reason: isAuthRequiredText(`${primary.stdout}\n${primary.stderr}`) ? "auth_required" : "network_error" };
   }
 
-  const fallback = await run(binary, ["-p", "/usage", "--output-format", "json"], signal, timeoutMs);
+  const remaining = Math.floor(deadline - performance.now());
+  if (remaining <= 0) return { windows: [], reason: "network_error" };
+  const fallback = await run(binary, ["-p", "/usage", "--output-format", "json"], signal, remaining);
+  if (signal.aborted || fallback.timedOut || performance.now() >= deadline) return { windows: [], reason: "network_error" };
   if (fallback.authRequired) return { windows: [], reason: "auth_required" };
+  if (fallback.exitCode === null) return { windows: [], reason: "network_error" };
   const parsedFallback = parseAntigravityUsageText(fallback.stdout);
   if (parsedFallback.windows.length > 0) return parsedFallback;
   return { windows: [], reason: "network_error" };

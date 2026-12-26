@@ -78,7 +78,7 @@ async function readBoundedJson(
   signal: AbortSignal,
 ): Promise<{ status: number; body?: unknown; reason?: AgentUsageReason }> {
   const parsedUrl = new URL(url);
-  if (parsedUrl.protocol !== "https:") return { status: 0, reason: "network_error" };
+  if (signal.aborted || parsedUrl.protocol !== "https:") return { status: 0, reason: "network_error" };
   let response: Response;
   try {
     response = await fetchFn(url, {
@@ -88,20 +88,18 @@ async function readBoundedJson(
         accept: "application/json",
       },
       redirect: "error",
-      signal: AbortSignal.any([signal, AbortSignal.timeout(HTTP_TIMEOUT_MS)]),
+      signal,
     });
   } catch {
     return { status: 0, reason: "network_error" };
   }
 
-  if (response.status === 401 || response.status === 403) {
-    return { status: response.status, reason: "invalid_key" };
-  }
-  if (response.status === 429) {
-    return { status: response.status, reason: "rate_limited" };
-  }
-  if (!response.ok) {
-    return { status: response.status, reason: "network_error" };
+  if (signal.aborted || !response.ok) {
+    void response.body?.cancel().catch(() => undefined);
+    const status = response.status;
+    const reason = signal.aborted ? "network_error"
+      : status === 401 || status === 403 ? "invalid_key" : status === 429 ? "rate_limited" : "network_error";
+    return { status, reason };
   }
 
   try {
@@ -114,8 +112,8 @@ async function readBoundedJson(
         const { done, value } = await reader.read();
         if (done) break;
         total += value.byteLength;
-        if (total > MAX_RESPONSE_BYTES) {
-          await reader.cancel().catch(() => undefined);
+        if (signal.aborted || total > MAX_RESPONSE_BYTES) {
+          void reader.cancel().catch(() => undefined);
           return { status: response.status, reason: "network_error" };
         }
         chunks.push(value);
@@ -126,6 +124,7 @@ async function readBoundedJson(
       if (Buffer.byteLength(text) > MAX_RESPONSE_BYTES) return { status: response.status, reason: "network_error" };
       bytes = Buffer.from(text, "utf8");
     }
+    if (signal.aborted) return { status: response.status, reason: "network_error" };
     return { status: response.status, body: JSON.parse(new TextDecoder().decode(bytes)) };
   } catch {
     return { status: response.status, reason: "network_error" };
@@ -370,9 +369,10 @@ async function fetchRegionProvider(
 export async function fetchApiProviderUsage(
   provider: ApiUsageProvider,
   config: StoredUsageProviderConfig,
-  signal: AbortSignal,
+  parent: AbortSignal,
   fetchFn: UsageFetch = fetch,
 ): Promise<ProviderFetchResult> {
+  const signal = AbortSignal.any([parent, AbortSignal.timeout(HTTP_TIMEOUT_MS)]);
   switch (provider) {
     case "kimi-code":
       return fetchRegionProvider(
@@ -408,6 +408,7 @@ export async function fetchApiProviderUsage(
 }
 
 interface CachedProviderState {
+  controller: AbortController;
   view: AgentUsageView;
   pending: Promise<AgentUsageView> | undefined;
   nextRefresh: number;
@@ -430,7 +431,7 @@ export class MultiProviderUsageManager {
     this.configStore = new UsageConfigStore(configDir);
     this.antigravity = new AntigravityUsage(options.readAntigravityUsage, options.monotonicNow);
     for (const provider of apiUsageProviders) {
-      this.states.set(provider, { view: { status: "idle", snapshot: null }, pending: undefined, nextRefresh: 0 });
+      this.resetProviderCache(provider);
     }
   }
 
@@ -465,12 +466,12 @@ export class MultiProviderUsageManager {
     if (this.lifetime.signal.aborted || now < state.nextRefresh) return Promise.resolve(state.view);
     state.nextRefresh = now + REFRESH_INTERVAL_MS;
     const reader = this.options.fetchApiUsage ?? ((p, cfg, sig) => fetchApiProviderUsage(p, cfg, sig));
+    const signal = AbortSignal.any([this.lifetime.signal, state.controller.signal]);
     state.pending = (async () => {
       try {
-        const result = await reader(provider, config, this.lifetime.signal);
-        if (!this.configStore.getSecret(provider)) {
-          state.view = { status: "idle", reason: "not_configured", snapshot: null };
-        } else if (result.windows.length === 0) {
+        const result = await reader(provider, config, signal);
+        if (signal.aborted) return { status: "idle" as const, snapshot: null };
+        if (result.windows.length === 0) {
           state.view = {
             status: "unavailable",
             ...(result.reason ? { reason: result.reason } : {}),
@@ -481,12 +482,15 @@ export class MultiProviderUsageManager {
         } else {
           state.view = {
             status: "ready",
+            configUpdatedAt: config.updatedAt,
+            ...(provider === "deepseek" ? { balanceTargetConfigured: config.targetBalance !== undefined } : {}),
             ...(result.plan ? { plan: result.plan } : {}),
             ...(result.sourceTag ? { sourceTag: result.sourceTag } : {}),
             snapshot: { observedAt: Date.now(), windows: result.windows },
           };
         }
       } catch {
+        if (signal.aborted) return { status: "idle" as const, snapshot: null };
         state.view = { status: "unavailable", reason: "network_error", snapshot: state.view.snapshot };
       }
       return state.view;
@@ -502,8 +506,11 @@ export class MultiProviderUsageManager {
   }
 
   private resetProviderCache(provider: ApiUsageProvider): void {
-    const state = this.states.get(provider)!;
-    state.view = { status: "idle", snapshot: null };
-    state.nextRefresh = 0;
+    // 先换整个状态再取消请求，让旧请求的 catch/finally 只能接触旧缓存。
+    const prior = this.states.get(provider);
+    this.states.set(provider, {
+      controller: new AbortController(), view: { status: "idle", snapshot: null }, pending: undefined, nextRefresh: 0,
+    });
+    prior?.controller.abort();
   }
 }

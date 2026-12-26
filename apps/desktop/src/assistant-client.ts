@@ -42,7 +42,8 @@ export class AssistantClientError extends Error {
 const base = "http://127.0.0.1:18100/v1";
 export function readUsage(token: string, provider: UsageProvider, refresh: boolean): Promise<AgentUsageView> {
   const path = `/usage/${provider}`;
-  return provider !== "claude-code" && refresh ? localCall(token, `${path}/refresh`, undefined, "POST") : localCall(token, path);
+  if (provider === "claude-code" || !refresh) return localCall(token, path);
+  return localCall(token, `${path}/refresh`, undefined, "POST", provider === "antigravity" ? { timeoutMs: 15_000 } : {});
 }
 
 export async function listUsageProviders(

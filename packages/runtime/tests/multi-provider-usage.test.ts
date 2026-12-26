@@ -1,9 +1,10 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   fetchApiProviderUsage,
+  MultiProviderUsageManager,
   parseDeepSeekUsage,
   parseGlmUsage,
   parseKimiCodeUsage,
@@ -24,6 +25,136 @@ afterEach(() => {
 });
 
 describe("官方多平台订阅额度解析与安全配置", () => {
+  it.each([401, 403, 429, 500])("官方端点 %i 取消失败正文，区域回退共享超时信号", async status => {
+    const cancelled = vi.fn();
+    const signals: Array<RequestInit["signal"]> = [];
+    const fetcher = async (_url: string, init: RequestInit) => {
+      signals.push(init.signal);
+      return new Response(new ReadableStream({ cancel: cancelled }), { status });
+    };
+    const result = await fetchApiProviderUsage("glm", { apiKey: "fixture-value", updatedAt: "", region: "auto" },
+      new AbortController().signal, fetcher);
+    const auth = status === 401 || status === 403;
+    expect(result.reason).toBe(auth ? "invalid_key" : status === 429 ? "rate_limited" : "network_error");
+    expect(cancelled).toHaveBeenCalledTimes(auth ? 2 : 1);
+    expect(signals).toHaveLength(auth ? 2 : 1);
+    expect(signals[0]).toBeInstanceOf(AbortSignal);
+    if (auth) expect(signals[1]).toBe(signals[0]);
+  });
+
+  it("配置变更中断第一个区域后不把已撤回的密钥送到第二个端点", async () => {
+    const controller = new AbortController();
+    const fetcher = vi.fn(async () => {
+      controller.abort();
+      return new Response("{}", { status: 401 });
+    });
+    await fetchApiProviderUsage("kimi-code", { apiKey: "test-value", updatedAt: "", region: "auto" }, controller.signal, fetcher);
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it("配置替换失败时保留旧密钥和缓存，不遗留临时文件，删除失败可以重试", async () => {
+    const dir = tempDir();
+    const path = join(dir, "usage-providers.json");
+    const backup = join(dir, "original");
+    const manager = new MultiProviderUsageManager(dir, { fetchApiUsage: async () => ({
+      windows: [{ durationMinutes: 300, usedPercent: 22, resetsAt: null }],
+    }) });
+    try {
+      const saved = manager.updateConfig("deepseek", { apiKey: "fixture-old-key", targetBalance: 40 });
+      const view = await manager.refreshApi("deepseek");
+      renameSync(path, backup);
+      mkdirSync(path); // 真实文件系统拒绝以文件替换目录。
+      expect(() => manager.updateConfig("deepseek", { apiKey: "fixture-new-key", targetBalance: 70 }))
+        .toThrow("usage_config_write_failed");
+      expect(() => manager.deleteConfig("deepseek")).toThrow("usage_config_write_failed");
+      expect(manager.listConfigs()).toContainEqual(saved);
+      expect(manager.currentApi("deepseek")).toEqual(view);
+      expect(readdirSync(dir).sort()).toEqual(["original", "usage-providers.json"]);
+      rmdirSync(path);
+      renameSync(backup, path);
+      manager.updateConfig("deepseek", { targetBalance: 50 });
+      expect(new UsageConfigStore(dir).getSecret("deepseek")?.apiKey).toBe("fixture-old-key");
+      expect(manager.deleteConfig("deepseek").configured).toBe(false);
+      expect(new UsageConfigStore(dir).getSecret("deepseek")).toBeUndefined();
+    } finally { manager.close(); }
+  });
+
+  it("配置 PUT 和 DELETE 磁盘失败只返回固定 503，不回显文件路径或密钥", async () => {
+    const dir = tempDir();
+    const runtime = await startRuntime({ configDir: dir, port: 0 });
+    try {
+      const configure = (method: "PUT" | "DELETE") => fetch(`http://127.0.0.1:${runtime.port}/v1/usage/glm/config`, {
+        method, headers: { authorization: `Bearer ${runtime.rootToken}`, "content-type": "application/json" },
+        ...(method === "PUT" ? { body: JSON.stringify({ apiKey: "test-value-private" }) } : {}),
+      });
+      const saved = await configure("PUT");
+      expect(saved.status).toBe(200);
+      await saved.body?.cancel();
+      const path = join(dir, "usage-providers.json");
+      renameSync(path, join(dir, "backup"));
+      mkdirSync(path);
+      for (const method of ["PUT", "DELETE"] as const) {
+        const response = await configure(method);
+        expect(response.status).toBe(503);
+        expect(response.headers.get("cache-control")).toBe("no-store");
+        expect(await response.json()).toEqual({ error: "usage_config_write_failed" });
+      }
+    } finally { await runtime.stop(); }
+  });
+
+  it.each(["替换", "删除后重配"] as const)("%s 后立即独立刷新，旧响应不得写回、泄露读数或解除新请求合并", async mode => {
+    type Reading = { windows: { durationMinutes: number; usedPercent: number; resetsAt: null }[] };
+    const pending: Array<{ signal: AbortSignal; finish(value: Reading): void }> = [];
+    const manager = new MultiProviderUsageManager(tempDir(), {
+      fetchApiUsage: (_provider, _config, signal) => new Promise<Reading>(finish => pending.push({ signal, finish })),
+    });
+    const reading = (usedPercent: number) => ({ windows: [{ durationMinutes: 300, usedPercent, resetsAt: null }] });
+    try {
+      manager.updateConfig("glm", { apiKey: "fixture-old-key" });
+      const old = manager.refreshApi("glm");
+      if (mode === "删除后重配") manager.deleteConfig("glm");
+      const current = manager.updateConfig("glm", { apiKey: "fixture-new-key" });
+      const active = manager.refreshApi("glm");
+      expect(pending).toHaveLength(2);
+      expect(pending[0]!.signal.aborted).toBe(true);
+      expect(pending[1]!.signal.aborted).toBe(false);
+      pending[0]!.finish(reading(99));
+      expect((await old).snapshot).toBeNull();
+      expect(manager.currentApi("glm").snapshot).toBeNull();
+      expect(manager.refreshApi("glm")).toBe(active);
+      pending[1]!.finish(reading(31));
+      expect(await active).toMatchObject({ status: "ready", configUpdatedAt: current.updatedAt, snapshot: { windows: [{ usedPercent: 31 }] } });
+      expect(manager.currentApi("glm")).toEqual(await active);
+    } finally { manager.close(); }
+  });
+
+  it("旧请求失败不能覆盖新读数，删除后迟到结果不重新填入缓存", async () => {
+    let rejectOld!: (reason: Error) => void;
+    let release!: () => void;
+    const success = { windows: [{ durationMinutes: 300, usedPercent: 28, resetsAt: null }] };
+    const reader = vi.fn().mockImplementationOnce(() => new Promise((_, reject) => { rejectOld = reject; }))
+      .mockResolvedValueOnce(success)
+      .mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(success); }));
+    const manager = new MultiProviderUsageManager(tempDir(), { fetchApiUsage: reader });
+    try {
+      manager.updateConfig("glm", { apiKey: "fixture-old-key" });
+      const old = manager.refreshApi("glm");
+      manager.updateConfig("glm", { apiKey: "fixture-new-key" });
+      const current = manager.refreshApi("glm");
+      expect(reader).toHaveBeenCalledTimes(2);
+      const ready = await current;
+      rejectOld(new Error("late failure"));
+      expect((await old).snapshot).toBeNull();
+      expect(manager.currentApi("glm")).toEqual(ready);
+      manager.updateConfig("glm", { region: "cn" });
+      const late = manager.refreshApi("glm");
+      manager.deleteConfig("glm");
+      release();
+      expect((await late).snapshot).toBeNull();
+      expect(manager.currentApi("glm")).toEqual({ status: "idle", reason: "not_configured", snapshot: null });
+    } finally { manager.close(); }
+  });
+
   it("解析 Kimi Code、智谱 GLM、DeepSeek 与 OpenRouter 官方返回结构", () => {
     const kimi = parseKimiCodeUsage({
       user: { membership: { level: "LEVEL_ADVANCED" } },
@@ -123,6 +254,23 @@ describe("官方多平台订阅额度解析与安全配置", () => {
     expect(reloaded.getSecret("deepseek")?.apiKey).toBe("sk-deepseek-1234567890");
     expect(reloaded.deleteConfig("deepseek").configured).toBe(false);
     expect(reloaded.getSecret("deepseek")).toBeUndefined();
+  });
+
+  it("DeepSeek 进度环默认值不冒充已设告警目标，更新及清除目标随读数生效", async () => {
+    const dir = tempDir();
+    const manager = new MultiProviderUsageManager(dir, { fetchApiUsage: async () => ({
+      windows: [{ durationMinutes: null, usedPercent: 91, resetsAt: null, valueText: "¥9.00" }],
+    }) });
+    try {
+      const initial = manager.updateConfig("deepseek", { apiKey: "fixture-key-value" });
+      expect(await manager.refreshApi("deepseek")).toMatchObject({ balanceTargetConfigured: false, configUpdatedAt: initial.updatedAt });
+      const changed = manager.updateConfig("deepseek", { targetBalance: 0.004 });
+      expect(changed.updatedAt).not.toBe(initial.updatedAt);
+      expect(new UsageConfigStore(dir).summary("deepseek").targetBalance).toBe(0.004);
+      expect(await manager.refreshApi("deepseek")).toMatchObject({ balanceTargetConfigured: true, configUpdatedAt: changed.updatedAt });
+      manager.updateConfig("deepseek", { targetBalance: null });
+      expect(await manager.refreshApi("deepseek")).toMatchObject({ balanceTargetConfigured: false });
+    } finally { manager.close(); }
   });
 
   it("Runtime HTTP 接口严格鉴权，支持 Antigravity 与多平台配置、刷新及删除清理", async () => {

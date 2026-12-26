@@ -1,7 +1,17 @@
 import { afterEach, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-import { assistantCall } from "./assistant-client.js";
+import { assistantCall, readUsage } from "./assistant-client.js";
 afterEach(() => vi.unstubAllGlobals());
+it("仅 Antigravity 主动刷新为 CLI 的 12 秒总预算留出回传时间", async () => {
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => new AbortController().signal);
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("{}")));
+  try {
+    await readUsage("fixture", "antigravity", true);
+    await readUsage("fixture", "antigravity", false);
+    await readUsage("fixture", "glm", true);
+    expect(timeout.mock.calls).toEqual([[15_000], [10_000], [10_000]]);
+  } finally { timeout.mockRestore(); }
+});
 it("保留服务端冲突错误码，表单草稿可以据此保留而非假报成功", async () => {
   const fetcher = vi
     .fn()

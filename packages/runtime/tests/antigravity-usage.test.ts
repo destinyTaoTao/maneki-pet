@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { performance } from "node:perf_hooks";
 import {
   AntigravityUsage,
   parseAntigravityUsagePayload,
@@ -8,6 +9,25 @@ import {
 } from "../src/antigravity-usage.js";
 
 describe("Antigravity 订阅额度读取与解析", () => {
+  it("旧版回退仅使用剩余时间，超时即使有完整的部分输出也不计成成功", async () => {
+    const budgets: number[] = [];
+    const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+    try {
+      const result = await readAntigravityUsageFromBinary("agy.exe", new AbortController().signal, 12_000,
+        async (_bin, args, _signal, timeout) => {
+          budgets.push(timeout!);
+          if (args[0] === "usage") {
+            clock.mockReturnValue(9_100);
+            return { stdout: "", stderr: "unknown command", exitCode: 2, authRequired: false, timedOut: false };
+          }
+          const stdout = JSON.stringify({ groups: [{ id: "gemini", buckets: [{ id: "gemini-5h", remaining_fraction: 0.4 }] }] });
+          return { stdout, stderr: "", exitCode: null, authRequired: false, timedOut: true };
+        });
+      expect(budgets).toEqual([12_000, 3_000]);
+      expect(result).toEqual({ windows: [], reason: "network_error" });
+    } finally { clock.mockRestore(); }
+  });
+
   it("解析标准 command.data.groups 多池额度，把未启动纪元时间归一为 null", () => {
     const parsed = parseAntigravityUsagePayload({
       command: {

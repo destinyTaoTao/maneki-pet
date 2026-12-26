@@ -584,18 +584,18 @@ export class LocalHttpApi {
         return;
       }
       res.setHeader("cache-control", "no-store");
-      if (method === "DELETE") {
-        this.sendJson(res, 200, { config: this.deps.usageManager.deleteConfig(provider) });
-        return;
-      }
-      const body = await this.readJson(req, res, 4096);
-      if (body === undefined) return;
-      const allowedKeys = new Set(["apiKey", "region", "targetBalance"]);
-      if (Object.keys(body).some((key) => !allowedKeys.has(key))) {
-        this.sendJson(res, 400, { error: "unknown_usage_config_field" });
-        return;
-      }
       try {
+        if (method === "DELETE") {
+          this.sendJson(res, 200, { config: this.deps.usageManager.deleteConfig(provider) });
+          return;
+        }
+        const body = await this.readJson(req, res, 4096);
+        if (body === undefined) return;
+        const allowedKeys = new Set(["apiKey", "region", "targetBalance"]);
+        if (Object.keys(body).some((key) => !allowedKeys.has(key))) {
+          this.sendJson(res, 400, { error: "unknown_usage_config_field" });
+          return;
+        }
         const config = this.deps.usageManager.updateConfig(provider, body);
         this.sendJson(res, 200, { config });
       } catch (error) {

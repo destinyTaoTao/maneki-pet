@@ -49,6 +49,9 @@ export interface AgentUsageWindow {
 
 export interface AgentUsageView {
   status: "idle" | "ready" | "unavailable";
+  /** API 读数对应的配置版本，与配置摘要的 updatedAt 相同。 */
+  configUpdatedAt?: string;
+  balanceTargetConfigured?: boolean;
   reason?: AgentUsageReason;
   plan?: string;
   sourceTag?: string;
