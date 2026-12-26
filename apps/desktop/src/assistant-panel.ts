@@ -98,6 +98,7 @@ export function createAssistantPanel(
 ) {
   let snapshot: AssistantSnapshot | undefined;
   const running = new Set<Promise<unknown>>();
+  const usageWrites = new Set<Promise<unknown>>();
   let tab: View = "sessions";
   let disposed = false;
   let refreshing: { controller: AbortController; full: boolean; again: boolean; done: Promise<void> } | undefined;
@@ -186,12 +187,12 @@ export function createAssistantPanel(
       await connect(true);
       if (!connection.token) throw new AssistantClientError("assistant_credential_pairing_required");
       return saveUsageProviderConfig(connection.token, provider, patch);
-    }),
+    }, usageWrites),
     deleteConfig: provider => track(async () => {
       await connect(true);
       if (!connection.token) throw new AssistantClientError("assistant_credential_pairing_required");
       return deleteUsageProviderConfig(connection.token, provider);
-    }),
+    }, usageWrites),
     ...(pet?.usageOrder && { order: pet.usageOrder }),
     onView(provider) {
       heading.textContent = provider === "overview" ? t.usageTitle : usageProviderLabel[provider];
@@ -300,10 +301,10 @@ export function createAssistantPanel(
     setNotice(t.errors[code] ?? `${t.unknown}（${code}）`, "error");
   }
 
-  function track<T>(action: () => Promise<T>): Promise<T> {
+  function track<T>(action: () => Promise<T>, requests = running): Promise<T> {
     const pending = action();
-    running.add(pending);
-    return pending.finally(() => { running.delete(pending); });
+    requests.add(pending);
+    return pending.finally(() => { requests.delete(pending); });
   }
 
   function perform(action: () => Promise<void>): Promise<void> {
@@ -939,7 +940,10 @@ export function createAssistantPanel(
   return {
     async waitIdle(): Promise<void> {
       // 每个操作在原入口处理错误。收起时也让已经提交的写入正常完成。
-      await Promise.allSettled(running);
+      await Promise.allSettled([...running, ...usageWrites]);
+    },
+    async waitForUsageWrites(): Promise<void> {
+      await Promise.allSettled(usageWrites);
     },
     backOrClose,
     snoozeCompanion,

@@ -79,7 +79,8 @@ function setup(alerts?: Parameters<typeof createAssistantPanel>[6]) {
     host as unknown as HTMLElement, close, () => undefined,
     new PanelNode() as unknown as HTMLElement, companion, undefined, alerts,
   );
-  return { host, panel, close };
+  const byClass = (name: string) => host.all().find(node => node.className === name)!;
+  return { host, panel, close, byClass };
 }
 
 beforeEach(() => {
@@ -940,17 +941,16 @@ it("总览仅提供接入引导，在 Claude 明细中显示命令，离开后�
 });
 
 it("用量管理默认只显示已启用的来源，按需添加，返回时恢复触发按钮", async () => {
-  const { host, panel, close } = setup();
+  const { host, panel, close, byClass } = setup();
   local.mockImplementation(async (_token, path) => {
     if (path === "/usage/providers") return { providers: [{ provider: "kimi-code", configured: false }] };
     return { status: "idle", snapshot: null };
   });
-  const find = (cls: string) => host.all().find(node => node.className === cls)!;
   const click = (node: PanelNode) => node.dispatchEvent(new Event("click"));
   try {
     await panel.open("usage");
-    const add = find("usage-add-toggle");
-    const extra = find("usage-more-providers");
+    const add = byClass("usage-add-toggle");
+    const extra = byClass("usage-more-providers");
     const chip = host.all().find(node => node.textContent === "+ Kimi Code")!;
     expect(extra.hidden).toBe(true);
     expect(add.hidden).toBe(false);
@@ -965,11 +965,11 @@ it("用量管理默认只显示已启用的来源，按需添加，返回时恢�
     expect(close).not.toHaveBeenCalled();
     click(add);
     click(chip);
-    await vi.waitFor(() => expect(find("usage-panel-root").dataset.usageView).toBe("kimi-code"));
+    await vi.waitFor(() => expect(byClass("usage-panel-root").dataset.usageView).toBe("kimi-code"));
     panel.backOrClose();
     await vi.waitFor(() => expect(document.activeElement).toBe(chip));
     expect(extra.hidden).toBe(false);
-    click(find("usage-sort-toggle"));
+    click(byClass("usage-sort-toggle"));
     expect(extra.hidden).toBe(true);
     expect(add.hidden).toBe(true);
     panel.close();
@@ -1141,6 +1141,59 @@ it.each(["换来源", "换账号"])("明细刷新期间回到总览，%s后卡�
   } finally { panel.dispose(); }
 });
 
+function submitGlmChange(card: PanelNode, method: string) {
+  if (method === "PUT") {
+    const form = card.all().find(n => n.className === "usage-api-config")!;
+    form.all().find(n => (n as unknown as { type?: string }).type === "password")!.value = "fixture-key";
+    form.requestSubmit();
+  } else {
+    card.all().find(n => n.textContent === t.usageEditConfig)!.dispatchEvent(new Event("click"));
+    card.all().find(n => n.textContent === t.usageClearConfig)!.dispatchEvent(new Event("click"));
+  }
+}
+
+it.each([
+  ["PUT", "返回"], ["DELETE", "返回"], ["PUT", "收起"], ["DELETE", "写入失败"],
+] as const)("提交 %s 后%s，速览只等待已提交的来源配置，本机行立即可见", async (method, action) => {
+  const { host, panel } = setup();
+  const pending = pendingResult();
+  let configured = method === "DELETE";
+  local.mockImplementation(async (_token, path, _body, verb) => {
+    if (path === "/usage/providers") return { providers: [{ provider: "glm", configured }] };
+    if (path === "/usage/glm/config" && verb === method) {
+      await pending.promise;
+      if (action === "写入失败") throw new Error("write failed");
+      configured = method === "PUT";
+      return { config: { provider: "glm", configured } };
+    }
+    return { status: "idle", snapshot: null };
+  });
+  const providers = vi.fn(async () => [{ provider: "glm" as const, configured }]);
+  const read = vi.fn(async (): Promise<AgentUsageView> => ({ status: "idle", snapshot: null }));
+  const summary = createUsageSummary({
+    access: async () => "test", read, providers, waitForWrites: panel.waitForUsageWrites,
+    clients: async () => [], details: vi.fn(), back: vi.fn(),
+  });
+  try {
+    await panel.open("glm-usage");
+    const card = host.all().find(n => n.dataset.provider === "glm")!;
+    submitGlmChange(card, method);
+    await vi.waitFor(() => expect(local.mock.calls.some(([, path]) => path === "/usage/glm/config")).toBe(true));
+    panel.close();
+    const opening = summary.open();
+    await vi.waitFor(() => expect(read.mock.calls.length).toBeGreaterThanOrEqual(3));
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(providers).not.toHaveBeenCalled();
+    if (action === "收起") summary.close();
+    pending.resolve(undefined);
+    await opening;
+    const shown = (summary.root as unknown as PanelNode).children.find(row => row.dataset.provider === "glm")!;
+    expect(providers).toHaveBeenCalledTimes(action === "收起" ? 0 : 1);
+    expect(shown.hidden).toBe(action === "收起" || !configured);
+    expect(read).toHaveBeenCalledTimes(shown.hidden ? 3 : 4);
+  } finally { pending.resolve(undefined); summary.close(); panel.dispose(); }
+});
+
 it.each(["PUT", "DELETE"])("明细提交 %s 后立即切到总览，完成时同步卡片可见性", async method => {
   const pending = pendingResult();
   const { host, panel } = setup();
@@ -1152,14 +1205,7 @@ it.each(["PUT", "DELETE"])("明细提交 %s 后立即切到总览，完成时同
   try {
     await panel.open("glm-usage");
     const card = host.all().find(n => n.dataset.provider === "glm")!;
-    if (method === "PUT") {
-      const form = card.all().find(n => n.className === "usage-api-config")!;
-      form.all().find(n => (n as unknown as { type?: string }).type === "password")!.value = "fixture-key";
-      form.requestSubmit();
-    } else {
-      card.all().find(n => n.textContent === t.usageEditConfig)!.dispatchEvent(new Event("click"));
-      card.all().find(n => n.textContent === t.usageClearConfig)!.dispatchEvent(new Event("click"));
-    }
+    submitGlmChange(card, method);
     await vi.waitFor(() => expect(local.mock.calls.some(([, path]) => path === "/usage/glm/config")).toBe(true));
     host.all().find(n => n.textContent === t.usageOverview)!.dispatchEvent(new Event("click"));
     await vi.waitFor(() => expect(card.hidden).toBe(method === "PUT"));
@@ -1169,7 +1215,9 @@ it.each(["PUT", "DELETE"])("明细提交 %s 后立即切到总览，完成时同
   } finally { panel.dispose(); }
 });
 
-it.each(["usage", "openrouter-usage"] as const)("保存期间关闭又重开 %s，旧写入不能取消新配置或丢失其他平台", async target => {
+it.each([
+  ["usage", false], ["openrouter-usage", false], ["usage", true], ["openrouter-usage", true],
+] as const)("保存期间关闭重开 %s，旧读取失败=%s，写入成功后仍能取得全部配置", async (target, staleFailure) => {
   const pending = pendingResult(), list = pendingResult();
   let reads = 0;
   const { host, panel } = setup();
@@ -1179,7 +1227,11 @@ it.each(["usage", "openrouter-usage"] as const)("保存期间关闭又重开 %s�
     if (path === "/usage/providers") {
       reads++;
       if (reads === 1) return { providers: [] };
-      if (reads === 2) return list.promise;
+      if (reads === 2) {
+        const result = await list.promise;
+        if (staleFailure) throw new Error("superseded");
+        return result;
+      }
       return { providers: [...oldList.providers, after] };
     }
     if (path === "/usage/glm/config") return pending.promise;
@@ -1208,7 +1260,7 @@ it.each(["usage", "openrouter-usage"] as const)("保存期间关闭又重开 %s�
 });
 
 it("来源配置暂不可读时不引导覆盖密钥，重试成功后才显示真实状态", async () => {
-  const { host, panel } = setup();
+  const { host, panel, byClass } = setup();
   let fail = true;
   local.mockImplementation(async (_token, path) => {
     if (path === "/usage/providers") {
@@ -1217,10 +1269,9 @@ it("来源配置暂不可读时不引导覆盖密钥，重试成功后才显示�
     }
     return { status: "idle", snapshot: null };
   });
-  const find = (cls: string) => host.all().find(n => n.className === cls)!;
   try {
     await panel.open("usage");
-    expect(find("usage-more-providers").hidden).toBe(true);
+    expect(byClass("usage-more-providers").hidden).toBe(true);
     expect(host.all().some(n => !n.hidden && n.textContent === t.briefSourcesFailed)).toBe(true);
     panel.close();
     await panel.open("glm-usage");
@@ -1231,7 +1282,7 @@ it("来源配置暂不可读时不引导覆盖密钥，重试成功后才显示�
     expect(child("agent-usage-status").textContent).toBe(t.briefSourcesFailed);
     expect(local.mock.calls.some(([, path]) => path.startsWith("/usage/glm"))).toBe(false);
     fail = false;
-    find("panel-reload").dispatchEvent(new Event("click"));
+    byClass("panel-reload").dispatchEvent(new Event("click"));
     await vi.waitFor(() => expect(child("usage-config-toggle").textContent).toBe(t.usageEditConfig));
     expect(child("usage-config-toggle").hidden).toBe(false);
   } finally { panel.dispose(); }

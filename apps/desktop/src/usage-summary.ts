@@ -29,6 +29,7 @@ interface SummaryDeps {
   recover?(key: string, observedAt: number): void;
   close?(): void;
   clients(token: string, signal: AbortSignal): Promise<PairedClient[]>;
+  waitForWrites?(): Promise<void> | undefined;
   providers?(token: string, signal: AbortSignal): Promise<UsageProviderConfigSummary[]>;
   order?: UsageOrderPreference;
   back(): void;
@@ -409,6 +410,9 @@ export function createUsageSummary(deps: SummaryDeps) {
     const localReads = localUsageProviders.map(provider => cards.get(provider)!.load(token, signal, force));
     const apiReads = (async () => {
       if (!deps.providers || signal.aborted) return;
+      // 从配置页直接返回时，已提交的增删可能还没落盘。只有可选来源依赖这次结果。
+      if (deps.waitForWrites) await deps.waitForWrites();
+      if (signal.aborted) return;
       const list = await deps.providers(token, signal);
       if (signal.aborted) return;
       const configured = list.filter(item => item.configured).map(item => item.provider);

@@ -156,6 +156,7 @@ const usageSummary = createUsageSummary({
   close: () => menu.close(),
   clients: async (token, signal) =>
     (await localCall<{ clients: PairedClient[] }>(token, "/clients", undefined, "GET", { signal, timeoutMs: 3000 })).clients,
+  waitForWrites: () => inline?.waitForUsageWrites(),
   providers: (token, signal) => listUsageProviders(token, signal),
   order: usageOrder,
   back: () => menu.parent(),

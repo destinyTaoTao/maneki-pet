@@ -269,8 +269,8 @@ export function createUsagePanel(
 
   async function readConfigs(signal: AbortSignal): Promise<void> {
     if (!options.listConfigs) return;
+    const revision = configRevision;
     try {
-      const revision = configRevision;
       const list = await options.listConfigs(signal);
       if (signal.aborted) return;
       if (revision !== configRevision) return readConfigs(signal);
@@ -286,6 +286,7 @@ export function createUsagePanel(
       configState = "ready";
     } catch {
       if (signal.aborted) return;
+      if (revision !== configRevision) return readConfigs(signal);
       // 读取失败时旧账号可能已被移除，只保留本机来源。
       configState = "failed";
       configSummaries.clear();
