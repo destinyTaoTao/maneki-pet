@@ -157,6 +157,43 @@ it("速览先显示有效窗口中余量最低的一项，点击只切换当前�
   } finally { summary.close(); }
 });
 
+it("Antigravity 速览将模型池与周期分开，切换时保留完整无障碍名称和重置时间", async () => {
+  const now = Date.now();
+  const windows = [
+    { label: "Gemini · 5 小时", durationMinutes: 300, usedPercent: 20, resetsAt: now + 50_000 },
+    { label: "第三方模型 · 每周", durationMinutes: 10_080, usedPercent: 90, resetsAt: now + 70_000 },
+  ];
+  const read = vi.fn(async (_token: string, provider: string): Promise<AgentUsageView> => provider === "antigravity"
+    ? { status: "ready", snapshot: { observedAt: now, windows } } : { status: "idle", snapshot: null });
+  const menu = createUsageSummary({ access: async () => "test", read, clients: async () => [], details: vi.fn(), back: vi.fn() });
+  try {
+    await menu.open();
+    const row = (menu.root as unknown as PanelNode).all().find(n => n.dataset.provider === "antigravity")!;
+    const cycle = row.all().find(n => n.className === "usage-cycle")!;
+    const visible = () => cycle.all().map(n => n.textContent).join(" ");
+    expect(visible()).toMatch(/周.*10%.*第三方模型 · .*重置/);
+    expect(visible()).not.toContain("每周");
+    expect(cycle.attributes["aria-label"]).toContain("第三方模型 · 每周");
+    cycle.dispatchEvent(new Event("click"));
+    expect(visible()).toMatch(/5h.*80%.*Gemini · .*重置/);
+    expect(visible()).not.toContain("5 小时");
+    expect(cycle.attributes["aria-label"]).toContain("Gemini · 5 小时");
+  } finally { menu.close(); }
+});
+
+it("只精简和当前周期一致的 Antigravity 后缀，不截断其他标签或改写读数", () => {
+  const now = Date.now();
+  const note = (label: string, durationMinutes: number | null, provider: "antigravity" | "codex" = "antigravity") =>
+    usageSummary({ status: "ready", snapshot: { observedAt: now, windows: [
+      { label, durationMinutes, usedPercent: 50, resetsAt: null },
+    ] } }, now, undefined, provider)?.note;
+  expect(note("自选 · 优先 · 每月", 43_200)).toBe("自选 · 优先");
+  expect(note("自选 · 每周", 300)).toBe("自选 · 每周");
+  expect(note("自选 · 每周", null)).toBe("自选 · 每周");
+  expect(note("自选 · 每周", 10_080, "codex")).toBe("自选 · 每周");
+  expect(note("每周", 10_080)).toBe("每周");
+});
+
 it("无目标余额与不限额消费不显示假百分比，月限额保留周期与原币值", () => {
   const now = Date.now();
   const value = (provider: "openrouter" | "deepseek", label: string, durationMinutes: number | null) =>

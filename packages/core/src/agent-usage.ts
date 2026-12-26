@@ -38,6 +38,18 @@ export type AgentUsageReason =
 /** 兼容已安装 Runtime 的不限额密钥记录。这一项只有消费金额，没有比例。 */
 export const openRouterSpendLabel = "累计已用（无限额密钥）";
 
+/** 模型池标签与桌宠紧凑显示共用这组周期文字，保留历史标签的写法。 */
+export function antigravityPeriodText(minutes: number | null): string | undefined {
+  if (minutes === null) return undefined;
+  if (minutes === 300) return "5 小时";
+  if (minutes === 10_080) return "每周";
+  if (minutes === 1_440) return "24 小时";
+  if (minutes === 43_200) return "每月";
+  if (minutes % 1_440 === 0) return `${minutes / 1_440} 天`;
+  if (minutes % 60 === 0) return `${minutes / 60} 小时`;
+  return `${minutes} 分钟`;
+}
+
 export interface AgentUsageWindow {
   durationMinutes: number | null;
   usedPercent: number;

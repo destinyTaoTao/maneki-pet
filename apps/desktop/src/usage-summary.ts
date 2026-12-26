@@ -1,4 +1,5 @@
 import {
+  antigravityPeriodText,
   apiUsageProviders,
   localUsageProviders,
   openRouterSpendLabel,
@@ -57,6 +58,15 @@ function period(window: AgentUsageWindow, provider?: UsageProvider) {
   return `${minutes}m`;
 }
 
+function summaryNote({ label, durationMinutes }: AgentUsageWindow, provider?: UsageProvider) {
+  if (!label || provider === "deepseek" || provider === "openrouter") return "";
+  if (provider !== "antigravity") return label;
+  const period = antigravityPeriodText(durationMinutes);
+  if (!period) return label;
+  const suffix = " · " + period;
+  return label.endsWith(suffix) && label.length > suffix.length ? label.slice(0, -suffix.length) : label;
+}
+
 /** 默认最小余量，手动轮换只在当前读数内有效。窗口重置后从剩余的可用窗口重新选择。 */
 export function usageSummary(view: AgentUsageView, now: number, chosen?: AgentUsageWindow, provider?: UsageProvider) {
   const data = view.snapshot;
@@ -80,7 +90,7 @@ export function usageSummary(view: AgentUsageView, now: number, chosen?: AgentUs
     when: t.usageUpdated(time(data.observedAt, now)) + " · " + reset,
     value: selected.valueText ?? remaining + "%",
     period: period(selected, provider),
-    note: selected.label && provider !== "deepseek" && provider !== "openrouter" ? selected.label : "",
+    note: summaryNote(selected, provider),
     reset,
     position: index + 1,
     count: available.length,

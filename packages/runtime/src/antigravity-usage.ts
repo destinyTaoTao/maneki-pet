@@ -3,7 +3,7 @@ import { accessSync, constants, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { performance } from "node:perf_hooks";
-import type { AgentUsageReason, AgentUsageView, AgentUsageWindow } from "@maneki-pet/core";
+import { antigravityPeriodText, type AgentUsageReason, type AgentUsageView, type AgentUsageWindow } from "@maneki-pet/core";
 
 const REFRESH_INTERVAL_MS = 30_000;
 const READ_TIMEOUT_MS = 12_000;
@@ -156,17 +156,6 @@ function formatGroupLabel(groupName: string | undefined, bucketId: string | unde
   return cleanText(cleaned, 32);
 }
 
-function windowPeriodText(minutes: number | null): string | undefined {
-  if (minutes === null) return undefined;
-  if (minutes === 300) return "5 小时";
-  if (minutes === 10_080) return "每周";
-  if (minutes === 1_440) return "24 小时";
-  if (minutes === 43_200) return "每月";
-  if (minutes % 1_440 === 0) return `${minutes / 1_440} 天`;
-  if (minutes % 60 === 0) return `${minutes / 60} 小时`;
-  return `${minutes} 分钟`;
-}
-
 function collectBuckets(
   items: unknown[],
   groupName: string | undefined,
@@ -182,7 +171,7 @@ function collectBuckets(
     const resetsAt = parseTimestamp(raw.reset_time ?? raw.resetTime ?? raw.resets_at ?? raw.resetsAt);
     const bucketId = cleanText(raw.id ?? raw.label ?? raw.name, 48);
     const pool = formatGroupLabel(groupName, bucketId);
-    const period = windowPeriodText(durationMinutes);
+    const period = antigravityPeriodText(durationMinutes);
     const label = pool && period ? `${pool} · ${period}` : pool ?? bucketId;
     const key = `${label ?? ""}:${durationMinutes ?? "x"}:${resetsAt ?? "x"}`;
     if (seen.has(key)) continue;

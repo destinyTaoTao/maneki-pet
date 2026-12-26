@@ -30,6 +30,7 @@ export * from "./personal-assistant.js";
 export * from "./session-observation.js";
 export {
   CLAUDE_CODE_USAGE_CLIENT,
+  antigravityPeriodText,
   apiUsageProviders,
   isApiUsageProvider,
   isUsageProvider,
