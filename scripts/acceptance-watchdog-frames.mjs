@@ -211,9 +211,12 @@ async function clearSetupSessions() {
   // prepare 上报的隔离 Hook 等待会优先于 working。使用原客户端关闭这些已知的测试会话。
   const { waiting } = await clientFor("acceptance-installed-bot").getBriefing();
   for (const row of waiting) {
-    const setup = /^(codex|codex-powershell|claude-code)-(before|after)$/.test(row.sessionId);
-    assert.ok(setup || row.sessionId === session.sessionId, "Unexpected waiting session in acceptance profile");
-    assert.ok(["claude-code", "codex"].includes(row.host));
+    const setup = /^(codex|codex-powershell|claude-code)-(before|after|direct)$/.exec(row.sessionId);
+    const known = setup && row.host === (setup[1] === "codex-powershell" ? "codex" : setup[1]) &&
+      (setup[2] !== "direct" || meta.evidence.directCodexHook === true);
+    // SDK 与 Claude Hook 的首帧测量共用同一条测试会话标识。
+    const timing = row.sessionId === session.sessionId && (row.host === session.host || row.host === "claude-code");
+    assert.ok(known || timing, "Unexpected waiting session in acceptance profile");
     await clientFor(row.host + "-watchdog").reportSession({
       host: row.host, sessionId: row.sessionId, projectName: row.projectName, phase: "cancelled",
     });
