@@ -87,6 +87,21 @@ describe("window drag", () => {
     expect(origin.x).toBeGreaterThanOrEqual(0);
   });
 
+  it.each([1, 1.5, 2])("手动拖到有顶部任务栏的屏幕上沿，%s 倍缩放下菜单标题仍在工作区内", async dpi => {
+    scale = dpi;
+    native.outerSize.mockResolvedValue({ width: 300 * dpi, height: 360 * dpi });
+    native.availableMonitors.mockResolvedValue([{
+      position: { x: 0, y: 0 }, size: { width: 1920, height: 1080 },
+      workArea: { position: { x: 0, y: 40 }, size: { width: 1920, height: 1040 } },
+    }]);
+    pointer("pointerdown", 250, 250); await settle();
+    now += 160; pointer("pointermove", 250, 5);
+    now += 300; pointer("pointerup", 250, 5);
+    await settle(); await frame(); await frame();
+    expect(origin.y).toBe(40);
+    expect(origin.x).toBe(300);
+  });
+
   it("拖动与游走串行交接，最后一帧写完才传递速度，旧甩抛不再启动", async () => {
     handle.detach();
     const held = deferred<boolean>();
@@ -109,7 +124,7 @@ describe("window drag", () => {
     expect(native.availableMonitors).not.toHaveBeenCalled();
   });
 
-  it("只有确实拖动桌宠才通知收起副窗，单击和轻微抖动保留当前看板", async () => {
+  it("只有确实拖动桌宠才触发拖动回调，单击和轻微抖动不打断交互", async () => {
     handle.detach();
     const closePanel = vi.fn();
     handle = attachWindowDrag(element as unknown as HTMLElement, closePanel);

@@ -102,7 +102,7 @@ export function createAssistantPanel(
   let disposed = false;
   let refreshing: { controller: AbortController; full: boolean; again: boolean; done: Promise<void> } | undefined;
   let unavailable = false;
-  let clientsGeneration = 0;
+  let settingsRead: AbortController | undefined;
   let codexReturnAvailable = false;
   let hostFocusAvailable = false;
   let cardNavigation = 0;
@@ -168,18 +168,20 @@ export function createAssistantPanel(
     content.append(view);
   }
 
+  async function usageAccess(signal: AbortSignal) {
+    signal.throwIfAborted();
+    await connect(true);
+    signal.throwIfAborted();
+    if (!connection.token) throw new AssistantClientError("assistant_credential_pairing_required");
+    return connection.token;
+  }
+
   const usage = createUsagePanel({
-    read: async (provider, refresh) => {
-      await connect(true);
-      if (!connection.token) throw new AssistantClientError("assistant_credential_pairing_required");
-      return readUsage(connection.token, provider, refresh);
-    },
-    listClients: async () => (await localCall<{ clients: PairedClient[] }>(connection.token!, "/clients")).clients,
-    listConfigs: async () => {
-      await connect(true);
-      if (!connection.token) return [];
-      return listUsageProviders(connection.token);
-    },
+    read: async (provider, refresh, signal) => readUsage(await usageAccess(signal), provider, refresh, signal),
+    listClients: async signal => (await localCall<{ clients: PairedClient[] }>(
+      await usageAccess(signal), "/clients", undefined, "GET", { signal },
+    )).clients,
+    listConfigs: async signal => listUsageProviders(await usageAccess(signal), signal),
     saveConfig: (provider, patch) => track(async () => {
       await connect(true);
       if (!connection.token) throw new AssistantClientError("assistant_credential_pairing_required");
@@ -274,7 +276,7 @@ export function createAssistantPanel(
   function selectTab(name: View): void {
     if (tab !== name) setNotice("");
     if (name !== "sessions") focusRequested = undefined;
-    if (name !== "settings") { pet?.stopPreview(); routine.hide(); }
+    if (name !== "settings") { settingsRead?.abort(); pet?.stopPreview(); routine.hide(); }
     if (name !== "usage") usage.hide();
     tab = name;
     host.dataset.tab = name;
@@ -653,6 +655,7 @@ export function createAssistantPanel(
   ] as const;
   let fromBoard = false;
   function selectCategory(id: "home" | typeof sections[number]["id"], direct = false): void {
+    settingsRead?.abort();
     if (id !== "wardrobe") pet?.stopPreview();
     const home = id === "home";
     fromBoard = direct;
@@ -774,30 +777,37 @@ export function createAssistantPanel(
 
   async function refreshSettings(): Promise<void> {
     if (!connection.token || disposed || host.hidden || tab !== "settings") return;
-    const generation = ++clientsGeneration;
+    settingsRead?.abort();
+    const { signal } = settingsRead = new AbortController();
     if (!preferences.hidden && !autostart.label.hidden && !autostartUpdating) {
       void invoke<boolean>("autostart_enabled").catch(() => undefined).then(enabled => {
-        if (disposed || generation !== clientsGeneration || autostartUpdating) return;
+        if (signal.aborted || autostartUpdating) return;
         autostart.input.disabled = typeof enabled !== "boolean";
         autostart.input.checked = enabled ?? false;
       });
     }
     if (!preferences.hidden) {
-      const enabled = await runtime.getDnd(connection.token);
-      if (disposed || generation !== clientsGeneration || savingDnd) return;
+      const enabled = await runtime.getDnd(connection.token, signal).catch(error => {
+        if (!signal.aborted) throw error;
+        return false;
+      });
+      if (signal.aborted || savingDnd) return;
       dnd.input.checked = enabled;
       dnd.input.disabled = false;
       renderPreferences();
     }
     if (!showingConnections()) return;
-    const result = await localCall<{ clients: PairedClient[] }>(connection.token, "/clients").catch(error => {
-      if (!disposed && generation === clientsGeneration && showingConnections()) {
+    const result = await localCall<{ clients: PairedClient[] }>(
+      connection.token, "/clients", undefined, "GET", { signal },
+    ).catch(error => {
+      if (signal.aborted) return;
+      if (showingConnections()) {
         hosts.updateClients();
         partners.replaceChildren();
       }
       throw error;
     });
-    if (disposed || generation !== clientsGeneration || !showingConnections()) return;
+    if (!result || signal.aborted || !showingConnections()) return;
     const externalScopes = ["observe", "express", "briefing", "remind"];
     const clients = result.clients.filter((client) =>
       client.scopes.length > 0 && client.scopes.every((scope) => externalScopes.includes(scope)));
@@ -984,7 +994,7 @@ export function createAssistantPanel(
     close(): void {
       routine.hide();
       cancelRefresh();
-      clientsGeneration++;
+      settingsRead?.abort();
       pet?.stopPreview();
       usage.hide();
       selectedWait = undefined;
@@ -1003,6 +1013,7 @@ export function createAssistantPanel(
       hosts.resetView();
     },
     dispose(): void {
+      settingsRead?.abort();
       routine.hide();
       cancelRefresh();
       reminderHistory.update([]);

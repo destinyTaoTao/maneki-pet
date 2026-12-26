@@ -117,15 +117,17 @@ body,
 }
 
 .pet-button:focus { outline: none; }
-/* 让键盘焦点保持静止，避免视频每帧都参与滤镜计算。 */
-.pet-button:focus-visible::after {
+/* 键盘只显示脚下的小弧线，切换到指针后立即清除，避免留下矩形白边。 */
+.pet-button:focus-visible:not([data-pointer])::after {
   content: "";
   position: absolute;
-  inset: auto 37% 3px;
-  height: 4px;
-  border-radius: 4px;
-  background: var(--focus);
-  outline: 2px solid var(--field);
+  left: calc(50% - 15px);
+  bottom: 4px;
+  width: 30px;
+  height: 9px;
+  border-radius: 50%;
+  border-bottom: 3px solid var(--accent);
+  box-shadow: 0 2px 0 var(--spark);
   pointer-events: none;
 }
 
@@ -138,6 +140,9 @@ body,
 
 .pet-media {
   display: block;
+  background: transparent;
+  border: 0;
+  outline: none;
   object-fit: contain;
   pointer-events: none;
 }
@@ -631,7 +636,9 @@ body,
   background: var(--field);
 }
 .usage-summary-actions { display: flex; margin-left: auto; }
-.usage-source-warning { width: 100%; color: var(--warning); padding: 0 7px; }
+.usage-source-warning { width: 100%; color: var(--muted); font-size: 12px; padding: 5px 7px; }
+.usage-summary header .usage-pair { margin: 3px 7px; padding-inline: 11px; color: var(--on-accent); background: var(--accent); }
+.usage-summary header .usage-pair:hover:not(:disabled) { color: var(--on-accent); background: var(--accent-strong); }
 .usage-summary button {
   border: 0;
   padding: 0 5px;

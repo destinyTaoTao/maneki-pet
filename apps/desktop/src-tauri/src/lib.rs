@@ -202,6 +202,16 @@ fn show_desktop(app: &AppHandle, controls: bool) {
     }
 }
 
+/// 全局快捷键不能直达宿主时，恢复桌宠焦点和轮廓命中。禁止指定其他目标窗口。
+#[tauri::command]
+fn activate_pet_menu(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("not the pet window".into());
+    }
+    show_desktop(window.app_handle(), false);
+    Ok(())
+}
+
 fn request_assistant(app: &AppHandle, target: MenuTarget) {
     show_desktop(app, false);
     if app
@@ -397,6 +407,7 @@ pub fn run() {
             desktop_credential::desktop_client_token,
             desktop_credential::assistant_client_token,
             assistant_entry,
+            activate_pet_menu,
             spawn_runtime,
             sync_tray_dnd,
             interaction::update_hit_map

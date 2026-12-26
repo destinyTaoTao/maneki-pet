@@ -63,7 +63,7 @@ export function clampToMonitors(
   position: Point,
   size: { width: number; height: number },
   monitors: Rect[],
-  minVisible = 48,
+  minVisible: number | "full" = 48,
 ): Point {
   if (monitors.length === 0) return position;
   let best = monitors[0]!;
@@ -80,6 +80,13 @@ export function clampToMonitors(
       bestScore = score;
       best = monitor;
     }
+  }
+  if (minVisible === "full") {
+    // 主窗包含桌宠头顶的菜单。工作区比窗口还小时优先保证左上角的返回入口。
+    return {
+      x: Math.max(best.x, Math.min(position.x, best.x + best.width - size.width)),
+      y: Math.max(best.y, Math.min(position.y, best.y + best.height - size.height)),
+    };
   }
   // 窗口左/右边缘都需保证至少 minVisible 像素落在所选显示器内。
   const xLow = best.x - size.width + minVisible;

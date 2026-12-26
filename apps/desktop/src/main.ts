@@ -53,6 +53,9 @@ petButton.type = "button";
 petButton.setAttribute("aria-description", uiText.petMenuHint);
 petButton.setAttribute("aria-keyshortcuts", "Shift+F10");
 petButton.setAttribute("aria-label", uiText.petAction);
+document.addEventListener("pointerdown", () => { petButton.dataset.pointer = "true"; }, true);
+document.addEventListener("keydown", () => { delete petButton.dataset.pointer; }, true);
+window.addEventListener("blur", () => { petButton.dataset.pointer = "true"; });
 const playerRoot = document.createElement("div");
 playerRoot.className = "player-root";
 let savedPack: string | null = null;
@@ -140,10 +143,8 @@ const usageOrder: UsageOrderPreference = {
   },
 };
 const usageSummary = createUsageSummary({
-  async access() {
-    await assistantSession.ensureConnected();
-    return assistantToken(false);
-  },
+  access: () => assistantToken(false),
+  pair: () => assistantSession.ensureConnected(),
   read: (token, provider, signal) => localCall(token, `/usage/${provider}`, undefined, "GET", { signal, timeoutMs: 3000 }),
   refresh: (token, provider, signal) => readUsage(token, provider, true, signal),
   recover: (key, at) => usageAlerts?.openrouter.recover(key, at),
@@ -723,13 +724,23 @@ async function locateSession(target?: SessionTarget): Promise<void> {
 
 async function focusLatestWaiting(): Promise<void> {
   const request = navigation.begin();
+  let target: SessionTarget | undefined;
   try {
     const result = await assistantSession.focusLatestActionable(returnCapabilities(), request.canReturn);
     if (result.focused) { overview.close(); return; }
-    if (request.canOpenBoard()) await openAssistant("sessions", result.target, result.target ? assistantText.errors.host_focus_failed : undefined);
+    target = result.target;
+  } catch { /* 读取失败时仍允许进入进度重试。 */ }
+  if (!request.canOpenBoard()) return;
+  // 只有确需回到桌宠时恢复穿透和焦点，成功直达宿主不抢焦点。
+  try {
+    await invoke("activate_pet_menu");
   } catch {
-    if (request.canOpenBoard()) await openAssistant();
+    if (request.canOpenBoard()) showBubble(uiText.interactionUnavailable);
+    return;
   }
+  if (!request.canOpenBoard()) return;
+  revealPet();
+  await openAssistant("sessions", target, target ? assistantText.errors.host_focus_failed : undefined);
 }
 
 // 心跳恢复同一待答时不会再招手。即便最后一次通知只含一项，也要能主动查看最新会话。

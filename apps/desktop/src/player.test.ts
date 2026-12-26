@@ -151,6 +151,16 @@ it("缺省状态的包回退 idle 后，完整包仍恢复最近状态且已过�
   expect(current().state).toBe("working");
 });
 
+it("透明视频只负责绘制，不显示原生播放控件、画中画或投屏入口", () => {
+  const { player, video } = setupVideo();
+  try {
+    expect(video).toMatchObject({
+      controls: false, disablePictureInPicture: true, disableRemotePlayback: true,
+      playsInline: true, muted: true, tabIndex: -1,
+    });
+  } finally { player.dispose(); vi.useRealTimers(); }
+});
+
 function setupVideo() {
   vi.useFakeTimers();
   const video = {

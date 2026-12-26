@@ -193,9 +193,9 @@ export function attachWindowDrag(element: HTMLElement, onDragStart?: () => void,
         .then((value: PhysicalSize) => ({ width: value.width, height: value.height }))
         .catch(() => ({ width: 0, height: 0 }));
       if (session !== generation || detached) return;
-      // 透明窗口只露出角落时人物实际不可点。回收至至少能看见人物主体的范围。
+      // 让整个主窗留在工作区。只按短边夹取会把头顶的菜单标题留在屏幕外。
       const clamp = (p: Point) => size.width && size.height
-        ? clampToMonitors(p, size, monitors, Math.min(size.width, size.height))
+        ? clampToMonitors(p, size, monitors, "full")
         : p;
       let current = clamp(position);
       if (Math.hypot(velocity.x, velocity.y) < FLING_MIN_SPEED_PX_PER_MS) {

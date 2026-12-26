@@ -95,10 +95,10 @@ export async function pairIfNeeded(): Promise<string> {
   return invoke<string>("desktop_client_token");
 }
 
-export async function getDnd(token: string): Promise<boolean> {
+export async function getDnd(token: string, signal?: AbortSignal): Promise<boolean> {
   const revision = dndRevision;
   const sequence = ++dndReadSequence;
-  const { status, body } = await fetchJson("/v1/dnd", { headers: authHeaders(token) });
+  const { status, body } = await fetchJson("/v1/dnd", { headers: authHeaders(token), signal: signal ?? null });
   if (status !== 200 || typeof (body as { enabled?: unknown })?.enabled !== "boolean") throw new Error(`${uiText.dndSyncFailure}（HTTP ${status}）`);
   const enabled = (body as { enabled: boolean }).enabled;
   if (revision === dndRevision && sequence === dndReadSequence) confirmedDnd = enabled;

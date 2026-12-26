@@ -98,10 +98,10 @@ export function quotaWindows(view: AgentUsageView, now: number, provider?: Usage
 
 export function createUsageCard(
   provider: UsageProvider,
-  read: (refresh: boolean) => Promise<AgentUsageView>,
+  read: (refresh: boolean, signal: AbortSignal) => Promise<AgentUsageView>,
   title: HTMLButtonElement,
   alerts?: UsageAlertSettings,
-  listClients?: () => Promise<PairedClient[]>,
+  listClients?: (signal: AbortSignal) => Promise<PairedClient[]>,
   onSetup?: () => void,
   apiConfig?: ApiProviderConfigHandlers,
 ) {
@@ -367,7 +367,7 @@ export function createUsageCard(
   let view: AgentUsageView = { status: "idle", snapshot: null };
   let emptyHint: string = t.claudeUsageUnavailable;
   let loading: Promise<void> | undefined;
-  let generation = 0;
+  let reading: AbortController | undefined;
   let visible = false;
   let overview = false;
   let expiry: ReturnType<typeof setTimeout> | undefined;
@@ -525,7 +525,8 @@ export function createUsageCard(
   }
 
   function invalidateReading(): void {
-    generation++;
+    reading?.abort();
+    reading = undefined;
     loading = undefined;
     view = { status: "idle", snapshot: null };
     clearTimeout(expiry);
@@ -540,7 +541,8 @@ export function createUsageCard(
 
   function refresh(): Promise<void> {
     if (loading) return loading;
-    const current = ++generation;
+    reading = new AbortController();
+    const { signal } = reading;
     feedback.textContent = "";
     const job = (async () => {
       try {
@@ -548,24 +550,25 @@ export function createUsageCard(
           view = { status: "idle", reason: "not_configured", snapshot: null };
           return;
         }
-        const cached = await read(false);
-        if (current !== generation) return;
+        const cached = await read(false, signal);
+        if (signal.aborted) return;
         applyReading(cached);
         if (provider !== "claude-code") {
           render();
           if (isApi && cached.reason === "not_configured") return;
-          const result = await read(true);
-          if (current === generation) applyReading(result);
+          const result = await read(true, signal);
+          if (!signal.aborted) applyReading(result);
         } else if (view.status === "idle" && !view.snapshot && listClients) {
           // 只为缺失的 Claude 读数查授权，配对成功不代表状态栏已经上报。
-          const hint = await listClients().then(reporterHint).catch(() => t.claudeUsageUnavailable);
-          if (current === generation) emptyHint = hint;
+          const hint = await listClients(signal).then(reporterHint).catch(() => t.claudeUsageUnavailable);
+          if (!signal.aborted) emptyHint = hint;
         }
       } catch {
-        if (current === generation) view = { status: "unavailable", snapshot: view.snapshot };
+        if (!signal.aborted) view = { status: "unavailable", snapshot: view.snapshot };
       }
     })().finally(() => {
-      if (current !== generation) return;
+      if (signal.aborted) return;
+      reading = undefined;
       loading = undefined;
       render();
     });
@@ -595,7 +598,14 @@ export function createUsageCard(
       configOpen = null;
       if (configKeyInput) configKeyInput.value = "";
       if (configFeedback) configFeedback.textContent = "";
+      if (configTargetInput) configTargetInput.value = "";
+      configSelectedRegion = "auto";
       invalidateReading();
+      badges.replaceChildren();
+      windows.replaceChildren();
+      status.textContent = feedback.textContent = "";
+      emptyHint = t.claudeUsageUnavailable;
+      renderRing(null, false, Date.now());
     },
     refresh: () => refresh(),
     openConfig(): void {

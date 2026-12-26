@@ -51,6 +51,11 @@ export class PetPlayer {
     private readonly onRecovered: () => void = () => {},
   ) {
     this.video.className = "pet-media";
+    // 桌宠本身是唯一交互目标，透明视频不显示浏览器的媒体浮层。
+    this.video.controls = false;
+    this.video.disablePictureInPicture = true;
+    this.video.disableRemotePlayback = true;
+    this.video.tabIndex = -1;
     this.video.muted = true;
     this.video.playsInline = true;
     this.video.preload = "metadata";

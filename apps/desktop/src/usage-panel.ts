@@ -22,9 +22,9 @@ import {
 } from "./usage-order.js";
 
 interface UsagePanelOptions {
-  read(provider: UsageProvider, refresh: boolean): Promise<AgentUsageView>;
-  listClients(): Promise<PairedClient[]>;
-  listConfigs?(): Promise<UsageProviderConfigSummary[]>;
+  read(provider: UsageProvider, refresh: boolean, signal: AbortSignal): Promise<AgentUsageView>;
+  listClients(signal: AbortSignal): Promise<PairedClient[]>;
+  listConfigs?(signal: AbortSignal): Promise<UsageProviderConfigSummary[]>;
   saveConfig?(provider: ApiUsageProvider, patch: { apiKey?: string; region?: UsageRegion; targetBalance?: number | null }): Promise<UsageProviderConfigSummary>;
   deleteConfig?(provider: ApiUsageProvider): Promise<UsageProviderConfigSummary>;
   order?: UsageOrderPreference;
@@ -45,9 +45,10 @@ export function createUsagePanel(
   usageOptions.setAttribute("aria-label", t.usageTitle);
 
   const configSummaries = new Map<ApiUsageProvider, UsageProviderConfigSummary>();
-  for (const provider of apiUsageProviders) {
-    configSummaries.set(provider, { provider, configured: false });
+  function clearConfigs() {
+    for (const provider of apiUsageProviders) configSummaries.set(provider, { provider, configured: false });
   }
+  clearConfigs();
 
   let currentView: UsageProvider | "overview" = "overview";
   let active = false;
@@ -55,38 +56,39 @@ export function createUsagePanel(
   let configsLoaded = false;
   let pendingConfigs: Promise<void> | undefined;
   let selection = 0;
-  let configRequest = 0;
+  let configRequest: AbortController | undefined;
   let sorting = false;
   let draggingProvider: UsageProvider | undefined;
   let localOrder: UsageProvider[] = normalizeUsageOrder(options.order?.current());
 
+  function showProvider(provider: UsageProvider) {
+    if (sorting) return;
+    void selectUsage(provider);
+    usageButtons.overview.focus();
+  }
+  function showOverview() {
+    if (currentView !== "overview") void selectUsage("overview", currentView);
+  }
   const usageButtons = {
-    overview: button(t.usageOverview, () => void selectUsage("overview")),
+    overview: button(t.usageOverview, showOverview),
     ...Object.fromEntries(
-      usageProviders.map(provider => [provider, button(usageProviderLabel[provider], () => {
-        if (sorting) return;
-        void selectUsage(provider);
-        usageButtons.overview.focus();
-      })]),
+      usageProviders.map(provider => [provider, button(usageProviderLabel[provider], () => showProvider(provider))]),
     ),
   } as Record<UsageProvider | "overview", HTMLButtonElement>;
 
   const newUsageCard = (provider: UsageProvider) => createUsageCard(
     provider,
-    refresh => options.read(provider, refresh),
+    (refresh, signal) => options.read(provider, refresh, signal),
     usageButtons[provider],
     alerts?.[provider],
     options.listClients,
-    () => {
-      void selectUsage(provider);
-      usageButtons.overview.focus();
-    },
+    () => showProvider(provider),
     isApiUsageProvider(provider) && options.saveConfig && options.deleteConfig ? {
       getSummary: () => configSummaries.get(provider),
       save: patch => options.saveConfig!(provider, patch),
       remove: () => options.deleteConfig!(provider),
       onConfigChanged: summary => {
-        configRequest++;
+        configRequest?.abort();
         pendingConfigs = undefined;
         configSummaries.set(provider, summary);
         syncProviderChips();
@@ -247,22 +249,23 @@ export function createUsagePanel(
   }
 
   function loadConfigs(): Promise<void> {
-    const current = ++configRequest;
-    const pending = readConfigs(current).finally(() => {
+    configRequest?.abort();
+    configRequest = new AbortController();
+    const pending = readConfigs(configRequest.signal).finally(() => {
       if (pendingConfigs === pending) pendingConfigs = undefined;
     });
     pendingConfigs = pending;
     return pending;
   }
 
-  async function readConfigs(current: number): Promise<void> {
+  async function readConfigs(signal: AbortSignal): Promise<void> {
     if (!options.listConfigs) return;
     try {
-      const list = await options.listConfigs();
-      if (current !== configRequest) return;
-      for (const item of list) {
-        const previous = configSummaries.get(item.provider);
-        if (!previous) continue;
+      const list = await options.listConfigs(signal);
+      if (signal.aborted) return;
+      for (const provider of apiUsageProviders) {
+        const item = list.find(entry => entry.provider === provider) ?? { provider, configured: false };
+        const previous = configSummaries.get(provider)!;
         // 仍在同一来源也可能已经换了账号。先作废旧读数，再按当前视图加载。
         if (previous.configured !== item.configured || previous.updatedAt !== item.updatedAt) {
           usageCards[item.provider].hide();
@@ -271,14 +274,16 @@ export function createUsagePanel(
       }
       configsLoaded = true;
     } catch {
-      if (current !== configRequest) return;
-      // 旧版 Runtime 无 /usage/providers 时仅保留本机 CLI 平台，不阻断用量查看。
+      if (signal.aborted) return;
+      // 读取失败时旧账号可能已被移除，只保留本机来源。
+      clearConfigs();
+      for (const provider of apiUsageProviders) usageCards[provider].hide();
     }
     syncProviderChips();
     syncOrderControls();
   }
 
-  async function selectUsage(provider: UsageProvider | "overview"): Promise<void> {
+  async function selectUsage(provider: UsageProvider | "overview", refocus?: UsageProvider): Promise<void> {
     const current = ++selection;
     if (!active || currentView === "overview") fromOverview = active && currentView === "overview";
     active = true;
@@ -301,7 +306,12 @@ export function createUsagePanel(
       syncProviderChips();
       syncOrderControls();
     }
-    await showCards(false);
+    const reading = showCards(false);
+    if (refocus) {
+      const add = isApiUsageProvider(refocus) && !configSummaries.get(refocus)?.configured;
+      (add ? moreButtons.get(refocus) : usageButtons[refocus])?.focus();
+    }
+    await reading;
   }
 
   async function showCards(forceRefresh: boolean): Promise<void> {
@@ -322,10 +332,7 @@ export function createUsagePanel(
     select: selectUsage,
     back() {
       if (!active || currentView === "overview" || !fromOverview) return false;
-      const previous = currentView;
-      void selectUsage("overview");
-      const target = usageButtons[previous];
-      (isApiUsageProvider(previous) && !configSummaries.get(previous)?.configured ? moreButtons.get(previous) : target)?.focus();
+      showOverview();
       return true;
     },
     syncOrder() {
@@ -334,9 +341,10 @@ export function createUsagePanel(
     hide() {
       active = false;
       selection++;
-      configRequest++;
+      configRequest?.abort();
       pendingConfigs = undefined;
       configsLoaded = false;
+      clearConfigs();
       sorting = false;
       draggingProvider = undefined;
       for (const card of Object.values(usageCards)) card.hide();

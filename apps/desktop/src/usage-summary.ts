@@ -23,6 +23,7 @@ import {
 
 interface SummaryDeps {
   access(): Promise<string>;
+  pair?(): Promise<void>;
   read(token: string, provider: UsageProvider, signal: AbortSignal): Promise<AgentUsageView>;
   refresh?(token: string, provider: UsageProvider, signal: AbortSignal): Promise<AgentUsageView>;
   recover?(key: string, observedAt: number): void;
@@ -93,7 +94,8 @@ function needsRefresh(data: AgentUsageView) {
   const now = Date.now();
   const sample = data.snapshot;
   return !sample?.windows.length || data.status !== "ready" || sample.observedAt > now ||
-    now >= sample.observedAt + staleAfterMs || sample.windows.every(w => w.resetsAt !== null && w.resetsAt <= now);
+    now >= sample.observedAt + staleAfterMs || sample.windows.every(w => w.resetsAt !== null && w.resetsAt <= now) ||
+    sample.windows.some(w => w.resetsAt !== null && sample.observedAt < w.resetsAt && w.resetsAt <= now);
 }
 
 /** 各来源独立显示，打开才读取，慢来源不阻塞其他行。 */
@@ -123,9 +125,24 @@ export function createUsageSummary(deps: SummaryDeps) {
   warning.className = "usage-source-warning";
   warning.setAttribute("role", "status");
   warning.hidden = true;
+  const pair = button(t.briefPair, () => {
+    const request = active;
+    if (!request || !deps.pair || pair.disabled) return;
+    pair.disabled = true;
+    void deps.pair().then(() => {
+      if (active === request) void open();
+    }).catch(() => {
+      if (active !== request) return;
+      warning.textContent = t.briefPairFailed;
+      warning.hidden = false;
+      pair.disabled = false;
+    });
+  });
+  pair.className = "usage-pair";
+  pair.hidden = true;
   more.className = "usage-summary-details";
   actions.append(refresh, sortToggle, more, exit);
-  header.append(back, el("strong", t.briefTitle), actions, warning);
+  header.append(back, el("strong", t.briefTitle), actions, warning, pair);
   root.append(header);
   root.hidden = true;
 
@@ -310,12 +327,11 @@ export function createUsageSummary(deps: SummaryDeps) {
         render("");
         if (isApi) action.hidden = true;
       },
-      async load(access: Promise<string>, signal: AbortSignal, force: boolean) {
+      async load(token: string, signal: AbortSignal, force: boolean) {
         action.hidden = false;
         syncSortControls();
         render(t.briefLoading);
         try {
-          const token = await access;
           if (signal.aborted) return;
           let data = await deps.read(token, provider, signal);
           if (signal.aborted) return;
@@ -362,6 +378,7 @@ export function createUsageSummary(deps: SummaryDeps) {
   function close() {
     root.hidden = true;
     sorting = false;
+    pair.hidden = true;
     draggingProvider = undefined;
     active?.abort();
     active = undefined;
@@ -378,16 +395,34 @@ export function createUsageSummary(deps: SummaryDeps) {
     (force ? refresh : back).focus();
     const controller = active = new AbortController();
     const { signal } = controller;
-    const access = deps.access();
-    const localReads = localUsageProviders.map(provider => cards.get(provider)!.load(access, signal, force));
-    const apiReads = access.then(async token => {
+    more.hidden = true;
+    for (const item of cards.values()) item.action.hidden = true;
+    syncSortControls();
+    warning.textContent = t.briefLoading;
+    warning.hidden = false;
+    let token: string;
+    try {
+      token = await deps.access();
+    } catch (error) {
+      if (signal.aborted) return;
+      const missing = error instanceof AssistantClientError && error.code === "assistant_credential_pairing_required";
+      warning.textContent = missing && deps.pair ? t.briefPairHint : t.briefFailed;
+      pair.hidden = !missing || !deps.pair;
+      pair.disabled = false;
+      return;
+    }
+    if (signal.aborted) return;
+    more.hidden = false;
+    warning.hidden = true;
+    const localReads = localUsageProviders.map(provider => cards.get(provider)!.load(token, signal, force));
+    const apiReads = (async () => {
       if (!deps.providers || signal.aborted) return;
       const list = await deps.providers(token, signal);
       if (signal.aborted) return;
       const configured = list.filter(item => item.configured).map(item => item.provider);
-      await Promise.all(configured.map(provider => cards.get(provider)!.load(access, signal, force)));
-    }).catch(() => {
-      if (signal.aborted || !deps.providers) return;
+      await Promise.all(configured.map(provider => cards.get(provider)!.load(token, signal, force)));
+    })().catch(() => {
+      if (signal.aborted) return;
       warning.textContent = t.briefSourcesFailed;
       warning.hidden = false;
     });

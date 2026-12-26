@@ -21,11 +21,11 @@ vi.mock("@tauri-apps/api/core", async (original) => ({
 vi.mock("./assistant-client.js", async (original) => ({
   ...(await original<typeof import("./assistant-client.js")>()),
   assistantToken: credential, assistantCall: call, localCall: local,
-  readUsage: (token: string, provider: string, refresh: boolean) => local(token,
+  readUsage: (token: string, provider: string, refresh: boolean, signal?: AbortSignal) => local(token,
     provider !== "claude-code" && refresh ? `/usage/${provider}/refresh` : `/usage/${provider}`,
-    undefined, provider !== "claude-code" && refresh ? "POST" : "GET"),
-  listUsageProviders: async (token: string) => {
-    const res = await local(token, "/usage/providers", undefined, "GET") as { providers?: unknown[] } | undefined;
+    undefined, provider !== "claude-code" && refresh ? "POST" : "GET", { signal }),
+  listUsageProviders: async (token: string, signal?: AbortSignal) => {
+    const res = await local(token, "/usage/providers", undefined, "GET", { signal }) as { providers?: unknown[] } | undefined;
     return Array.isArray(res?.providers) ? res.providers : [];
   },
   saveUsageProviderConfig: async (token: string, provider: string, patch: unknown) => {
@@ -190,6 +190,105 @@ it("只对已配置且缺失或过期的拉取型来源补读，关闭中止刷�
   const root = summary.root as unknown as PanelNode;
   expect(root.hidden).toBe(true);
   expect(root.all().map(n => n.textContent).join(" ")).not.toContain("Pro");
+});
+
+it("缓存采集后只有 5h 重置时也补读，同次读取中仍展示有效周额度", async () => {
+  const now = Date.now();
+  const pending = pendingResult();
+  const read = vi.fn(async (): Promise<AgentUsageView> => ({ status: "ready", snapshot: {
+    observedAt: now - 2000, windows: [
+      { durationMinutes: 300, usedPercent: 99, resetsAt: now - 1000 },
+      { durationMinutes: 10080, usedPercent: 55, resetsAt: null },
+    ],
+  } }));
+  const refresh = vi.fn(async (): Promise<AgentUsageView> => await pending.promise as AgentUsageView);
+  const summary = createUsageSummary({ access: async () => "cached", read, refresh, clients: vi.fn(), details: vi.fn(), back: vi.fn() });
+  const line = () => (summary.root as unknown as PanelNode).children[1]!.all().map(n => n.textContent).join(" ");
+  try {
+    const opening = summary.open();
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
+    expect(line()).toMatch(/周.*45%/);
+    pending.resolve({ status: "ready", snapshot: { observedAt: now, windows: [
+      { durationMinutes: 300, usedPercent: 67, resetsAt: now + 10_000 },
+      { durationMinutes: 10_080, usedPercent: 55, resetsAt: null },
+    ] } });
+    await opening;
+    expect(line()).toMatch(/5h.*33%/);
+    expect(line()).toContain("1/2");
+  } finally { summary.close(); }
+});
+
+it("速览无助手凭证时只提供本机配对入口，刷新不会配对，主动选择后才读取", async () => {
+  const pair = vi.fn(async () => {});
+  const access = vi.fn(async () => {
+    if (!pair.mock.calls.length) throw new AssistantClientError("assistant_credential_pairing_required");
+    return "paired";
+  });
+  const read = vi.fn(async (): Promise<AgentUsageView> => ({ status: "idle", snapshot: null }));
+  const summary = createUsageSummary({ access, pair, read, clients: async () => [], details: vi.fn(), back: vi.fn() });
+  const root = summary.root as unknown as PanelNode;
+  try {
+    await summary.open();
+    await summary.open(true);
+    expect(pair).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+    const action = root.all().find(n => n.className === "usage-pair")!;
+    expect(action).toBeDefined();
+    expect(action.hidden).toBe(false);
+    expect(root.children.slice(1).filter(n => n.dataset.provider && !n.hidden)).toHaveLength(0);
+    action.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+    expect(pair).toHaveBeenCalledOnce();
+    expect(action.hidden).toBe(true);
+  } finally { summary.close(); }
+});
+
+it.each([
+  ["usage", "/usage/providers"], ["codex-usage", "/usage/codex"], ["codex-usage", "/usage/codex/refresh"],
+  ["claude-usage", "/clients"],
+] as const)("收起 %s 实际中止 %s，迟到后不继续读", async (target, path) => {
+  const pending = pendingResult();
+  const { panel } = setup();
+  local.mockImplementation(async (_token, url) => url === path ? pending.promise : { status: "idle", snapshot: null });
+  try {
+    const opening = panel.open(target);
+    const signal = () => local.mock.calls.find(([, url]) => url === path)?.[4]?.signal;
+    await vi.waitFor(() => expect(local.mock.calls.some(([, url]) => url === path)).toBe(true));
+    expect(signal()).toBeInstanceOf(AbortSignal);
+    const before = local.mock.calls.length;
+    panel.close();
+    expect(signal()?.aborted).toBe(true);
+    pending.resolve({ status: "idle", snapshot: null, clients: [], providers: [] });
+    await opening;
+    expect(local).toHaveBeenCalledTimes(before);
+  } finally { panel.dispose(); }
+});
+
+it.each(["codex-usage", "usage"] as const)("等待配对时关闭 %s，即使配对成功也不启动隐藏的读取", async target => {
+  const pending = pendingResult();
+  credential.mockReturnValue(pending.promise);
+  const { panel } = setup();
+  try {
+    const opening = panel.open(target);
+    await vi.waitFor(() => expect(credential).toHaveBeenCalledOnce());
+    panel.close();
+    pending.resolve("paired");
+    await opening;
+    expect(local).not.toHaveBeenCalled();
+  } finally { panel.dispose(); }
+});
+
+it("从来源明细进入总览时焦点回到对应来源，避免当前按钮隐藏后丢失键盘操作", async () => {
+  const { host, panel } = setup();
+  local.mockResolvedValue({ status: "idle", snapshot: null });
+  try {
+    await panel.open("codex-usage");
+    const overview = host.all().find(n => n.textContent === t.usageOverview)!;
+    overview.focus();
+    overview.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(document.activeElement).toHaveProperty("textContent", "Codex"));
+    expect(overview.hidden).toBe(true);
+  } finally { panel.dispose(); }
 });
 
 it("按需并行查看额度，收起后中止读取，旧结果不能覆盖新授权状态", async () => {
@@ -2463,6 +2562,59 @@ it("概览只显示在线优先项，同名同 ID 的不同客户端仍可区分
   expect(locate).toHaveBeenCalledWith({ host: "dsh", sourceId: "local", clientId: "other-client",
     sessionId: "same-id", phase: "waiting_input" });
   overview.close();
+});
+
+it("设置切走或关闭时中止勿扰和连接读取，迟到错误不覆盖新页", async () => {
+  const dnd = pendingResult(), clients = pendingResult();
+  vi.mocked(getDnd).mockImplementationOnce(async () => {
+    await dnd.promise;
+    throw new Error("old settings read");
+  });
+  local.mockImplementation(async (_token, path) => path === "/clients" ? clients.promise : {});
+  const { host, panel } = setup();
+  try {
+    const opening = panel.open("settings");
+    await vi.waitFor(() => expect(getDnd).toHaveBeenCalled());
+    const signal = vi.mocked(getDnd).mock.calls.at(-1)?.[1];
+    expect(signal?.aborted).toBe(false);
+    host.all().find(n => n.textContent === t.connections)!.dispatchEvent(new Event("click"));
+    expect(signal?.aborted).toBe(true);
+    const other = local.mock.calls.find(([, path]) => path === "/clients")?.[4]?.signal;
+    expect(other?.aborted).toBe(false);
+    dnd.resolve(false);
+    await opening;
+    expect(host.all().find(n => n.className === "assistant-notice")?.textContent).toBe("");
+    panel.close();
+    expect(other.aborted).toBe(true);
+    clients.resolve({ clients: [{ name: "old-client", scopes: ["observe"] }] });
+    await panel.waitIdle();
+    expect(host.all().some(n => n.textContent === "old-client")).toBe(false);
+  } finally { dnd.resolve(false); clients.resolve({ clients: [] }); panel.dispose(); }
+});
+
+it.each(["列表缺项", "读取失败"])("用量收起不留读数，重开来源%s时不沿用旧账户", async reason => {
+  const { host, panel } = setup();
+  let lists = 0;
+  local.mockImplementation(async (_token, path) => {
+    if (path === "/usage/providers") {
+      if (++lists === 1) return { providers: [{ provider: "glm", configured: true }] };
+      if (reason === "读取失败") throw new Error("no sources");
+      return { providers: [] };
+    }
+    if (path === "/usage/glm/refresh") return { status: "ready", plan: "old-plan",
+      snapshot: { observedAt: Date.now(), windows: [{ durationMinutes: 300, usedPercent: 42, resetsAt: null }] } };
+    return { status: "idle", snapshot: null };
+  });
+  try {
+    await panel.open("glm-usage");
+    expect(host.all().some(n => n.textContent === "old-plan")).toBe(true);
+    panel.close();
+    expect(host.all().some(n => n.textContent === "old-plan" || n.textContent === "剩余 58%")).toBe(false);
+    local.mockClear();
+    await panel.open("usage");
+    expect(local.mock.calls.some(([, path]) => path.startsWith("/usage/glm"))).toBe(false);
+    expect(host.all().some(n => n.dataset.provider === "glm" && !n.hidden)).toBe(false);
+  } finally { panel.dispose(); }
 });
 
 it("收起面板时清空已配对客户端卡片并折叠连接说明，避免隐藏树滞留节点", async () => {
