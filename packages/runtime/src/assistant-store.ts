@@ -346,9 +346,6 @@ export class AssistantStore {
     return this.db.prepare(`SELECT ${REMINDER_COLUMNS} FROM assistant_reminders
       WHERE status='pending' AND remind_at<=? ORDER BY remind_at,id`).all(until) as unknown as PersonalReminder[];
   }
-  due(now: number): PersonalReminder[] {
-    return this.pendingReminders(now);
-  }
   deliveryId(id: string): string | null {
     return (
       (

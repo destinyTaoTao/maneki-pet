@@ -79,7 +79,7 @@ it("超过 200 条旧记录仍投递全部新到期项，通知指向守夜记�
 it("持续存储故障退避 30 秒，wake 洪泛和到期记录不会导致 1ms 空转", async () => {
   const { store, scheduler, notify, seed } = setup();
   seed("one");
-  const due = vi.spyOn(store, "due").mockImplementation(() => {
+  const due = vi.spyOn(store, "pendingReminders").mockImplementation(() => {
     throw new Error("fixture disk error");
   });
   scheduler.wake();

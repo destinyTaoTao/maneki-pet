@@ -6,6 +6,13 @@ import type { RecurringReminders } from "./daily-reminders.js";
 import { randomUUID } from "node:crypto";
 
 const SCAN_INTERVAL_MS = 30_000;
+const REMINDER_PREVIEW_LIMIT = 4;
+const REMINDER_HISTORY = "守夜 → 提醒记录";
+const reminderText = {
+  title: (count: number) => count === 1 ? "小招提醒" : `小招提醒 · ${count} 项 · ${REMINDER_HISTORY}`,
+  more: (count: number) => count > 0 ? `\n另有 ${count} 项，请到「${REMINDER_HISTORY}」查看` : "",
+  body: (message: string, at: string) => `${message}（原定 ${at}）`,
+};
 
 export class ReminderScheduler {
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -94,7 +101,7 @@ export class ReminderScheduler {
     }
   }
   private async deliverOnce(): Promise<void> {
-    const due = this.store.due(this.now());
+    const due = this.store.pendingReminders(this.now());
     if (!due.length) return;
     // 崩溃后沿用原批次标识，新到期项另投一批，避免改变系统通知去重键。
     const recovered = this.store.deliveryId(due[0]!.id);
@@ -110,12 +117,10 @@ export class ReminderScheduler {
     this.budget.record(this.now());
     const body =
       claimed
-        .slice(0, 4)
+        .slice(0, REMINDER_PREVIEW_LIMIT)
         .map((item) => this.body(item))
         .join("\n") +
-      (claimed.length > 4
-        ? `\n另有 ${claimed.length - 4} 项，请到「守夜 → 提醒记录」查看`
-        : "");
+      reminderText.more(claimed.length - REMINDER_PREVIEW_LIMIT);
     const result = await this.notify(id, claimed.length, body);
     this.store.transaction(() => {
       for (const item of claimed)
@@ -127,13 +132,13 @@ export class ReminderScheduler {
     this.feed.publish("assistant.changed", { revision: this.store.revision() });
   }
   private body(item: { message: string; remindAt: number; timeZone: string }): string {
-    return `${item.message}（原定 ${new Date(item.remindAt).toLocaleString("zh-CN", { timeZone: item.timeZone })}）`;
+    return reminderText.body(item.message, new Date(item.remindAt).toLocaleString("zh-CN", { timeZone: item.timeZone }));
   }
   private async notify(id: string, count: number, body: string): Promise<{ status: "accepted" | "failed"; code?: string }> {
     try {
       return await this.notifier.notify({
         id,
-        title: count === 1 ? "小招提醒" : `小招提醒 · ${count} 项 · 守夜 → 提醒记录`,
+        title: reminderText.title(count),
         body,
       });
     } catch {
