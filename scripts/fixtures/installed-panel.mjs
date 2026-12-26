@@ -181,6 +181,12 @@ export function recordFirstUsage(events, { method, params }) {
   }
 }
 
+async function clickAt(cdp, x, y) {
+  for (const type of ["mousePressed", "mouseReleased"]) {
+    await cdp.send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
+  }
+}
+
 // 用 WebView 内的真实输入序列验证焦点切换，避免只给 DOM 派发事件漏掉 :focus-visible。
 async function verifyPetFocus(cdp, until, evidence) {
   const key = async (key, code, modifiers = 0) => {
@@ -215,12 +221,31 @@ async function verifyPetFocus(cdp, until, evidence) {
   assert.equal(keyboard.outline, "none");
   await cdp.capture(join(evidence, "pet-keyboard.png"));
   const { x, y } = keyboard;
-  for (const type of ["mousePressed", "mouseReleased"]) {
-    await cdp.send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
-  }
+  await clickAt(cdp, x, y);
   const pointer = await state();
   assert.ok(!pointer.marker && pointer.outline === "none" && pointer.menu === "closed");
   await cdp.capture(join(evidence, "pet-pointer.png"));
+}
+
+// 头顶气泡和透明宠物按钮的矩形会相交，必须按实际屏幕命中验证。
+async function verifyBubbleDismiss(cdp, until) {
+  await openMenu(cdp, until);
+  const start = performance.now();
+  await cdp.evaluate('document.querySelector("[data-orbit=say]").click()');
+  const locate = () => {
+    const close = document.querySelector('.status-bubble[data-visible="true"] .bubble-close');
+    if (!close || !close.checkVisibility() || close.parentElement.getAnimations().length) return;
+    const rect = close.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+    return { x, y, hit: [y, y + rect.height / 4].every(at => close.contains(document.elementFromPoint(x, at))) };
+  };
+  const { x, y, hit } = await until(() => cdp.evaluate("(" + locate.toString() + ")()"), "manual bubble");
+  assert.ok(hit, "pet intercepted the bubble close button");
+  await clickAt(cdp, x, y);
+  // 在 6 秒自动消失之前核对点击结果。
+  assert.ok(await cdp.evaluate('!document.querySelector(".bubble-close")'), "bubble still visible after click");
+  assert.ok(performance.now() - start < 5000, "must dismiss before automatic timeout");
 }
 
 // 独立的新用户目录，不复用升级用例预先创建的助手凭证。
@@ -250,7 +275,8 @@ export async function verifyFirstMenu(cdp, until, evidence, profile) {
   await cdp.evaluate('document.querySelector(".brief-close").click()');
   await until(() => cdp.evaluate("(" + idle.toString() + ")()"), "back to pet");
   await verifyPetFocus(cdp, until, evidence);
-  return { petOnly: true, consentBeforeUsage: true, pairedByButton: true, sourcesAuthorized: true, focusRestored: true };
+  await verifyBubbleDismiss(cdp, until);
+  return { petOnly: true, consentBeforeUsage: true, pairedByButton: true, sourcesAuthorized: true, focusRestored: true, bubbleDismissed: true };
 }
 
 export async function verifyInstalledPanel({ cdp, evidence, appdata, install, env, until, testToast }) {

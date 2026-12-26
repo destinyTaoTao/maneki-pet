@@ -16,7 +16,6 @@
   --light: #fff6d9;
   --warning: #c84440;
   --spark: #eab338;
-  --bubble-shadow: 0 8px 22px rgb(34 40 66 / 16%), 0 2px 6px rgb(76 98 184 / 10%);
 }
 :root[data-pet-theme="monkey"] {
   --ink: #412532;
@@ -34,7 +33,6 @@
   --light: #fff4d4;
   --warning: #932933;
   --spark: #df8d2a;
-  --bubble-shadow: 0 8px 22px rgb(76 37 43 / 15%), 0 2px 6px rgb(174 57 64 / 10%);
 }
 :root[data-pet-theme="dragon"] {
   --ink: #192e44;
@@ -52,7 +50,6 @@
   --light: #fff6d7;
   --warning: #ad3f3c;
   --spark: #db9a39;
-  --bubble-shadow: 0 8px 22px rgb(25 46 68 / 15%), 0 2px 6px rgb(14 102 104 / 10%);
 }
 :root {
   /* 透明窗口上用实线和短投影分层，避免为大面积模糊保留额外的绘制表面。 */
@@ -162,24 +159,29 @@ body,
 }
 
 
-.status-bubble {
+/* 头顶的气泡与会话共用纸面和短投影，减少首次显示后 WebView2 的私有内存。 */
+.status-bubble,
+.overview-entry,
+.session-overview {
   position: absolute;
-  bottom: 214px;
+  bottom: 224px;
   left: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--accent) 24%, var(--rule));
+  color: var(--ink);
+  background: var(--paper);
+  box-shadow: var(--paper-shadow);
+}
+
+.status-bubble {
+  /* 气泡下沿和宠物按钮的透明区域重叠，关闭与待答操作优先命中气泡。 */
+  z-index: 1;
   display: inline-flex;
   align-items: flex-start;
   gap: 8px;
   width: max-content;
   max-width: 266px;
   padding: 10px 14px;
-  border: 1.5px solid color-mix(in srgb, var(--accent) 24%, var(--rule));
   border-radius: 18px;
-  background: linear-gradient(168deg, var(--field) 16%, var(--paper) 100%);
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 95%),
-    0 10px 26px color-mix(in srgb, var(--ink) 14%, transparent),
-    0 2px 6px color-mix(in srgb, var(--accent) 10%, transparent);
-  color: var(--ink);
   font: 500 12.5px/1.58 "Segoe UI Variable Text", "Microsoft YaHei UI", sans-serif;
   letter-spacing: 0.01em;
   text-align: left;
@@ -202,7 +204,7 @@ body,
   height: 15px;
   margin-top: 3px;
   border-radius: 999px;
-  background: linear-gradient(180deg, var(--accent), color-mix(in srgb, var(--spark) 70%, var(--accent)));
+  background: var(--accent);
 }
 .status-bubble::after {
   content: "";
@@ -248,7 +250,7 @@ body,
   font: 600 11.5px/1.2 "Segoe UI Variable Text", "Microsoft YaHei UI", sans-serif;
   white-space: nowrap;
   cursor: pointer;
-  box-shadow: 0 3px 9px color-mix(in srgb, var(--accent) 26%, transparent);
+  box-shadow: 0 2px 0 var(--accent-strong);
   transition: background 140ms ease, transform 120ms ease;
 }
 .status-bubble .usage-action:hover { background: var(--accent-strong); }
@@ -307,7 +309,7 @@ body,
   color: var(--on-accent);
   font-size: 12px;
   font-weight: 600;
-  box-shadow: 0 3px 9px color-mix(in srgb, var(--accent) 26%, transparent);
+  box-shadow: 0 2px 0 var(--accent-strong);
 }
 .status-bubble .waiting-others {
   min-height: 28px;
@@ -326,17 +328,7 @@ body,
 /* 会话和气泡复用小招头顶的留白，菜单、桌宠与概览之间仍可穿透。 */
 .overview-entry,
 .session-overview {
-  position: absolute;
-  bottom: 214px;
-  left: 50%;
   transform: translateX(-50%);
-  border: 1.5px solid color-mix(in srgb, var(--accent) 24%, var(--rule));
-  color: var(--ink);
-  background: linear-gradient(168deg, var(--field) 14%, var(--paper) 100%);
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 95%),
-    0 10px 26px color-mix(in srgb, var(--ink) 15%, transparent),
-    0 2px 6px color-mix(in srgb, var(--accent) 10%, transparent);
   font: 13px/1.4 "Segoe UI Variable Text", "Microsoft YaHei UI", sans-serif;
   font-variant-numeric: tabular-nums;
 }
@@ -402,19 +394,20 @@ body,
   width: 30px;
   color: var(--muted);
 }
-.overview-close::before,
-.overview-close::after {
+:is(.overview-close, .bubble-close)::before,
+:is(.overview-close, .bubble-close)::after {
   content: "";
   position: absolute;
   top: calc(50% - 1px);
-  left: 8px;
+  inset-inline: 0;
+  margin-inline: auto;
   width: 14px;
   height: 1.5px;
   background: currentColor;
   border-radius: 1px;
   transform: rotate(45deg);
 }
-.overview-close::after { transform: rotate(-45deg); }
+:is(.overview-close, .bubble-close)::after { transform: rotate(-45deg); }
 .session-overview .overview-session {
   display: flex;
   align-items: center;
@@ -730,8 +723,7 @@ body,
 .pet-quick-menu .usage-summary button:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
 
 .bubble-close {
-  display: inline-grid;
-  place-items: center;
+  position: relative;
   flex: none;
   width: 20px;
   height: 20px;
@@ -746,11 +738,4 @@ body,
 }
 .bubble-close:hover { background: var(--accent); color: var(--on-accent); }
 .bubble-close:active { transform: scale(0.9); }
-.bubble-close::before {
-  content: "";
-  width: 11px;
-  height: 11px;
-  background: currentColor;
-  mask: var(--icon) center / contain no-repeat;
-}
-.bubble-close { --icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20stroke%3D%22black%22%20stroke-width%3D%222.4%22%20fill%3D%22none%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20d%3D%22M6%206l12%2012M6%2018L18%206%22%2F%3E%3C%2Fsvg%3E"); }
+.bubble-close::before, .bubble-close::after { width: 12px; }
