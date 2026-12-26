@@ -5,14 +5,13 @@ import { clientCredential } from "@maneki-pet/runtime/client-management";
 import { watchdogHosts, isHookHost, observationHostLabel, type HookHost } from "@maneki-pet/core";
 import { directHandler, mergeDirectHandlers } from "./direct-hooks.js";
 import { codexMcpHook, HOOK_TIMEOUT_MS } from "./hooks.js";
-import { cliInvocation, directCodexHook, isDirectCodexHook, isInstalledInvocation } from "./invocation.js";
+import { cliInvocation, directCodexHook, isManagedHookCommand, WINDOWS_CMD_ARGS } from "./invocation.js";
 import { defaultConfigDir } from "./client.js";
 import { dropReasons, latestHookDrop } from "./hook-diagnostics.js";
 import { defaultPort } from "./pair.js";
 import { readSetupFile, writeSetupFile } from "./setup-config.js";
 
 type JsonObject = Record<string, unknown>;
-const WINDOWS_CMD_ARGS = " /d /c call ";
 const QUESTION_MATCHER: Partial<Record<HookHost, string>> = {
   codex: "^(request_user_input|AskUserQuestion)$",
   "claude-code": "^AskUserQuestion$",
@@ -145,19 +144,7 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
   // 管理标记仅识别 Maneki 自己的 Hook 命令，其他组及处理器保持原样。
   const matches = (handler: unknown): boolean => {
     const { type, command, args } = object(handler);
-    if (type !== "command" || typeof command !== "string") return false;
-    if (Array.isArray(args)) {
-      return args.length === 6 && typeof args[0] === "string" && isInstalledInvocation(command, args[0]) &&
-        args[1] === "hook" && args[2] === host && args[3] === "--token-file" &&
-        typeof args[4] === "string" && args[5] === "--maneki-managed";
-    }
-    if (!command.includes(` hook ${host} --token-file `) || !command.endsWith(" --maneki-managed")) return false;
-    if (command.startsWith("node ")) return true;
-    if (host === "codex" && args === undefined && isDirectCodexHook(command)) return true;
-    const marker = command.indexOf(WINDOWS_CMD_ARGS);
-    if (marker < 0 || !/^(?:[a-z]:\\(?:[a-z0-9_.-]+\\)*System32\\)?cmd\.exe$/i.test(command.slice(0, marker))) return false;
-    const prefix = /^"([^"]+)" "([^"]+)" /.exec(command.slice(marker + WINDOWS_CMD_ARGS.length));
-    return prefix !== null && isInstalledInvocation(prefix[1]!, prefix[2]!);
+    return type === "command" && typeof command === "string" && isManagedHookCommand(host, command, args);
   };
   // 仅由托管项决定上次选择。用户自有的批次命令不能让旧版 Claude 意外切换模式。
   const claudeBatch = host === "claude-code" && (postToolMode === "batch" ||

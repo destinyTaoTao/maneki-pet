@@ -83,8 +83,7 @@ export async function provisionInstalledCli(install, config, env, run) {
     });
   }
 
-  const simplePath = (path) => /^[A-Za-z]:\\[A-Za-z0-9_.\\-]+$/.test(path) && !/\.(?:\\|$)/.test(path);
-  async function check(suffix, codexDir = install) {
+  async function check(suffix, directDir) {
     for (const [host, file] of Object.entries(configPaths)) {
       const { hooks } = JSON.parse(readFileSync(file, "utf8"));
       const handler = hooks.PermissionRequest[0].hooks[0];
@@ -93,9 +92,9 @@ export async function provisionInstalledCli(install, config, env, run) {
       const payload = { hook_event_name: "PermissionRequest", session_id: `${host}-${suffix}`, cwd: install };
       if (host === "codex") {
         const quoted = (path) => `"${path.replaceAll("\\", "/")}"`;
-        const runtime = join(codexDir, "maneki-runtime.exe");
-        const entry = join(codexDir, "resources/maneki-cli-bundle.mjs");
-        const start = simplePath(codexDir) && simplePath(config) ? runtime : `${cmd} /d /c call ${quoted(runtime)}`;
+        // 主安装路径必须走兼容命令，显式搬移后必须直连，预期不依赖生产路径判定。
+        const entry = directDir ? join(directDir, "resources/maneki-cli-bundle.mjs") : bundle;
+        const start = directDir ? join(directDir, "maneki-runtime.exe") : `${cmd} /d /c call ${quoted(sidecar)}`;
         assert.equal(handler.command, `${start} ${quoted(entry)} hook codex --token-file ${quoted(tokenFile)} --maneki-managed`);
         await reportHook(cmd, ["/C", `"${handler.command}"`], payload, true);
         await reportHook(powerShell, ["-NoProfile", "-NonInteractive", "-Command", handler.command], {
@@ -127,7 +126,7 @@ export async function provisionInstalledCli(install, config, env, run) {
 
   // 主安装目录固定为中文且含空格，另在可直接执行的路径验证一次主动更新。
   async function checkDirectCodex() {
-    if (!simplePath(config)) return false;
+    if (!/^[A-Za-z]:\\[A-Za-z0-9_.\\-]+$/.test(config) || /\.(?:\\|$)/.test(config)) return false;
     const dir = mkdtempSync(join(env.APPDATA, "direct-cli-"));
     try {
       mkdirSync(join(dir, "resources"));

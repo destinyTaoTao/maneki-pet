@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -56,6 +56,64 @@ it("Codex 能检查和移除新旧托管命令，保留顺序、相似命令和�
     const backups = readdirSync(dir).filter((file) => file.endsWith(".bak"));
     expect(backups).toHaveLength(1);
     expect(readFileSync(join(dir, backups[0]!), "utf8")).toBe(source);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 10_000);
+
+it.each(["codex", "claude-code", "gemini-cli"])("只移除 %s 的完整旧命令，不按标记认领相似命令", async (host) => {
+  const dir = mkdtempSync(join(tmpdir(), "maneki-owned-"));
+  try {
+    const root = host === "gemini-cli" ? join(dir, ".gemini") : dir;
+    if (root !== dir) mkdirSync(root);
+    const file = join(root, host === "codex" ? "hooks.json" : "settings.json");
+    const event = host === "gemini-cli" ? "SessionEnd" : "Stop";
+    const cli = resolve(import.meta.dirname, "../dist/main.js");
+    const setup = (...args: string[]) => promisify(execFile)(process.execPath, [cli, "setup", host, ...args], {
+      env: { ...process.env, CODEX_HOME: dir, CLAUDE_CONFIG_DIR: dir, GEMINI_CLI_HOME: dir, MANEKI_CONFIG_DIR: join(dir, "runtime") },
+    });
+    const action = " hook " + host + " --token-file ";
+    const suffix = " --maneki-managed";
+    const token = "D:/Data/clients/" + host + "-watchdog.json";
+    const args = action + '"' + token + '"' + suffix;
+    const legacy = 'node "C:/old app/cli.js"' + action + '"C:/old/token.json"' + suffix;
+    const bundled = 'cmd.exe /d /c call "C:/App/maneki-runtime.exe" "C:/App/resources/maneki-cli-bundle.mjs"' + args;
+    const structured = { type: "command", command: executable, args: [entry, "hook", host, "--token-file", token, "--maneki-managed"] };
+    const handler = (command: string) => ({ type: "command", command });
+    const known = [
+      handler(legacy), handler(bundled), handler("C:\\Windows\\System32\\" + bundled),
+      handler("node '/opt/my cli/dist/main.js'" + action + "'/home/me/old.json'" + suffix),
+      handler('node "D:/custom/bin/watch"' + args),
+      ...(host === "claude-code" ? [structured] : []),
+    ];
+    const others = [
+      handler(legacy.replace("C:/old app/cli.js", "C:/other.js")),
+      handler(legacy.replace("C:/old app/cli.js", "./cli.js")),
+      handler(legacy.replace("C:/old/token.json", "old/token.json")),
+      handler(legacy.replace("C:/old/token.json", "D:/Data/clients/other-watchdog.json")),
+      handler(legacy.replace("C:/old/token.json", "D:/Data/clients/arbitrary.json")),
+      handler(legacy.replace("C:/old/token.json", "D:/Data/other-watchdog.json")),
+      handler(legacy.replace("node ", "node --extra ")),
+      handler(legacy.replace(" hook ", " --extra hook ")),
+      handler(legacy.replace(suffix, " --extra" + suffix)),
+      handler(bundled.replace(" hook ", " --extra hook ")),
+      handler(bundled.replace("/resources/", "/other/")),
+      handler(bundled.replace(token, "D:/Data/clients/other.json")),
+      { ...handler(legacy), args: [] },
+      { ...structured, args: [entry, "hook", host, "--token-file", "D:/Data/other.json", "--maneki-managed"] },
+      ...(host === "claude-code" ? [] : [structured]),
+    ];
+    const config = (hooks: unknown[]) => ({ hooks: { [event]: [{ hooks }] } });
+    const status = async () => JSON.parse((await setup("--check", "--json")).stdout);
+    const onlyOther = JSON.stringify(config(others));
+    writeFileSync(file, onlyOther);
+    expect(await status()).toMatchObject({ configured: false, installedEvents: 0 });
+    await setup("--uninstall");
+    expect(readFileSync(file, "utf8")).toBe(onlyOther);
+    writeFileSync(file, JSON.stringify(config([others[0], ...known, ...others.slice(1)])));
+    expect(await status()).toMatchObject({ installedEvents: 1 });
+    await setup("--uninstall");
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(config(others));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
