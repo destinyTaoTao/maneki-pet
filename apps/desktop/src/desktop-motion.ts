@@ -26,7 +26,7 @@ const same = (a: Point, b: Point) => a.x === b.x && a.y === b.y;
 export class DesktopMotion implements MotionPreference {
   private mode: MotionMode = "off";
   private enabled = false;
-  private nearby = false;
+  private pausedForHover = false;
   private held = false;
   private disposed = false;
   private next = 0;
@@ -61,10 +61,12 @@ export class DesktopMotion implements MotionPreference {
     if (value) return;
     this.pauseTravel();
   }
-  approach(nearby: boolean) {
-    if (this.nearby === nearby) return;
-    this.nearby = nearby;
-    if (!nearby) return;
+  approach(nearby: boolean, stationary = false) {
+    // 角色走到停放的光标下方时，仍可继续漫游。按下、拖动和面板另有独立保护。
+    const pause = nearby && !(this.mode === "roam" && stationary);
+    if (this.pausedForHover === pause) return;
+    this.pausedForHover = pause;
+    if (!pause) return;
     this.next = this.env.now() + 8000;
     if (this.held) return;
     this.pauseTravel();
@@ -130,7 +132,7 @@ export class DesktopMotion implements MotionPreference {
   async tick(velocity?: Point) {
     const mode = this.mode;
     if (mode === "off" || this.disposed || this.held || this.activity !== "idle" || !this.enabled || this.writing ||
-        (!velocity && (this.nearby || this.peeked || this.env.now() < this.next))) return;
+        (!velocity && (this.pausedForHover || this.peeked || this.env.now() < this.next))) return;
     const epoch = ++this.epoch;
     this.activity = "travel";
     let leg: RoamLeg | undefined;

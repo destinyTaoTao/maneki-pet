@@ -54,6 +54,18 @@ describe("pet interaction native bridge", () => {
   });
   afterEach(() => { interaction?.dispose(); interaction = undefined; vi.unstubAllGlobals(); });
 
+  it("停放标记独立于实际悬停命中，旧事件不视为静止", async () => {
+    const approach = vi.fn();
+    interaction = await attachPetInteraction(pet as unknown as HTMLElement, () => [], vi.fn(), unavailable, approach);
+    const hover = native.listen.mock.calls[0]![1];
+    hover({ payload: { overPet: true } });
+    expect(approach).toHaveBeenLastCalledWith(true, false);
+    hover({ payload: { overPet: true, stationary: true } });
+    expect(approach).toHaveBeenLastCalledWith(true, true);
+    hover({ payload: { overPet: true, overControls: true, stationary: true } });
+    expect(approach).toHaveBeenLastCalledWith(false, true);
+  });
+
   it("远离后清空旧轮廓、保留控件和续约，重新靠近立即使用当前帧", async () => {
     const now = vi.spyOn(performance, "now").mockReturnValue(5);
     try {

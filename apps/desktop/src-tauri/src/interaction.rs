@@ -137,6 +137,7 @@ struct Snapshot {
 #[serde(rename_all = "camelCase")]
 struct Hover {
     near_pet: bool,
+    stationary: bool,
     over_pet: bool,
     over_controls: bool,
     unavailable: bool,
@@ -155,6 +156,7 @@ impl Snapshot {
         (
             manual || !(over_pet || over_controls || pressed),
             Hover {
+                stationary: false,
                 near_pet: !fresh || self.map.as_ref().map_or(true, |m| m.pet.nearby(x, y)),
                 over_pet,
                 over_controls,
@@ -220,6 +222,25 @@ fn cursor_position(window: &tauri::WebviewWindow) -> Option<PhysicalPosition<f64
     window.cursor_position().ok()
 }
 
+// 仅比较预读范围内的相邻采样。离开后立即丢弃位置，不将坐标传出命中线程。
+fn cursor_stationary(
+    movement: &mut Option<(PhysicalPosition<f64>, Instant)>,
+    cursor: Option<PhysicalPosition<f64>>,
+    now: Instant,
+) -> bool {
+    let Some(position) = cursor else {
+        *movement = None;
+        return false;
+    };
+    if let Some((last, changed)) = *movement {
+        if last == position {
+            return now.duration_since(changed) >= Duration::from_secs(8);
+        }
+    }
+    *movement = Some((position, now));
+    false
+}
+
 /// 原生读取光标，不依赖已穿透窗口继续收到 pointermove；不记录或广播桌面坐标。
 pub fn start(app: AppHandle) {
     let Some(main) = app.get_webview_window("main") else {
@@ -247,6 +268,7 @@ fn track_window(window: &tauri::WebviewWindow, state: InteractionState) {
         let mut saved = None;
         let mut ignored = false;
         let mut last_hover = None;
+        let mut movement = None;
         let mut last_emit = Instant::now();
         loop {
             std::thread::sleep(Duration::from_millis(16));
@@ -260,12 +282,14 @@ fn track_window(window: &tauri::WebviewWindow, state: InteractionState) {
                 true,
                 Hover {
                     near_pet: true,
+                    stationary: false,
                     over_pet: false,
                     over_controls: false,
                     unavailable: true,
                 },
             );
-            let (next_ignored, mut hover) = match (cursor_position(&window), placement) {
+            let cursor = cursor_position(&window);
+            let (next_ignored, mut hover) = match (cursor, placement) {
                 (Some(cursor), Some(Geometry { origin, scale, .. })) => {
                     let x = (cursor.x - origin.x as f64) / scale;
                     let y = (cursor.y - origin.y as f64) / scale;
@@ -283,6 +307,11 @@ fn track_window(window: &tauri::WebviewWindow, state: InteractionState) {
             }) {
                 hover.unavailable = true;
             }
+            hover.stationary = cursor_stationary(
+                &mut movement,
+                cursor.filter(|_| hover.near_pet && !hover.unavailable),
+                Instant::now(),
+            );
             // 重载后的 WebView 也需拿到当前悬停状态，即使光标没有移动。
             if label == "main"
                 && (last_hover != Some(hover) || last_emit.elapsed() >= Duration::from_secs(1))
@@ -435,6 +464,26 @@ mod tests {
         assert!(!map.pet_contains(11.0, 21.0));
         assert!(!map.pet_contains(138.0, 148.0));
         assert!(!map.pet_contains(-10.0, -20.0));
+    }
+
+    #[test]
+    fn parked_cursor_needs_eight_continuous_seconds_in_range() {
+        let start = Instant::now();
+        let mut movement = None;
+        let old = Some(PhysicalPosition::new(-140.0, 220.0));
+        let new = Some(PhysicalPosition::new(-139.0, 220.0));
+        let mut check =
+            |p, ms| cursor_stationary(&mut movement, p, start + Duration::from_millis(ms));
+        assert!(!check(old, 0));
+        assert!(!check(old, 7_999));
+        assert!(check(old, 8_000));
+        assert!(!check(new, 8_100));
+        assert!(!check(new, 16_099));
+        assert!(check(new, 16_100));
+        assert!(!check(None, 16_200));
+        assert!(!check(new, 30_000));
+        assert!(!check(None, 31_000));
+        assert!(movement.is_none());
     }
 
     #[test]

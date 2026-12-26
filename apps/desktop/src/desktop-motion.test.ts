@@ -86,6 +86,42 @@ function setup(saved: string | null) {
   return { scene, motion, move, read, storage, frame, frames, finish, animate, startStride, status, stop };
 }
 
+it("自由漫游不会因停放的光标永久停住，再次移动光标会暂停，不绕过拖动与忙碌", async () => {
+  const f = setup("roam");
+  f.motion.approach(true);
+  await f.frame(8000);
+  await f.motion.tick();
+  expect(f.startStride).not.toHaveBeenCalled();
+  f.motion.approach(true, true);
+  await f.motion.tick();
+  expect(f.startStride).toHaveBeenCalledOnce();
+  await f.frame(48);
+  expect(f.move).toHaveBeenCalled();
+  f.motion.approach(true, false);
+  expect(f.stop).toHaveBeenCalledOnce();
+  expect(f.frames.size).toBe(0);
+  await f.frame(10_000);
+  f.motion.hold();
+  f.motion.approach(true, true);
+  await f.motion.tick();
+  f.motion.setAvailable(false);
+  f.motion.release();
+  await f.motion.tick();
+  expect(f.startStride).toHaveBeenCalledOnce();
+  f.motion.setAvailable(true);
+  await f.motion.tick();
+  expect(f.startStride).toHaveBeenCalledTimes(2);
+});
+
+it.each(["peek", "bounce", "patrol", "perch"] as const)("停放光标不改变 %s 的悬停保护", async mode => {
+  const f = setup(mode);
+  f.motion.approach(true, true);
+  await f.frame(30_000);
+  await f.motion.tick();
+  expect(f.move).not.toHaveBeenCalled();
+  expect(f.frames.size).toBe(0);
+});
+
 it("漫游只在首帧就绪后移动，抵达后休息，换方向和步态时重新读取场景", async () => {
   const f = setup("roam");
   f.status.mockReturnValue("loading");

@@ -628,8 +628,8 @@ if (isTauriRuntime()) {
     }
     if (!status.inert && status.dataset.visible === "true" && status.dataset.interactive === "true") regions.push(status);
     return regions;
-  }, showQuickMenu, () => showBubble(uiText.interactionUnavailable), nearby => {
-    roaming?.approach(nearby);
+  }, showQuickMenu, () => showBubble(uiText.interactionUnavailable), (nearby, stationary) => {
+    roaming?.approach(nearby, stationary);
     player.setNearby(nearby);
   })
     .then((bridge) => {

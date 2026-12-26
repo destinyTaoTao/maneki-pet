@@ -2,7 +2,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { MASK_SIZE, containRect, packAlphaMask, type InteractionRect } from "./interaction-mask.js";
 
-interface RegionStatus { nearPet?: boolean; unavailable: boolean; overPet: boolean; overControls: boolean }
+interface RegionStatus {
+  nearPet?: boolean;
+  stationary?: boolean;
+  unavailable: boolean;
+  overPet: boolean;
+  overControls: boolean;
+}
 
 // 当前内置空闲片段共 108 帧。长片段达到上限后仍按原方式采样。
 const MAX_VIDEO_MASKS = 128;
@@ -52,7 +58,7 @@ export async function attachPetInteraction(
   controls: () => HTMLElement[],
   onShow: () => void,
   onUnavailable: () => void,
-  onNearby?: (nearby: boolean) => void,
+  onNearby?: (nearby: boolean, stationary: boolean) => void,
 ): Promise<PetInteraction> {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = MASK_SIZE;
@@ -189,7 +195,8 @@ export async function attachPetInteraction(
     farUntil = event.payload.nearPet === false && !event.payload.unavailable && !event.payload.overPet
       ? performance.now() + FAR_TIMEOUT_MS : 0;
     if (sampling !== shouldSample()) update();
-    onNearby?.(event.payload.overPet && !event.payload.overControls && !event.payload.unavailable && pressedPointer === undefined);
+    const nearby = event.payload.overPet && !event.payload.overControls && !event.payload.unavailable && pressedPointer === undefined;
+    onNearby?.(nearby, event.payload.stationary === true);
   });
   let stopShow: (() => void) | undefined;
   try { stopShow = await listen("maneki://show-controls", onShow); }
