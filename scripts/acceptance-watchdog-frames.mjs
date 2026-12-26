@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 import { createManekiClient } from "../packages/sdk/dist/index.js";
 import { acceptanceProfile } from "./fixtures/windows-profile.mjs";
 import { verifyInstalledDsh } from "./fixtures/installed-dsh-watchdog.mjs";
-import { exerciseInstalledMenu, verifyFirstMenu, verifyInstalledPanel } from "./fixtures/installed-panel.mjs";
+import { exerciseInstalledMenu, recordFirstUsage, verifyFirstMenu, verifyInstalledPanel } from "./fixtures/installed-panel.mjs";
 
 // 用法：prepare --headless 后运行本脚本，最后由 acceptance:windows finish 卸载。
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
@@ -35,9 +35,11 @@ const dshMode = process.argv[2] === "--dsh";
 const panelMode = process.argv[2] === "--panel";
 const firstMode = process.argv[2] === "--first-menu";
 const menuMode = process.argv[2] === "--menu";
-assert.ok(process.argv.length === (dshMode || panelMode || menuMode || firstMode ? 3 : 2), "Usage: node scripts/acceptance-watchdog-frames.mjs [--dsh|--panel|--menu|--first-menu]");
+const frameMode = process.argv.length === 2;
+assert.ok(frameMode || (process.argv.length === 3 && (dshMode || panelMode || menuMode || firstMode)), "Usage: node scripts/acceptance-watchdog-frames.mjs [--dsh|--panel|--menu|--first-menu]");
 const result = { release: meta.evidence.release, os: release(), cpu: cpus()[0].model,
-  ...(dshMode ? { dshVersion: meta.evidence.dshVersion } : panelMode || menuMode || firstMode ? {} : { sampleCountPlanned: 2 * (sdkCycles + hookCycles), samples: [] }) };
+  ...(dshMode && { dshVersion: meta.evidence.dshVersion }),
+  ...(frameMode && { sampleCountPlanned: 2 * (sdkCycles + hookCycles), samples: [] }) };
 const evidence = mkdtempSync(join(lab, "frame-timing-"));
 
 async function until(check, label, timeoutMs = 15000) {
@@ -87,10 +89,7 @@ async function connect() {
   let nextId = 0;
   socket.addEventListener("message", ({ data }) => {
     const msg = JSON.parse(data);
-    if (firstMode && msg.method === "Network.requestWillBeSent" &&
-        msg.params.request.url.startsWith("http://127.0.0.1:18100/v1/usage/")) {
-      events.push({ kind: "usage-request" });
-    }
+    if (firstMode) recordFirstUsage(events, msg);
     if (dshMode && msg.method === "Network.responseReceived" &&
         msg.params.type === "Fetch" && msg.params.response.status === 200 &&
         msg.params.response.url === "http://127.0.0.1:18100/v1/assistant/snapshot?view=sessions") {

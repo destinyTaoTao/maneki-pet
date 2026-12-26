@@ -167,6 +167,20 @@ export async function closeInstalledMenu(cdp, until) {
   assert.equal(cdp.socket.readyState, WebSocket.OPEN);
 }
 
+// 只记录事件类别和用于配对的请求 ID，不保留鉴权头、令牌或响应正文。
+export function recordFirstUsage(events, { method, params }) {
+  const base = "http://127.0.0.1:18100/v1/usage/";
+  if (method === "Network.requestWillBeSent" && params.request.url.startsWith(base)) {
+    const providers = params.request.method === "GET" && params.request.url === base + "providers";
+    events.push({ kind: "usage-request", ...(providers && { providersRequest: params.requestId }) });
+  }
+  if (method === "Network.responseReceived" && params.type === "Fetch" &&
+      params.response.url === base + "providers" && params.response.status === 200 &&
+      typeof params.requestId === "string" && events.some(event => event.providersRequest === params.requestId)) {
+    events.push({ kind: "usage-authorized" });
+  }
+}
+
 // 独立的新用户目录，不复用升级用例预先创建的助手凭证。
 export async function verifyFirstMenu(cdp, until, evidence, profile) {
   const runtime = join(profile, "com.manekipet.desktop/runtime");
@@ -189,11 +203,11 @@ export async function verifyFirstMenu(cdp, until, evidence, profile) {
   assert.ok(!cdp.events.some(e => e.kind === "usage-request"));
   await cdp.capture(join(evidence, "first-usage.png"));
   await cdp.evaluate('document.querySelector(".usage-pair").click()');
-  await until(() => existsSync(credential) && cdp.events.some(e => e.kind === "usage-request"), "usage after local pairing");
+  await until(() => existsSync(credential) && cdp.events.some(e => e.kind === "usage-authorized"), "authorized GET of usage sources after pairing");
   assert.equal(realpathSync(credential), credential);
   await cdp.evaluate('document.querySelector(".brief-close").click()');
   await until(() => cdp.evaluate("(" + idle.toString() + ")()"), "back to pet");
-  return { petOnly: true, consentBeforeUsage: true, pairedByButton: true };
+  return { petOnly: true, consentBeforeUsage: true, pairedByButton: true, sourcesAuthorized: true };
 }
 
 export async function verifyInstalledPanel({ cdp, evidence, appdata, install, env, until, testToast }) {
