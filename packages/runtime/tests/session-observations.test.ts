@@ -114,6 +114,20 @@ it.each(["acknowledge", "dismiss"] as const)("dsh 同轮部分响应保留 %s，
   expect(onWaitingInput).toHaveBeenCalledTimes(2);
 });
 
+it("时钟回拨仍按同一 dsh 来源的事件序号判断换轮和解除等待", () => {
+  const { feed, onWaitingInput } = setup();
+  feed.report("owner", report(1, marked(9, 9)));
+  const first = feed.snapshot()[0]!.sessions[0]!;
+  feed.dismiss({ clientId: "owner", sourceId, sessionId: first.sessionId, host: "dsh",
+    sequence: first.sequence, selectionId: first.selectionId });
+  feed.report("owner", report(2, [{ ...marked(13, 13)[0]!, observedAt: 999 }]));
+  expect(feed.briefing().waiting).toHaveLength(1);
+  expect(onWaitingInput).toHaveBeenCalledTimes(2);
+  feed.report("owner", report(3, [{ ...rows("working", 14)[0]!, observedAt: 998 }]));
+  expect(feed.snapshot()[0]?.sessions[0]?.phase).toBe("working");
+  expect(() => feed.report("owner", report(4, marked(13, 13)))).toThrow();
+});
+
 it("dsh 同轮断续不重复招手，直接切换等待先清旧提示并替换选择标识", () => {
   const { feed, advance, onWaitingInput, onWaitingCleared } = setup();
   feed.report("owner", report(1, marked(0, 0)));

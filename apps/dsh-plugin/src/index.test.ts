@@ -89,6 +89,26 @@ it("旧会话仍在途时快速重开，即使移除快照失败也要先确认�
   await vi.waitFor(() => expect(snapshots.slice(4)).toEqual([["B4"], ["B4", "A0"]]));
 });
 
+it("解除旧等待的快照遇到 503 后，首个成功上报的新等待仍携带已协商的起点", async () => {
+  const starts: Array<number | undefined> = [];
+  vi.mocked(controlAssistant).mockResolvedValue({ state: "ready", token: "client-test-token-that-is-long-enough" });
+  vi.stubGlobal("fetch", vi.fn(async (_url, options) => {
+    const row = JSON.parse(options.body).sessions[0];
+    if (row) starts.push(row.waitStartSequence);
+    return row?.phase === "working" ? new Response(null, { status: 503 })
+      : new Response(null, { status: 202, headers: { "x-maneki-wait-start": "1" } });
+  }));
+  await apply(context, { showOnConnect: false });
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  const session = { id: "A" };
+  sessionListener!(session, { seq: 9, type: "approval/asked", data: { id: "a" } });
+  await vi.waitFor(() => expect(starts).toEqual([9]));
+  sessionListener!(session, { seq: 10, type: "approval/decided", data: { id: "a" } });
+  await vi.waitFor(() => expect(starts).toEqual([9, undefined]));
+  sessionListener!(session, { seq: 13, type: "approval/asked", data: { id: "b" } });
+  await vi.waitFor(() => expect(starts).toEqual([9, undefined, 13]));
+});
+
 it("协商后才传等待起点，运行时降级拒绝新字段时用原始会话重试", async () => {
   const starts: Array<number | undefined> = [];
   vi.mocked(controlAssistant).mockResolvedValue({ state: "ready", token: "client-test-token-that-is-long-enough" });

@@ -146,9 +146,10 @@ export async function apply(ctx: DshPluginContext, config: Config = {}): Promise
       if (response.status === 202) projectParentsSupported = false;
     }
     const { status } = response;
-    focusSupported = status === 202 && response.headers.get("x-maneki-focus-hint") === "1";
-    waitStartSupported = status === 202 && response.headers.get("x-maneki-wait-start") === "1";
     if (status === 202) {
+      // 暂不可用时保留协商结果，否则恢复后的第一条新待答会被当成旧轮的心跳。
+      focusSupported = response.headers.get("x-maneki-focus-hint") === "1";
+      waitStartSupported = response.headers.get("x-maneki-wait-start") === "1";
       if (response.headers.get("x-maneki-project-parent") === "1") projectParentsSupported = true;
       confirmedReleases = released;
       if (withheld && connected) dirty = true;

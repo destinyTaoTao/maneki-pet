@@ -602,7 +602,10 @@ export class SessionObservations {
     for (const [key, observation] of rows) {
       const { row, source, online } = observation;
       const latest = this.latest.get(key);
-      const older = latest && (row.observedAt < latest.observedAt ||
+      // 同源快照已经过序号校验。系统校时不能把下一轮待答、解除等待误当作旧事件。
+      const advanced = source.mode === "snapshot" && latest?.sourceId === source.sourceId &&
+        latest.sequence !== undefined && row.sequence > latest.sequence;
+      const older = latest && !advanced && (row.observedAt < latest.observedAt ||
         (row.observedAt === latest.observedAt && source.sourceId < latest.sourceId));
       const staleTerminal = latest?.expiredTerminal && (row.observedAt < latest.observedAt ||
         (row.observedAt === latest.observedAt && source.sourceId <= latest.sourceId));
