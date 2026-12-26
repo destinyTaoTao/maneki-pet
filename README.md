@@ -18,7 +18,7 @@ Windows 安装完成时选择打开小招，在「守夜」点击「前往接入
 
 ## Windows 首次试用
 
-本轮面向 Windows x64，桌面版 `0.2.0-alpha.5`，dsh 插件 `0.4.3`。使用本机试用包时先按[安装指南](docs/install-windows.md)核对校验文件。插件单独安装。默认保留命令 Hook，桌宠不会替你确认操作。
+本轮面向 Windows x64，桌面版 `0.2.0-alpha.6`，dsh 插件 `0.4.3`。使用本机试用包时先按[安装指南](docs/install-windows.md)核对校验文件。插件单独安装。默认保留命令 Hook，桌宠不会替你确认操作。
 
 1. 安装后进入守夜看板，点「前往接入宿主」，选择实际使用的 Agent。按页面提示在宿主里确认接入。只有收到事件才会出现会话。
 2. 在宿主中发起一次需要你选择的任务。等小招招手，点待答气泡或按 **Ctrl+Alt+M**。主键被占用时，看板会提示备用键 **Ctrl+Alt+Shift+M** 或快捷键不可用。没有唯一窗口时从看板核对项目和会话。
@@ -39,7 +39,7 @@ corepack pnpm --filter @maneki-pet/desktop tauri build --no-bundle
 
 三套角色媒体随仓库提供，常规构建无需重新生成。星夜小招的离线配方见[星夜原画](apps/desktop/recipes/starlight-neko)。桃桃猴与青团龙使用[分镜原画](apps/desktop/recipes/star-guardians)和[离线合成脚本](apps/desktop/scripts/build-star-guardians.mjs)。本机准备好构建后的 core、Playwright、Chromium 与 FFmpeg 后，可设置 `MANEKI_PLAYWRIGHT` 指向 Playwright 包，执行 `node apps/desktop/scripts/build-star-guardians.mjs`。三位角色的[出游分镜](apps/desktop/recipes/roaming)由 `node apps/desktop/scripts/build-roaming.mjs` 合成，保留[上一版](apps/desktop/recipes/animals-delivery-v3.json)的全部状态、动作和头像。两个脚本都只写入 `renders` 下的独立目录。复核画面后再同步媒体和[发布指纹](apps/desktop/recipes/animals-delivery-v4.json)。[第一版](apps/desktop/recipes/animals-v1)和[第二版](apps/desktop/recipes/animals-v2)仅留档。
 
-当前源码预览版本为 `0.2.0-alpha.5`。从旧预览切换前，先通过旧桌宠托盘退出后台，再成套运行当前桌宠和 Runtime。
+当前源码预览版本为 `0.2.0-alpha.6`。从旧预览切换前，先通过旧桌宠托盘退出后台，再成套运行当前桌宠和 Runtime。
 
 体验守夜可以先接入 [Codex](#一键接入-agent) 和 [dsh](#dsh)，在两个项目里并行工作。
 
