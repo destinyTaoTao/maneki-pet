@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 
 const SCAN_INTERVAL_MS = 30_000;
 const REMINDER_PREVIEW_LIMIT = 4;
-const REMINDER_HISTORY = "守夜 → 提醒记录";
+const REMINDER_HISTORY = "进度 → 提醒记录";
 const reminderText = {
   title: (count: number) => count === 1 ? "小招提醒" : `小招提醒 · ${count} 项 · ${REMINDER_HISTORY}`,
   more: (count: number) => count > 0 ? `\n另有 ${count} 项，请到「${REMINDER_HISTORY}」查看` : "",

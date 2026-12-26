@@ -46,7 +46,7 @@ function setup() {
     });
   return { runtime, store, notify, scheduler, events, seed };
 }
-it("超过 200 条旧记录仍投递全部新到期项，通知指向守夜记录，延后重试的旧批次也完整可查", async () => {
+it("超过 200 条旧记录仍投递全部新到期项，通知指向进度记录，延后重试的旧批次也完整可查", async () => {
   const { store, scheduler, notify, seed } = setup();
   store.transaction(() => {
     for (let i = 0; i < 210; i++) {
@@ -60,8 +60,8 @@ it("超过 200 条旧记录仍投递全部新到期项，通知指向守夜记�
   scheduler.wake();
   await vi.advanceTimersByTimeAsync(5);
   expect(notify).toHaveBeenCalledOnce();
-  expect(notify.mock.calls[0]![0].title).toContain("6 项 · 守夜 → 提醒记录");
-  expect(notify.mock.calls[0]![0].body).toContain("另有 2 项，请到「守夜 → 提醒记录」查看");
+  expect(notify.mock.calls[0]![0].title).toContain("6 项 · 进度 → 提醒记录");
+  expect(notify.mock.calls[0]![0].body).toContain("另有 2 项，请到「进度 → 提醒记录」查看");
   expect(store.nextDue()).toBeNull();
   expect(store.reminders().filter(r => r.latestDelivery).map(r => r.id)).toEqual(
     Array.from({ length: 6 }, (_, i) => "new-" + i),
