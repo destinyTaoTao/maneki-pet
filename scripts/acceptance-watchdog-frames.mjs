@@ -304,7 +304,7 @@ try {
       briefing: () => clientFor("acceptance-installed-bot").getBriefing() };
     result.normal = await verifyInstalledDsh({ ...options, quiet: false });
     result.quiet = await verifyInstalledDsh({ ...options, quiet: true });
-    console.log("PASS installed dsh question, waiting bubble, watchdog card, parallel Codex wait, answer and DND");
+    console.log("PASS installed dsh consecutive questions, acknowledgement reset, waiting bubble, parallel Codex wait and DND");
   } else {
     result.timing = {};
     result.timing.sdk = await measure(cdp, clips, "sdk", sdkCycles, async (phase) => {

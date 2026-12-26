@@ -95,6 +95,18 @@ export async function verifyInstalledDsh({ meta, lab, appdata, evidence, cdp, op
               assert.equal(proof.parallel.codex.project, codex.projectParent + "/" + projectName);
             }
             await board.capture(join(evidence, quiet ? "quiet-board-waiting.png" : "board-waiting.png"));
+            await visibleCard(id, "waiting_input", "dsh", "click");
+            await visibleCard(id, "waiting_input", "dsh", "seen");
+            host.send("answer");
+            break;
+          }
+          case "next-question": {
+            assert.equal(id, proof.waiting.sessionId);
+            proof.nextQuestion = await visibleCard(id, "waiting_input", "dsh", "available");
+            const { waiting } = await briefing();
+            assert.equal(waiting.filter(row => row.sessionId === id).length, 1);
+            if (!quiet) assert.ok(waiting.some(row => row.sessionId === codex.sessionId));
+            await board.capture(join(evidence, quiet ? "quiet-board-next.png" : "board-next.png"));
             answerSentAt = performance.now();
             host.send("answer");
             break;
@@ -112,7 +124,7 @@ export async function verifyInstalledDsh({ meta, lab, appdata, evidence, cdp, op
             proof.waitingEvents = new Set(frames.map(e => e.eventId)).size;
             proof.subscriberFrames = frames.length;
             assert.equal(new Set(frames.map(e => e.connection + "/" + e.eventId)).size, frames.length, "duplicate on one WebSocket");
-            assert.equal(proof.waitingEvents, quiet ? 0 : 1);
+            assert.equal(proof.waitingEvents, quiet ? 0 : 2);
             await board.capture(join(evidence, quiet ? "quiet-board-completed.png" : "board-completed.png"));
             host.send("finish");
             break;
@@ -122,7 +134,7 @@ export async function verifyInstalledDsh({ meta, lab, appdata, evidence, cdp, op
         proof.stages.push(message.type);
       }
       assert.equal((await closed)[0], 0);
-      assert.deepEqual(proof.stages, ["ready", "question", "completed", "passed"]);
+      assert.deepEqual(proof.stages, ["ready", "question", "next-question", "completed", "passed"]);
       return proof;
     } finally {
       if (host.exitCode === null && host.signalCode === null) host.kill();
@@ -164,16 +176,26 @@ export async function verifyInstalledDsh({ meta, lab, appdata, evidence, cdp, op
     await cdp.evaluate('document.querySelector(".pet-button").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))');
   }
 
-  async function visibleCard(id, phase, host = "dsh") {
+  async function visibleCard(id, phase, host = "dsh", acknowledgement = null) {
     return until(() => board.evaluate(`(() => {
       const cards = [...document.querySelectorAll('#watchdog-panel article')];
       const card = cards.find(c => c.dataset.phase === ${JSON.stringify(phase)} && c.checkVisibility() &&
         [...c.querySelectorAll('small')].some(s => s.title === ${JSON.stringify(id)}) &&
         c.querySelector('.session-host')?.textContent === ${JSON.stringify(host)} &&
         c.querySelector('.session-project')?.textContent.split("/").at(-1) === ${JSON.stringify(projectName)});
-      return card && { phase: card.dataset.phase, project: card.querySelector('strong').textContent,
+      if (!card) return;
+      const stage = ${JSON.stringify(acknowledgement)};
+      if (stage) {
+        const ack = [...card.querySelectorAll('.session-actions > button')]
+          .find(b => b.textContent === '我看到了' && b.checkVisibility());
+        const seen = [...card.querySelectorAll('.session-actions > small')]
+          .some(s => s.textContent === '已看见 · 宿主仍在等待' && s.checkVisibility());
+        if (stage === 'seen' ? !seen || ack : seen || !ack || ack.disabled) return;
+        if (stage === 'click') ack.click();
+      }
+      return { phase: card.dataset.phase, project: card.querySelector('strong').textContent,
         host: ${JSON.stringify(host)}, sessionId: ${JSON.stringify(id)}, selected: card.dataset.selected === 'true',
         primaryAction: card.querySelector('.session-primary')?.textContent };
-    })()`), `visible ${host} watchdog card: ${phase}`);
+    })()`), `visible ${host} watchdog card: ${phase} ${acknowledgement ?? ""}`);
   }
 }

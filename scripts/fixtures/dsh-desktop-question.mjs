@@ -17,21 +17,26 @@ export function apply(ctx) {
       await send({ type, sessionId });
       assert.equal((await response)[0], reply);
     }
+    let questions = 0;
     ctx.on("user-questions/request", async () => {
-      await rendezvous("question", "answer");
+      await rendezvous(++questions === 1 ? "question" : "next-question", "answer");
       return { answers: [{ id: "fixture-q", selected: [], custom: "继续" }] };
     });
     await rendezvous("ready", "ask");
-    const log = { turn: 0, step: 0 };
     agent.session.append("turn/start", { turn: 0 });
-    agent.session.append("step/start", log);
-    const batch = await ctx.tools.execute({
-      agent, log, signal: deadline,
-      calls: [{ type: "tool-call", id: "desktop-question", name: "ask_user_question",
-        arguments: JSON.stringify({ questions: [{ id: "fixture-q", question: "继续本次隔离验收？" }] }) }],
-    });
-    assert.equal(batch.results[0].result.isError, false);
-    agent.session.append("step/end", log);
+    // 同一 turn 连续发起两次工具调用，不等插件将第一问的结束状态上报给 Runtime。
+    for (let step = 0; step < 2; step++) {
+      const log = { turn: 0, step };
+      agent.session.append("step/start", log);
+      const batch = await ctx.tools.execute({
+        agent, log, signal: deadline,
+        calls: [{ type: "tool-call", id: "desktop-question-" + step, name: "ask_user_question",
+          arguments: JSON.stringify({ questions: [{ id: "fixture-q", question: "继续本次隔离验收？" }] }) }],
+      });
+      assert.equal(batch.results[0].result.isError, false);
+      agent.session.append("step/end", log);
+    }
+    assert.equal(questions, 2);
     agent.session.append("turn/end", { turn: 0, reason: { kind: "completed" } });
     // 保持宿主在线，确保看板清除等待来自回答和结束事件。
     await rendezvous("completed", "finish");
