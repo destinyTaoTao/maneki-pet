@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WindowEvent};
 
@@ -82,6 +82,7 @@ impl HitMap {
 pub struct InteractionState {
     snapshot: Arc<Mutex<Snapshot>>,
     cursor_dirty: Arc<AtomicBool>,
+    tracker: Arc<OnceLock<std::thread::Thread>>,
 }
 
 impl InteractionState {
@@ -95,6 +96,11 @@ impl InteractionState {
             .map_err(|_| "pet interaction unavailable")?;
         snapshot.map = Some(map);
         snapshot.updated = Some(Instant::now());
+        drop(snapshot);
+        // 光标跳过预读区时，拿到首张新轮廓就复核命中，不再等完整的轮询间隔。
+        if let Some(tracker) = self.tracker.get() {
+            tracker.unpark();
+        }
         Ok(())
     }
 
@@ -136,7 +142,8 @@ struct Snapshot {
 #[derive(Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Hover {
-    near_pet: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    near_pet: Option<bool>,
     stationary: bool,
     over_pet: bool,
     over_controls: bool,
@@ -148,7 +155,11 @@ impl Snapshot {
         let fresh = self
             .updated
             .is_some_and(|at| now.duration_since(at) < LEASE);
-        let map = self.map.as_ref().filter(|_| fresh && !manual);
+        let valid = self.map.as_ref().filter(|_| fresh);
+        let near_pet = valid
+            .filter(|m| m.pet.width > 0.0 && m.pet.height > 0.0)
+            .map(|m| m.pet.nearby(x, y));
+        let map = valid.filter(|_| !manual);
         let over_pet = map.is_some_and(|map| map.pet_contains(x, y));
         let over_controls =
             map.is_some_and(|map| map.controls.iter().any(|rect| rect.contains(x, y)));
@@ -157,7 +168,7 @@ impl Snapshot {
             manual || !(over_pet || over_controls || pressed),
             Hover {
                 stationary: false,
-                near_pet: !fresh || self.map.as_ref().map_or(true, |m| m.pet.nearby(x, y)),
+                near_pet,
                 over_pet,
                 over_controls,
                 unavailable: self.updated.is_some() && !fresh,
@@ -265,13 +276,14 @@ fn track_window(window: &tauri::WebviewWindow, state: InteractionState) {
         }
     });
     std::thread::spawn(move || {
+        let _ = state.tracker.set(std::thread::current());
         let mut saved = None;
         let mut ignored = false;
         let mut last_hover = None;
         let mut movement = None;
         let mut last_emit = Instant::now();
         loop {
-            std::thread::sleep(Duration::from_millis(16));
+            std::thread::park_timeout(Duration::from_millis(16));
             let Some(window) = app.get_webview_window(&label) else {
                 break;
             };
@@ -281,7 +293,7 @@ fn track_window(window: &tauri::WebviewWindow, state: InteractionState) {
             let unavailable = (
                 true,
                 Hover {
-                    near_pet: true,
+                    near_pet: None,
                     stationary: false,
                     over_pet: false,
                     over_controls: false,
@@ -309,7 +321,7 @@ fn track_window(window: &tauri::WebviewWindow, state: InteractionState) {
             }
             hover.stationary = cursor_stationary(
                 &mut movement,
-                cursor.filter(|_| hover.near_pet && !hover.unavailable),
+                cursor.filter(|_| hover.near_pet == Some(true) && !hover.unavailable),
                 Instant::now(),
             );
             // 重载后的 WebView 也需拿到当前悬停状态，即使光标没有移动。
@@ -490,7 +502,17 @@ mod tests {
     fn proximity_only_requests_pixels_and_never_claims_clicks() {
         let now = Instant::now();
         let mut snapshot = Snapshot::default();
-        assert!(snapshot.hit_test(-800.0, 20.0, false, now).1.near_pet);
+        let (_, unknown) = snapshot.hit_test(-800.0, 20.0, false, now);
+        assert_eq!(unknown.near_pet, None);
+        assert!(!unknown.unavailable);
+        snapshot.updated = Some(now);
+        snapshot.map = Some(HitMap {
+            pet: Rect::default(),
+            mask: vec![0; MASK_BYTES],
+            controls: vec![],
+            pressed: false,
+        });
+        assert_eq!(snapshot.hit_test(5.0, 10.0, false, now).1.near_pet, None);
         snapshot.map = Some(HitMap {
             pet: Rect {
                 left: 38.0,
@@ -506,7 +528,8 @@ mod tests {
         snapshot.updated = Some(now);
         for (x, y) in [(-154.0, -68.0), (454.0, 540.0), (150.0, 236.0)] {
             let (pass_through, hover) = snapshot.hit_test(x, y, false, now);
-            assert!(pass_through && hover.near_pet && !hover.over_pet && !hover.over_controls);
+            assert!(pass_through && !hover.over_pet && !hover.over_controls);
+            assert_eq!(hover.near_pet, Some(true));
         }
         for (x, y) in [
             (-154.1, 200.0),
@@ -515,9 +538,11 @@ mod tests {
             (38.0, 541.0),
         ] {
             let (pass_through, hover) = snapshot.hit_test(x, y, false, now);
-            assert!(pass_through && !hover.near_pet);
+            assert!(pass_through);
+            assert_eq!(hover.near_pet, Some(false));
             let (expired, hover) = snapshot.hit_test(x, y, false, now + LEASE);
-            assert!(expired && hover.unavailable && hover.near_pet);
+            assert!(expired && hover.unavailable);
+            assert_eq!(hover.near_pet, None);
         }
     }
 

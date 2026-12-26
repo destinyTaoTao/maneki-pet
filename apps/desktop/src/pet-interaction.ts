@@ -58,7 +58,7 @@ export async function attachPetInteraction(
   controls: () => HTMLElement[],
   onShow: () => void,
   onUnavailable: () => void,
-  onNearby?: (nearby: boolean, stationary: boolean) => void,
+  onHover?: (hoveringPet: boolean, stationary: boolean) => void,
 ): Promise<PetInteraction> {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = MASK_SIZE;
@@ -191,12 +191,12 @@ export async function attachPetInteraction(
   };
   const stopHover = await listen<RegionStatus>("maneki://pointer-region", (event) => {
     if (!visible()) return;
-    if (event.payload.unavailable) unavailable();
-    farUntil = event.payload.nearPet === false && !event.payload.unavailable && !event.payload.overPet
-      ? performance.now() + FAR_TIMEOUT_MS : 0;
+    const { nearPet, overPet, overControls, unavailable: failed, stationary } = event.payload;
+    if (failed) unavailable();
+    farUntil = nearPet === false && !failed && !overPet ? performance.now() + FAR_TIMEOUT_MS : 0;
     if (sampling !== shouldSample()) update();
-    const nearby = event.payload.overPet && !event.payload.overControls && !event.payload.unavailable && pressedPointer === undefined;
-    onNearby?.(nearby, event.payload.stationary === true);
+    const hoveringPet = overPet && !overControls && !failed && pressedPointer === undefined;
+    onHover?.(hoveringPet, stationary === true);
   });
   let stopShow: (() => void) | undefined;
   try { stopShow = await listen("maneki://show-controls", onShow); }
