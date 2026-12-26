@@ -138,8 +138,7 @@ export async function apply(ctx: DshPluginContext, config: Config = {}): Promise
     await response.body?.cancel();
     signal.throwIfAborted();
     if (response.status === 400 && snapshot.some(row => row.projectParent || row.focusHint || row.waitStartSequence !== undefined)) {
-      focusSupported = false;
-      waitStartSupported = false;
+      // 400 也可能来自其他行。原格式未被受理时不改变已有能力，避免下一轮漏报。
       response = await sendSnapshot(snapshot.map(({ projectParent: _p, focusHint: _h, waitStartSequence: _s, ...row }) => row));
       await response.body?.cancel();
       signal.throwIfAborted();

@@ -114,6 +114,36 @@ it.each(["acknowledge", "dismiss"] as const)("dsh 同轮部分响应保留 %s，
   expect(onWaitingInput).toHaveBeenCalledTimes(2);
 });
 
+it("时钟大幅回拨时只复用已受理的 dsh 原样心跳，不阻塞另一会话的新问题", () => {
+  const { feed, advance, onWaitingInput } = setup();
+  advance(120_000);
+  const b = { ...rows()[1]!, observedAt: 121_000, focusHint: { pid: 1234 } };
+  feed.report("owner", report(1, [{ ...marked(9, 9)[0]!, observedAt: 121_000 }, b]));
+  const first = feed.snapshot()[0]!.sessions[0]!;
+  feed.acknowledge({ clientId: "owner", sourceId, host: "dsh", sessionId: first.sessionId,
+    sequence: first.sequence, selectionId: first.selectionId });
+  advance(-120_000);
+  const next = marked(13, 13)[0]!;
+  for (const changed of [
+    { ...b, sequence: 4 }, { ...b, phase: "working" }, { ...b, sessionId: "another" },
+    { ...b, observedAt: b.observedAt + 1 }, { ...b, projectName: "new" }, { ...b, focusHint: { pid: 5678 } },
+  ]) expect(() => feed.report("owner", report(2, [next, changed]))).toThrow("observation_report_invalid");
+  expect(() => feed.report("other", report(2, [b]))).toThrow("observation_report_invalid");
+  expect(() => feed.report("owner", { ...report(2, [b]), sourceId: "00000000-0000-4000-8000-000000000002" }))
+    .toThrow("observation_report_invalid");
+  feed.report("owner", report(2, [next, b]));
+  const [current, prior] = feed.snapshot()[0]!.sessions;
+  expect(current?.selectionId).not.toBe(first.selectionId);
+  expect(current?.acknowledged).toBeUndefined();
+  expect(prior).toMatchObject({ sessionId: b.sessionId, observedAt: b.observedAt, focusPidAt: 121_000 });
+  expect(onWaitingInput).toHaveBeenCalledTimes(2);
+  feed.report("owner", { ...report(3, [next, b]), connected: false });
+  const offline = feed.snapshot()[0]!;
+  expect(offline.connected).toBe(false);
+  expect(offline.sessions[1]).not.toHaveProperty("focusHint");
+  expect(offline.sessions[1]).not.toHaveProperty("focusPidAt");
+});
+
 it("时钟回拨仍按同一 dsh 来源的事件序号判断换轮和解除等待", () => {
   const { feed, onWaitingInput } = setup();
   feed.report("owner", report(1, marked(9, 9)));

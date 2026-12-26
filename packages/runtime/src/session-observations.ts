@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   MAX_BRIEFING_ITEMS,
   MAX_PROJECT_PARENT_LENGTH,
@@ -174,6 +175,8 @@ export class SessionObservations {
     ) {
       return invalid();
     }
+    const key = `${clientId}:${h.sourceId}`;
+    const latestAllowed = this.now() + 60_000;
     const rows: ObservedSession[] = [];
     const ids = new Set<string>();
     for (const row of sessions) {
@@ -188,7 +191,7 @@ export class SessionObservations {
         phase: { type: "string", required: true, maxLength: 20, enumValues: sessionPhases },
         sequence: { type: "number", required: true, min: 0, max: Number.MAX_SAFE_INTEGER },
         waitStartSequence: { type: "number", required: false, min: 0, max: Number.MAX_SAFE_INTEGER },
-        observedAt: { type: "number", required: true, min: 0, max: this.now() + 60_000 },
+        observedAt: { type: "number", required: true, min: 0, max: Number.MAX_SAFE_INTEGER },
         summary: { type: "string", required: false, maxLength: 200 },
       });
       if (!item.ok) return invalid();
@@ -221,11 +224,22 @@ export class SessionObservations {
       ) {
         return invalid();
       }
+      if (value.observedAt > latestAllowed) {
+        // 回拨后，其他会话的老心跳仍在同一批里。只复用该来源已验证过的原行。
+        const source = this.sources.get(key);
+        if (host !== "dsh" || source?.mode !== "snapshot" || source.profileId !== h.profileId) return invalid();
+        const prior = source.sessions.find(item => item.sessionId === value.sessionId);
+        if (!prior) return invalid();
+        const { focusPidAt, ...expected } = prior;
+        const { focusPidAt: _time, ...received } = value;
+        if (!h.connected) delete expected.focusHint;
+        if (!isDeepStrictEqual(received, expected)) return invalid();
+        if (h.connected && focusPidAt !== undefined) value.focusPidAt = focusPidAt;
+      }
       ids.add(value.sessionId);
       rows.push(value);
     }
     this.refresh();
-    const key = `${clientId}:${h.sourceId}`;
     const previous = this.sources.get(key);
     if (previous && previous.mode !== "snapshot") return invalid();
     if (previous && Number(h.reportSequence) <= previous.reportSequence) return;
