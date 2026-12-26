@@ -383,6 +383,8 @@ async function main() {
   token = await credential();
   console.log("PASS upgraded Runtime personal credential reuse");
   await installedCli.check("after");
+  evidence.directCodexHook = await installedCli.checkDirectCodex();
+  console.log(evidence.directCodexHook ? "PASS direct Codex update, cmd and PowerShell" : "SKIP direct Codex hook: non-ASCII or complex TEMP path");
   await installedCli.removeHooks();
   evidence.installedCliOnboardingSurvivesUpgrade = true;
   console.log("PASS installed Hook paths and MCP config survive upgrade; managed Hook uninstall preserves other handlers");

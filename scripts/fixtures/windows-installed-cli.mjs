@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 
@@ -82,7 +83,8 @@ export async function provisionInstalledCli(install, config, env, run) {
     });
   }
 
-  async function check(suffix) {
+  const simplePath = (path) => /^[A-Za-z]:\\[A-Za-z0-9_.\\-]+$/.test(path) && !/\.(?:\\|$)/.test(path);
+  async function check(suffix, codexDir = install) {
     for (const [host, file] of Object.entries(configPaths)) {
       const { hooks } = JSON.parse(readFileSync(file, "utf8"));
       const handler = hooks.PermissionRequest[0].hooks[0];
@@ -91,7 +93,10 @@ export async function provisionInstalledCli(install, config, env, run) {
       const payload = { hook_event_name: "PermissionRequest", session_id: `${host}-${suffix}`, cwd: install };
       if (host === "codex") {
         const quoted = (path) => `"${path.replaceAll("\\", "/")}"`;
-        assert.equal(handler.command, `${cmd} /d /c call ${quoted(sidecar)} ${quoted(bundle)} hook codex --token-file ${quoted(tokenFile)} --maneki-managed`);
+        const runtime = join(codexDir, "maneki-runtime.exe");
+        const entry = join(codexDir, "resources/maneki-cli-bundle.mjs");
+        const start = simplePath(codexDir) && simplePath(config) ? runtime : `${cmd} /d /c call ${quoted(runtime)}`;
+        assert.equal(handler.command, `${start} ${quoted(entry)} hook codex --token-file ${quoted(tokenFile)} --maneki-managed`);
         await reportHook(cmd, ["/C", `"${handler.command}"`], payload, true);
         await reportHook(powerShell, ["-NoProfile", "-NonInteractive", "-Command", handler.command], {
           ...payload, session_id: `codex-powershell-${suffix}`,
@@ -120,6 +125,45 @@ export async function provisionInstalledCli(install, config, env, run) {
     }
   }
 
+  // 主安装目录固定为中文且含空格，另在可直接执行的路径验证一次主动更新。
+  async function checkDirectCodex() {
+    if (!simplePath(config)) return false;
+    const dir = mkdtempSync(join(env.APPDATA, "direct-cli-"));
+    try {
+      mkdirSync(join(dir, "resources"));
+      for (const file of ["maneki-runtime.exe", "resources/maneki-instance-lock.node",
+        "resources/maneki-cli-bundle.mjs", "resources/maneki-cli-commands.mjs"]) {
+        copyFileSync(join(install, file), join(dir, file));
+      }
+      const setup = (...args) => run(join(dir, "maneki-runtime.exe"),
+        [join(dir, "resources/maneki-cli-bundle.mjs"), "setup", "codex", ...args], isolated);
+      const readConfig = () => readFileSync(configPaths.codex, "utf8");
+      const readCredential = () => readFileSync(join(config, "clients/codex-watchdog.json"));
+      const before = readConfig();
+      const credential = readCredential();
+      await setup("--check");
+      assert.equal(readConfig(), before);
+      await setup();
+      const updated = readConfig();
+      assert.notEqual(updated, before);
+      const { hooks } = JSON.parse(updated);
+      assert.deepEqual(hooks.Stop[1], original.hooks.Stop[0]);
+      assert.equal(Object.keys(hooks).length, 7);
+      for (const [event, groups] of Object.entries(hooks)) {
+        assert.equal(groups.length, event === "Stop" ? 2 : 1);
+        assert.deepEqual(groups[0].hooks, [hooks.Stop[0].hooks[0]]);
+      }
+      await setup("--check");
+      await setup();
+      assert.equal(readConfig(), updated);
+      assert(credential.equals(readCredential()), "updating the Codex command changed its credential");
+      await check("direct", dir);
+      return true;
+    } finally {
+      await rm(dir, { recursive: true, force: true, maxRetries: 5 });
+    }
+  }
+
   async function removeHooks() {
     for (const [host, file] of Object.entries(configPaths)) {
       await cli("setup", host, "--uninstall");
@@ -127,5 +171,5 @@ export async function provisionInstalledCli(install, config, env, run) {
     }
   }
 
-  return { check, removeHooks };
+  return { check, checkDirectCodex, removeHooks };
 }

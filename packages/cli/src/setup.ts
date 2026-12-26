@@ -5,7 +5,7 @@ import { clientCredential } from "@maneki-pet/runtime/client-management";
 import { watchdogHosts, isHookHost, observationHostLabel, type HookHost } from "@maneki-pet/core";
 import { directHandler, mergeDirectHandlers } from "./direct-hooks.js";
 import { codexMcpHook, HOOK_TIMEOUT_MS } from "./hooks.js";
-import { cliInvocation, isInstalledInvocation } from "./invocation.js";
+import { cliInvocation, directCodexHook, isDirectCodexHook, isInstalledInvocation } from "./invocation.js";
 import { defaultConfigDir } from "./client.js";
 import { dropReasons, latestHookDrop } from "./hook-diagnostics.js";
 import { defaultPort } from "./pair.js";
@@ -119,8 +119,11 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
     const tokenFile = join(configDir, `${fileId}.json`);
     const { command, entryPoint } = cliInvocation();
     const bundled = command !== "node";
+    const codexCommand = host === "codex" && bundled && directCodexHook(command, entryPoint, tokenFile);
     if (direct) {
       replacement = directHandler(host, entryPoint, tokenFile);
+    } else if (codexCommand) {
+      replacement = { type: "command", command: codexCommand };
     } else if (host === "claude-code" && bundled) {
       replacement = { type: "command", command, args: [entryPoint, "hook", host, "--token-file", tokenFile, "--maneki-managed"] };
     } else {
@@ -150,6 +153,7 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
     }
     if (!command.includes(` hook ${host} --token-file `) || !command.endsWith(" --maneki-managed")) return false;
     if (command.startsWith("node ")) return true;
+    if (host === "codex" && args === undefined && isDirectCodexHook(command)) return true;
     const marker = command.indexOf(WINDOWS_CMD_ARGS);
     if (marker < 0 || !/^(?:[a-z]:\\(?:[a-z0-9_.-]+\\)*System32\\)?cmd\.exe$/i.test(command.slice(0, marker))) return false;
     const prefix = /^"([^"]+)" "([^"]+)" /.exec(command.slice(marker + WINDOWS_CMD_ARGS.length));

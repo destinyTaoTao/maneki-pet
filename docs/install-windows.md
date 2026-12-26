@@ -46,7 +46,9 @@ Get-Content -LiteralPath .\SHA256SUMS.txt
 
 「连接」显示已配置的 Hook 数量、上报模式和最近一次丢弃原因，OpenCode 单独显示插件状态。部分配置或旧版配置可点击更新。「移除」只清除对应宿主的 Maneki 托管 Hook 或插件，保留配对凭证及其他 Hook。手工修改配置后可点「重新读取」。
 
-Codex 需要在 `/hooks` 中审阅并信任新增或变更的 Hook。在命令末尾追加 `--check` 可核对配置；脚本可用 `--check --json` 读取同一状态。已接入旧版的用户可重新执行相应宿主的 `setup`，将 Maneki 托管的前置工具 Hook 收窄到提问。运行前会备份原配置。安装版的 `args` 命令 Hook 已在 Claude Code `2.1.332` 验证。
+Codex 需要在 `/hooks` 中审阅并信任新增或变更的 Hook。在命令末尾追加 `--check` 可核对配置，脚本可用 `--check --json` 读取同一状态。已接入旧版的用户可重新执行相应宿主的 `setup`，将 Maneki 托管的前置工具 Hook 收窄到提问。运行前会备份原配置。安装版的 `args` 命令 Hook 已在 Claude Code `2.1.332` 验证。
+
+原位升级后可沿用已有 Codex 配置。主动更新接入时，如果安装目录和凭证路径只含常规英文字母、数字、点、下划线和连字符，Codex 会直接调用 `maneki-runtime.exe`，减少一次命令解释器启动。中文或带空格的路径仍通过系统 `cmd.exe`。更新命令后请重新审阅。若要退回不识别直接调用的旧版，先在新版「连接」里移除 Codex 接入，回退后再添加。
 
 Gemini CLI 接入用户目录下的 `.gemini/settings.json`。设置了 `GEMINI_CLI_HOME` 时，需让小招和终端使用相同的绝对主目录。已有文件需为标准 JSON，含注释等不兼容内容时保留原文件。重启 Gemini CLI 会话，确认 Hook 已启用。在 [Gemini CLI 的 Hook 事件](https://geminicli.com/docs/hooks/reference/)中，小招只接收任务开始、工具授权请求、工具执行后、回合回复和会话结束。权限请求以外的通知不会触发等待。会话关闭事件可能未送达。小招不会批准工具调用，也不读取提示词或回复用于展示。
 
