@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -24,6 +25,53 @@ async function scheduleBatch(appdata) {
   }
   assert.ok(Date.now() < remindAt, "all six reminders scheduled before due time");
   return messages;
+}
+
+// 使用隔离的 CLI、运行目录和合成的状态栏输入，不读取或修改真实 Claude 配置。
+function reportUsage(install, env, appdata) {
+  const runtime = join(install, "maneki-runtime.exe");
+  const entry = join(install, "resources/maneki-cli-bundle.mjs");
+  const config = join(appdata, "com.manekipet.desktop/runtime");
+  assert.equal(realpathSync(config), config);
+  const args = { env, windowsHide: true, timeout: 6000, encoding: "utf8" };
+  const client = "claude-code-usage";
+  const paired = JSON.parse(execFileSync(runtime, [entry, "pair", client, "--scopes", "observe",
+    "--config-dir", config, "--port", "18100"], args));
+  assert.deepEqual(paired.scopes, ["observe"]);
+  assert.equal(realpathSync(paired.tokenFile), join(config, "clients", client + ".json"));
+  const now = Math.floor(Date.now() / 1000);
+  const input = JSON.stringify({ rate_limits: {
+    five_hour: { used_percentage: 26, resets_at: now + 3600 },
+    seven_day: { used_percentage: 92, resets_at: now + 86400 },
+  } });
+  const output = execFileSync(runtime, [entry, "claude-usage", "--token-file", paired.tokenFile, "--port", "18100"],
+    { ...args, input });
+  assert.equal(output, "");
+}
+
+async function verifyCycle(cdp, until, evidence) {
+  const read = click => {
+    const row = document.querySelector('.usage-summary-row[data-provider="claude-code"]');
+    const button = row?.querySelector(".usage-cycle");
+    if (!button?.checkVisibility()) return;
+    if (click) button.click();
+    const text = cls => row.querySelector(cls).textContent.replace(/\s+/g, " ").trim();
+    return [document.querySelector("#app").dataset.menu, text(".usage-summary-value"), text(".usage-position"),
+      text(".usage-plan"), row.querySelector(".usage-plan").hidden];
+  };
+  const smallest = ["usage", "周 8%", "2/2 ⇄", "", true];
+  const hourly = ["usage", "5h 74%", "1/2 ⇄", "", true];
+  const value = await until(async () => {
+    const result = await cdp.evaluate("(" + read.toString() + ")(false)");
+    if (result?.[2]) return result;
+  }, "two reported Claude quota windows");
+  assert.deepEqual(value, smallest);
+  if (evidence) await cdp.capture(join(evidence, "usage-weekly.png"));
+  const cycle = () => cdp.evaluate("(" + read.toString() + ")(true)");
+  assert.deepEqual(await cycle(), hourly);
+  if (evidence) await cdp.capture(join(evidence, "usage-hourly.png"));
+  assert.deepEqual(await cycle(), smallest);
+  assert.deepEqual(await cycle(), hourly); // 下次重开必须仍优先显示最少余量。
 }
 
 function menuGeometry() {
@@ -85,11 +133,12 @@ export async function verifyMenuPage(cdp, until, name) {
       document.querySelector("#watchdog-panel .assistant-paper");
     const player = document.querySelector(".pet-button");
     if (!page?.checkVisibility() || !player?.checkVisibility()) return;
+    const body = page.querySelector("main") ?? page;
     const { left, top, right, bottom, width, height } = page.getBoundingClientRect();
     return { menu, size: [innerWidth, innerHeight], origin: performance.timeOrigin, width, height,
       inset: left > 0 && top > 0 && right < innerWidth && bottom < innerHeight,
       petVisible: player.getBoundingClientRect().bottom > bottom + 110,
-      scrollable: page.scrollWidth <= page.clientWidth + 1,
+      fitsHorizontally: page.scrollWidth <= page.clientWidth + 1 && body.scrollWidth <= body.clientWidth + 1,
       main: location.pathname === "/" || location.pathname === "/index.html" };
   };
   const view = await until(async () => {
@@ -98,7 +147,7 @@ export async function verifyMenuPage(cdp, until, name) {
   }, "menu page " + name);
   // 分数 DPI 对原生物理像素取整时允许不到一个逻辑像素的偏差。
   assert.ok(Math.abs(view.size[0] - 300) <= 1 && Math.abs(view.size[1] - 360) <= 1);
-  assert.ok(view.width <= 278 && view.height <= 206 && view.inset && view.petVisible && view.main && view.scrollable);
+  assert.ok(view.width <= 278 && view.height <= 206 && view.inset && view.petVisible && view.main && view.fitsHorizontally);
   return view;
 }
 
@@ -114,7 +163,8 @@ export async function closeInstalledMenu(cdp, until) {
   assert.equal(cdp.socket.readyState, WebSocket.OPEN);
 }
 
-export async function verifyInstalledPanel({ cdp, evidence, appdata, until, testToast }) {
+export async function verifyInstalledPanel({ cdp, evidence, appdata, install, env, until, testToast }) {
+  reportUsage(install, env, appdata);
   const evaluate = (page, fn) => page.evaluate("(" + fn.toString() + ")()");
   const cards = () => [...document.querySelectorAll(".usage-cards-stack > [data-provider]")]
     .filter(el => el.checkVisibility()).map(card => card.dataset.provider);
@@ -124,12 +174,21 @@ export async function verifyInstalledPanel({ cdp, evidence, appdata, until, test
   async function openUsage(expected) {
     const icons = await openMenu(cdp, until);
     await evaluate(cdp, () => document.querySelector('[data-orbit="usage"] .orbit-disc').click());
+    const entry = await until(async () => {
+      if (await cdp.evaluate('document.querySelector(".usage-pair")?.checkVisibility()')) return "pair";
+      if ((await evaluate(cdp, summary)).length) return "ready";
+    }, "explicit local pairing or existing assistant credential");
+    if (entry === "pair") {
+      assert.ok(!expected, "pairing should persist");
+      await evaluate(cdp, () => document.querySelector(".usage-pair").click());
+    }
     const order = await until(async () => {
       const names = await evaluate(cdp, summary);
       if (names.length >= 3) return names;
     }, "usage summary");
     if (expected) assert.deepEqual(order, expected);
     await verifyMenuPage(cdp, until, "usage");
+    await verifyCycle(cdp, until, expected ? undefined : evidence);
     await evaluate(cdp, () => document.querySelector(".usage-summary-details").click());
     const page = cdp;
     await verifyMenuPage(cdp, until, "sources");
@@ -178,7 +237,7 @@ export async function verifyInstalledPanel({ cdp, evidence, appdata, until, test
   assert.ok(await cdp.evaluate('document.activeElement.matches(".quick-all")'));
   await evaluate(cdp, escape);
   assert.equal(await cdp.evaluate("performance.timeOrigin"), origin);
-  const proof = { icons, order, reopened: next, size, menu: [width, height], sameWebView: true };
+  const proof = { icons, order, reopened: next, size, menu: [width, height], sameWebView: true, quotaCycle: ["week", "5h", "week", "5h"], minimumOnReopen: true };
   if (!testToast) return proof;
 
   await openMenu(cdp, until);

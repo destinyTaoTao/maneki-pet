@@ -287,7 +287,7 @@ async function verifyFrames(cdp, env) {
   if (panelMode) {
     await observer.reportSession({ ...session, phase: "cancelled" });
     result.panel = await verifyInstalledPanel({
-      cdp, evidence, appdata, until,
+      cdp, evidence, appdata, install: meta.install, env, until,
       testToast: process.env.MANEKI_TOAST_ACCEPTANCE === "1",
     });
     console.log("PASS installed panel", JSON.stringify(result.panel));
