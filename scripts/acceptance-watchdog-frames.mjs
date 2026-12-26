@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 import { createManekiClient } from "../packages/sdk/dist/index.js";
 import { acceptanceProfile } from "./fixtures/windows-profile.mjs";
 import { verifyInstalledDsh } from "./fixtures/installed-dsh-watchdog.mjs";
+import { verifyInstalledPanel } from "./fixtures/installed-panel.mjs";
 
 // 用法：prepare --headless 后运行本脚本，最后由 acceptance:windows finish 卸载。
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
@@ -31,9 +32,10 @@ const session = { host: "codex", sessionId: "acceptance-frame-timing", projectNa
 const sdkCycles = 24;
 const hookCycles = 12;
 const dshMode = process.argv[2] === "--dsh";
-assert.ok(process.argv.length === (dshMode ? 3 : 2), "Usage: node scripts/acceptance-watchdog-frames.mjs [--dsh]");
+const panelMode = process.argv[2] === "--panel";
+assert.ok(process.argv.length === (dshMode || panelMode ? 3 : 2), "Usage: node scripts/acceptance-watchdog-frames.mjs [--dsh|--panel]");
 const result = { release: meta.evidence.release, os: release(), cpu: cpus()[0].model,
-  ...(dshMode ? { dshVersion: meta.evidence.dshVersion } : { sampleCountPlanned: 2 * (sdkCycles + hookCycles), samples: [] }) };
+  ...(dshMode ? { dshVersion: meta.evidence.dshVersion } : panelMode ? {} : { sampleCountPlanned: 2 * (sdkCycles + hookCycles), samples: [] }) };
 const evidence = mkdtempSync(join(lab, "frame-timing-"));
 
 async function until(check, label, timeoutMs = 15000) {
@@ -289,7 +291,14 @@ try {
   const showingThinking = () => cdp.evaluate("window.showingClip(" + JSON.stringify(clips.thinking) + ")");
   await observer.reportSession({ ...session, phase: "thinking" });
   await until(showingThinking, "visible thinking video matching the installed manifest");
-  if (dshMode) {
+  if (panelMode) {
+    await observer.reportSession({ ...session, phase: "cancelled" });
+    result.panel = await verifyInstalledPanel({
+      cdp, evidence, appdata, until, openBoard: () => connect("assistant"),
+      testToast: process.env.MANEKI_TOAST_ACCEPTANCE === "1",
+    });
+    console.log("PASS installed panel", JSON.stringify(result.panel));
+  } else if (dshMode) {
     const options = { meta, lab, appdata, evidence, cdp, until, wave: clips.wave, codexObserver: observer,
       openBoard: () => connect("assistant"),
       briefing: () => clientFor("acceptance-installed-bot").getBriefing() };

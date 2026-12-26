@@ -415,7 +415,8 @@ async function main() {
   await run(
     process.execPath,
     [dshEntry, "plugin", "--profile", profile, "add", plugin],
-    dshEnv,
+    // 此步骤由 dsh 自行调用 pnpm 安装本地 tgz。桌宠、Runtime 和后续宿主仍使用隔离 PATH。
+    { ...dshEnv, PATH: process.env.PATH },
     { timeout: 60000 },
   );
   console.log("PASS actual dsh local plugin install");
