@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import {
   apiUsageProviders,
+  openRouterSpendLabel,
   type AgentUsageReason,
   type AgentUsageView,
   type AgentUsageWindow,
@@ -333,7 +334,7 @@ export function parseOpenRouterUsage(payload: unknown): ProviderFetchResult {
       durationMinutes: null,
       usedPercent: 0,
       resetsAt: null,
-      label: "累计已用（无限额密钥）",
+      label: openRouterSpendLabel,
       valueText: formatMoney("USD", usage),
       ...(details.length ? { detail: details.join(" · ") } : {}),
     }],

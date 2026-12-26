@@ -34,6 +34,7 @@ export {
   isApiUsageProvider,
   isUsageProvider,
   localUsageProviders,
+  openRouterSpendLabel,
   usageProviderLabel,
   usageProviders,
 } from "./agent-usage.js";

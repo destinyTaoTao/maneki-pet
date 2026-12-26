@@ -119,6 +119,78 @@ it("右键用量跳过已重置窗口，只把收集后五分钟内的可用数�
   expect(usageSummary({ status: "ready", snapshot: { ...snapshot, windows: snapshot.windows.slice(0, 1) } }, now)?.state).toBe("old");
 });
 
+it("速览先显示有效窗口中余量最低的一项，点击只切换当前来源，重开回到最少余量", async () => {
+  const now = Date.now();
+  const read = vi.fn(async (): Promise<AgentUsageView> => ({
+    plan: "Pro", status: "ready", snapshot: { observedAt: now, windows: [
+      { durationMinutes: 300, usedPercent: 10, resetsAt: now + 50_000 },
+      { durationMinutes: 10_080, usedPercent: 92, resetsAt: now + 70_000 },
+      { durationMinutes: 43_200, usedPercent: 62, resetsAt: null },
+      { durationMinutes: 60, usedPercent: 100, resetsAt: now - 1 },
+    ] },
+  }));
+  const details = vi.fn(), refresh = vi.fn();
+  const summary = createUsageSummary({ access: async () => "test", read, refresh, clients: vi.fn(), details, back: vi.fn() });
+  const root = summary.root as unknown as PanelNode;
+  const row = (i = 1) => root.children[i]!;
+  const cycle = () => row().all().find(n => n.className === "usage-cycle")!;
+  const text = (i = 1) => row(i).all().map(n => n.textContent).join(" ");
+  try {
+    await summary.open();
+    expect(text()).toMatch(/Pro.*周.*8%/);
+    expect(row().dataset.usage).toBe("low");
+    for (const expected of [/月.*38%/, /5h.*90%/, /周.*8%/]) {
+      cycle().dispatchEvent(new Event("click"));
+      expect(text()).toMatch(expected);
+      expect(text(2)).toMatch(/周.*8%/);
+    }
+    expect(details).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(refresh).not.toHaveBeenCalled();
+    cycle().dispatchEvent(new Event("click"));
+    await summary.open();
+    expect(text()).toMatch(/周.*8%/);
+    row().all().find(n => n.className === "usage-options")!.dispatchEvent(new Event("click"));
+    expect(details).toHaveBeenCalledWith("codex");
+  } finally { summary.close(); }
+});
+
+it("无目标余额与不限额消费不显示假百分比，月限额保留周期与原币值", () => {
+  const now = Date.now();
+  const value = (provider: "openrouter" | "deepseek", label: string, durationMinutes: number | null) =>
+    usageSummary({ status: "ready", ...(provider === "deepseek" && { balanceTargetConfigured: false }),
+      snapshot: { observedAt: now, windows: [{ durationMinutes, usedPercent: 100,
+        resetsAt: null, label, valueText: "$4.00" }] } }, now, undefined, provider)!;
+  for (const view of [value("deepseek", "账户余额", null), value("openrouter", "累计已用（无限额密钥）", null)]) {
+    expect(view.amount).not.toContain("%");
+    expect(view.remainingPercent).toBeUndefined();
+    expect(view.state).toBe("current");
+  }
+  expect(value("openrouter", "密钥剩余额度", 43_200)).toMatchObject({ period: "月", value: "$4.00", remainingPercent: 0 });
+});
+
+it("只对已配置且缺失或过期的拉取型来源补读，关闭中止刷新且不会保留上一账号套餐", async () => {
+  const delayed = pendingResult();
+  const refresh = vi.fn(async (_token: string, provider: string, _signal: AbortSignal) =>
+    provider === "codex" ? await delayed.promise as AgentUsageView : { status: "unavailable" as const, snapshot: null });
+  const read = vi.fn(async (): Promise<AgentUsageView> => ({ status: "idle", snapshot: null }));
+  const summary = createUsageSummary({ access: async () => "test", read, refresh, clients: async () => [],
+    providers: async () => [{ provider: "glm", configured: true }, { provider: "deepseek", configured: false }],
+    details: vi.fn(), back: vi.fn() });
+  const loading = summary.open();
+  await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(3));
+  expect(refresh.mock.calls.map(c => c[1]).sort()).toEqual(["antigravity", "codex", "glm"]);
+  summary.close();
+  expect(refresh.mock.calls.every(c => c[2].aborted)).toBe(true);
+  delayed.resolve({ status: "ready", plan: "Pro", snapshot: { observedAt: Date.now(), windows: [
+    { durationMinutes: 300, usedPercent: 98, resetsAt: null },
+  ] } });
+  await loading;
+  const root = summary.root as unknown as PanelNode;
+  expect(root.hidden).toBe(true);
+  expect(root.all().map(n => n.textContent).join(" ")).not.toContain("Pro");
+});
+
 it("按需并行查看额度，收起后中止读取，旧结果不能覆盖新授权状态", async () => {
   const delayed = pendingResult();
   const access = vi.fn(async () => "test");
@@ -147,7 +219,7 @@ it("按需并行查看额度，收起后中止读取，旧结果不能覆盖新�
   await first;
   expect(text()).toContain(t.briefReporter.revoked);
   expect(clients).toHaveBeenCalledTimes(1);
-  root.children[2]!.dispatchEvent(new Event("click"));
+  root.children[2]!.all().find(n => n.className === "usage-cycle")!.dispatchEvent(new Event("click"));
   expect(details).toHaveBeenCalledWith("claude-code");
   summary.close();
   expect(text()).not.toContain(t.briefReporter.revoked);
@@ -200,7 +272,7 @@ it("用量速览与总览看板支持自定义排序并同步持久化", async (
   const sortBtn = root.all().find(n => n.className === "usage-summary-sort")!;
   sortBtn.dispatchEvent(new Event("click"));
   expect(root.dataset.sorting).toBe("true");
-  root.children[3]!.dispatchEvent(new Event("click"));
+  root.children[3]!.all().find(n => n.className === "usage-cycle")!.dispatchEvent(new Event("click"));
   expect(details).not.toHaveBeenCalled();
 
   const moveAntigravityUp = () => root.all().find(n => n.attributes["aria-label"] === t.usageMoveUp("Antigravity"))!;
@@ -213,7 +285,7 @@ it("用量速览与总览看板支持自定义排序并同步持久化", async (
   // 退出排序后点击首行进入 Antigravity 明细。
   sortBtn.dispatchEvent(new Event("click"));
   expect(root.dataset.sorting).toBe("false");
-  root.children[1]!.dispatchEvent(new Event("click"));
+  root.children[1]!.all().find(n => n.className === "usage-cycle")!.dispatchEvent(new Event("click"));
   expect(details).toHaveBeenCalledWith("antigravity");
 
   // 独立看板总览读取同一自定义顺序，调整后同步回速览。

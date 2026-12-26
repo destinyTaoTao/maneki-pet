@@ -35,6 +35,9 @@ export type AgentUsageReason =
   | "rate_limited"
   | "network_error";
 
+/** 兼容已安装 Runtime 的不限额密钥记录。这一项只有消费金额，没有比例。 */
+export const openRouterSpendLabel = "累计已用（无限额密钥）";
+
 export interface AgentUsageWindow {
   durationMinutes: number | null;
   usedPercent: number;

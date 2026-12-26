@@ -1,18 +1,19 @@
 import {
   apiUsageProviders,
   localUsageProviders,
+  openRouterSpendLabel,
+  type AgentUsageWindow,
   usageProviderLabel,
   usageProviders,
   type AgentUsageView,
-  type ApiUsageProvider,
   type UsageProvider,
   type UsageProviderConfigSummary,
 } from "@maneki-pet/core";
 import { AssistantClientError, type PairedClient } from "./assistant-client.js";
 import { assistantText as t } from "./assistant-text.js";
 import { button, el } from "./panel-elements.js";
-import { displayWindowLabel, reporterState, staleAfterMs } from "./usage-card.js";
-import { usageLevel } from "./usage-alerts.js";
+import { displayWindowLabel, hasQuotaRatio, quotaWindows, reporterState, staleAfterMs } from "./usage-card.js";
+import { openRouterRecovery, usageLevel } from "./usage-alerts.js";
 import {
   moveUsageProvider,
   normalizeUsageOrder,
@@ -23,6 +24,9 @@ import {
 interface SummaryDeps {
   access(): Promise<string>;
   read(token: string, provider: UsageProvider, signal: AbortSignal): Promise<AgentUsageView>;
+  refresh?(token: string, provider: UsageProvider, signal: AbortSignal): Promise<AgentUsageView>;
+  recover?(key: string, observedAt: number): void;
+  close?(): void;
   clients(token: string, signal: AbortSignal): Promise<PairedClient[]>;
   providers?(token: string, signal: AbortSignal): Promise<UsageProviderConfigSummary[]>;
   order?: UsageOrderPreference;
@@ -38,30 +42,61 @@ function time(stamp: number, now: number) {
     (date.getMonth() + 1) + "/" + date.getDate() + " " + local;
 }
 
-/** 先取未重置的最紧张窗口。所有窗口都已重置时只展示标明过期的历史值。 */
-export function usageSummary(view: AgentUsageView, now: number) {
+function period(window: AgentUsageWindow, provider?: UsageProvider) {
+  const { durationMinutes: minutes, label } = window;
+  if (provider === "deepseek") return t.briefAvailable;
+  if (provider === "openrouter" && label === openRouterSpendLabel) return t.briefSpent;
+  if (minutes === 1_440) return t.briefDay;
+  if (minutes === 10_080) return t.briefWeek;
+  if (minutes === 43_200) return t.briefMonth;
+  if (minutes === null) return label ? "" : t.briefUnknown;
+  if (minutes % 1440 === 0) return `${minutes / 1440}d`;
+  if (minutes % 60 === 0) return `${minutes / 60}h`;
+  return `${minutes}m`;
+}
+
+/** 默认最小余量，手动轮换只在当前读数内有效。窗口重置后从剩余的可用窗口重新选择。 */
+export function usageSummary(view: AgentUsageView, now: number, chosen?: AgentUsageWindow, provider?: UsageProvider) {
   const data = view.snapshot;
-  if (!data?.windows.length) return;
-  const live = data.windows.filter(w => w.resetsAt === null || w.resetsAt > now);
-  const selected = (live.length ? live : data.windows).reduce((a, b) => a.usedPercent >= b.usedPercent ? a : b);
-  const expires = Math.min(data.observedAt + staleAfterMs, selected.resetsAt ?? Infinity);
-  const previous = view.status !== "ready" || data.observedAt > now || now >= expires;
+  const { available, tightest } = quotaWindows(view, now, provider);
+  if (!data || !tightest) return;
+  const selected = chosen && available.includes(chosen) ? chosen : tightest;
+  const index = available.indexOf(selected);
+  const validUntil = data.observedAt + staleAfterMs;
+  const previous = view.status !== "ready" || data.observedAt > now || now >= validUntil ||
+    (selected.resetsAt !== null && selected.resetsAt <= now);
+  const ratio = hasQuotaRatio(view, selected, provider);
   const remaining = Math.round(1000 - selected.usedPercent * 10) / 10;
   const label = displayWindowLabel(selected);
   const reset = selected.resetsAt === null
     ? (selected.detail ?? t.usageResetUnknown)
-    : t.usageReset(time(selected.resetsAt, now));
+    : selected.resetsAt <= now ? t.briefResetPassed : t.usageReset(time(selected.resetsAt, now));
   const amountText = selected.valueText ?? t.usageRemaining(remaining + "%");
+  const expires = Math.min(validUntil, ...available.map(w => w.resetsAt ?? Infinity));
   return {
     amount: (previous ? t.briefOld : "") + label + " · " + amountText,
     when: t.usageUpdated(time(data.observedAt, now)) + " · " + reset,
-    remainingPercent: Math.max(0, Math.min(100, remaining)),
-    state: previous ? "old" : usageLevel(view, selected.usedPercent) === "low" ? "low" : "current",
+    value: selected.valueText ?? remaining + "%",
+    period: period(selected, provider),
+    note: selected.label && provider !== "deepseek" && provider !== "openrouter" ? selected.label : "",
+    reset,
+    position: index + 1,
+    count: available.length,
+    next: available.length > 1 ? available[(index + 1) % available.length] : undefined,
+    remainingPercent: ratio ? Math.max(0, Math.min(100, remaining)) : undefined,
+    state: previous ? "old" : ratio && usageLevel(view, selected.usedPercent) === "low" ? "low" : "current",
     expires: !previous ? expires : undefined,
   };
 }
 
-/** 只在用户展开时读本机缓存。各来源独立显示，支持自定义排序，收起时释放读取和过期定时器。 */
+function needsRefresh(data: AgentUsageView) {
+  const now = Date.now();
+  const sample = data.snapshot;
+  return !sample?.windows.length || data.status !== "ready" || sample.observedAt > now ||
+    now >= sample.observedAt + staleAfterMs || sample.windows.every(w => w.resetsAt !== null && w.resetsAt <= now);
+}
+
+/** 各来源独立显示，打开才读取，慢来源不阻塞其他行。 */
 export function createUsageSummary(deps: SummaryDeps) {
   const root = el("section");
   root.className = "usage-summary";
@@ -69,6 +104,7 @@ export function createUsageSummary(deps: SummaryDeps) {
   const header = el("header");
   const back = button(t.shortcutLabels.back, deps.back);
   back.className = "usage-summary-back";
+  back.setAttribute("aria-label", t.shortcutLabels.back);
   const actions = el("div");
   actions.className = "usage-summary-actions";
   const sortToggle = button(t.usageSort, () => setSorting(!sorting));
@@ -76,9 +112,20 @@ export function createUsageSummary(deps: SummaryDeps) {
   sortToggle.setAttribute("aria-label", t.usageSortLabel);
   sortToggle.setAttribute("aria-pressed", "false");
   const more = button(t.briefDetails, () => deps.details());
+  more.setAttribute("aria-label", t.briefAdd);
+  const refresh = button("↻", () => void open(true));
+  refresh.className = "brief-refresh";
+  refresh.setAttribute("aria-label", t.usageRefresh);
+  const exit = button("×", () => (deps.close ?? deps.back)());
+  exit.className = "brief-close";
+  exit.setAttribute("aria-label", t.close);
+  const warning = el("span");
+  warning.className = "usage-source-warning";
+  warning.setAttribute("role", "status");
+  warning.hidden = true;
   more.className = "usage-summary-details";
-  actions.append(sortToggle, more);
-  header.append(back, el("strong", t.briefTitle), actions);
+  actions.append(refresh, sortToggle, more, exit);
+  header.append(back, el("strong", t.briefTitle), actions, warning);
   root.append(header);
   root.hidden = true;
 
@@ -121,6 +168,8 @@ export function createUsageSummary(deps: SummaryDeps) {
     for (const [provider, item] of cards) {
       const idx = visible.indexOf(provider);
       item.sortWrap.hidden = !sorting;
+      item.options.hidden = sorting;
+      item.cycle.disabled = sorting;
       item.up.disabled = idx <= 0;
       item.down.disabled = idx < 0 || idx >= visible.length - 1;
       item.action.draggable = sorting && idx >= 0;
@@ -135,18 +184,36 @@ export function createUsageSummary(deps: SummaryDeps) {
   function move(provider: UsageProvider, direction: "up" | "down"): void {
     const next = moveUsageProvider(currentOrder(), provider, direction, visibleProviders());
     applyOrder(next, true);
+    const item = cards.get(provider)!;
+    const hold = direction === "up" ? item.up : item.down;
+    (hold.disabled ? (direction === "up" ? item.down : item.up) : hold).focus();
   }
 
   function card(provider: UsageProvider) {
     const action = el("div");
-    action.setAttribute("role", "button");
-    action.tabIndex = 0;
     action.className = "usage-summary-row";
     action.dataset.provider = provider;
-    action.setAttribute("aria-live", "polite");
     const name = usageProviderLabel[provider];
+    let reading: AgentUsageView | undefined;
+    let next: AgentUsageWindow | undefined;
+    const cycle = button("", () => {
+      if (sorting) return;
+      if (reading && next) show(reading, next);
+      else deps.details(provider);
+    });
+    cycle.className = "usage-cycle";
+    const label = el("strong", name);
+    const plan = el("span");
+    plan.className = "usage-plan";
+    const headline = el("span");
+    headline.className = "usage-label";
+    headline.append(label, plan);
     const primary = el("span");
     primary.className = "usage-summary-value";
+    primary.setAttribute("aria-live", "polite");
+    const options = button("•••", () => { if (!sorting) deps.details(provider); });
+    options.className = "usage-options";
+    options.setAttribute("aria-label", t.briefSettings(name));
     const sortWrap = el("span");
     sortWrap.className = "usage-summary-order";
     sortWrap.hidden = true;
@@ -166,18 +233,12 @@ export function createUsageSummary(deps: SummaryDeps) {
     const fill = el("i");
     track.append(fill);
     const stamp = el("small");
-    action.append(el("strong", name), primary, sortWrap, track, stamp);
+    const foot = el("span");
+    foot.className = "usage-foot";
+    foot.append(track, stamp);
+    cycle.append(headline, primary, foot);
+    action.append(cycle, options, sortWrap);
 
-    action.addEventListener("click", () => {
-      if (!sorting) deps.details(provider);
-    });
-    action.addEventListener("keydown", event => {
-      if (sorting) return;
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        deps.details(provider);
-      }
-    });
     action.addEventListener("dragstart", event => {
       if (!sorting) { event.preventDefault(); return; }
       draggingProvider = provider;
@@ -211,51 +272,77 @@ export function createUsageSummary(deps: SummaryDeps) {
       primary.textContent = title;
       stamp.textContent = detail;
       stamp.hidden = !detail;
-      if (percent !== undefined && Number.isFinite(percent)) {
-        track.hidden = false;
-        if (fill.style) fill.style.width = `${Math.max(0, Math.min(100, percent))}%`;
-      } else {
-        track.hidden = true;
-        if (fill.style) fill.style.width = "0%";
-      }
+      foot.hidden = !detail && percent === undefined;
+      track.hidden = percent === undefined;
+      if (fill.style) fill.style.width = `${percent ?? 0}%`;
       action.dataset.usage = state;
+      plan.hidden = !plan.textContent;
+      cycle.setAttribute("aria-label", [name, plan.textContent, title, detail].filter(Boolean).join(" · "));
     }
-    function show(data: AgentUsageView) {
+    function show(data: AgentUsageView, chosen?: AgentUsageWindow) {
+      clearTimeout(expiry);
+      reading = data;
       const now = Date.now();
-      const value = usageSummary(data, now);
+      const value = usageSummary(data, now, chosen, provider);
+      plan.textContent = data.plan ?? "";
+      next = value?.next;
       if (!value) return render(t.briefNone);
-      render(value.amount, value.when, value.state, value.remainingPercent);
-      if (value.expires) expiry = setTimeout(() => show(data), Math.max(1, value.expires - now));
+      const counter = next ? `${value.position}/${value.count} ⇄` : "";
+      const detail = [value.note, value.reset, counter].filter(Boolean).join(" · ");
+      render((value.state === "old" ? t.briefOld : "") + [value.period, value.value].filter(Boolean).join("  "),
+        detail, value.state, value.remainingPercent);
+      cycle.setAttribute("aria-label", [name, data.plan && t.briefPlan(data.plan), value.amount, value.when,
+        next ? t.briefSwitch(value.position, value.count) : t.briefCard(name)].filter(Boolean).join(" · "));
+      if (value.expires) expiry = setTimeout(() => show(data, chosen), Math.max(1, value.expires - now));
     }
     return {
-      provider,
-      action,
-      sortWrap,
-      up,
-      down,
+      provider, action, cycle, options, sortWrap, up, down,
       reset() {
         clearTimeout(expiry);
+        delete action.dataset.dragging;
+        delete action.dataset.dropTarget;
+        reading = next = undefined;
+        plan.textContent = "";
         render("");
         if (isApi) action.hidden = true;
       },
-      async load(access: Promise<string>, signal: AbortSignal) {
+      async load(access: Promise<string>, signal: AbortSignal, force: boolean) {
         action.hidden = false;
         syncSortControls();
         render(t.briefLoading);
         try {
           const token = await access;
           if (signal.aborted) return;
-          const data = await deps.read(token, provider, signal);
+          let data = await deps.read(token, provider, signal);
           if (signal.aborted) return;
-          if (data.snapshot?.windows.length) show(data);
-          else if (data.status === "unavailable") {
-            render(data.reason === "auth_required" ? t.briefAuthRequired : t.briefFailed);
+          if (provider !== "claude-code" && deps.refresh && (force || needsRefresh(data))) {
+            if (data.snapshot?.windows.length) show(data);
+            const updated = await deps.refresh(token, provider, signal);
+            if (signal.aborted) return;
+            data = updated;
+          }
+          clearTimeout(expiry);
+          if (data.snapshot?.windows.length) {
+            show(data);
+            if (provider === "openrouter") {
+              const receipt = openRouterRecovery(data);
+              if (receipt) deps.recover?.(receipt.key, receipt.observedAt);
+            }
+            return;
+          }
+          reading = next = undefined;
+          plan.textContent = data.plan ?? "";
+          if (data.status === "unavailable") {
+            render(data.reason === "auth_required" ? t.briefAuthRequired :
+              data.reason === "not_installed" ? t.briefNotInstalled : t.briefFailed);
           } else if (provider === "claude-code") {
             const clients = await deps.clients(token, signal);
             if (!signal.aborted) render(t.briefReporter[reporterState(clients)]);
           } else render(t.briefNone);
         } catch (error) {
-          if (!signal.aborted) render(error instanceof AssistantClientError &&
+          if (signal.aborted) return;
+          if (reading) show({ ...reading, status: "unavailable" });
+          else render(error instanceof AssistantClientError &&
             (error.status === 401 || error.status === 403 || error.code === "assistant_credential_pairing_required") ?
             t.briefReporter.missing : t.briefFailed);
         }
@@ -278,33 +365,34 @@ export function createUsageSummary(deps: SummaryDeps) {
     syncSortControls();
   }
 
+  async function open(force = false) {
+    close();
+    applyOrder(currentOrder());
+    root.hidden = false;
+    root.scrollTop = 0;
+    warning.hidden = true;
+    (force ? refresh : back).focus();
+    const controller = active = new AbortController();
+    const { signal } = controller;
+    const access = deps.access();
+    const localReads = localUsageProviders.map(provider => cards.get(provider)!.load(access, signal, force));
+    const apiReads = access.then(async token => {
+      if (!deps.providers || signal.aborted) return;
+      const list = await deps.providers(token, signal);
+      if (signal.aborted) return;
+      const configured = list.filter(item => item.configured).map(item => item.provider);
+      await Promise.all(configured.map(provider => cards.get(provider)!.load(access, signal, force)));
+    }).catch(() => {
+      if (signal.aborted || !deps.providers) return;
+      warning.textContent = t.briefSourcesFailed;
+      warning.hidden = false;
+    });
+    await Promise.all([...localReads, apiReads]);
+    if (!signal.aborted) syncSortControls();
+  }
+
   return {
-    root,
-    close,
-    syncOrder() {
-      applyOrder(currentOrder());
-    },
-    async open() {
-      close();
-      applyOrder(currentOrder());
-      root.hidden = false;
-      back.focus();
-      const controller = active = new AbortController();
-      const access = deps.access();
-      const localReads = localUsageProviders.map(provider => cards.get(provider)!.load(access, controller.signal));
-      const apiReads = deps.providers
-        ? access.then(async token => {
-            if (controller.signal.aborted) return;
-            const list = await deps.providers!(token, controller.signal).catch(() => []);
-            if (controller.signal.aborted) return;
-            const configured = list
-              .filter((item): item is UsageProviderConfigSummary & { provider: ApiUsageProvider } => item.configured)
-              .map(item => item.provider);
-            await Promise.all(configured.map(provider => cards.get(provider)!.load(Promise.resolve(token), controller.signal)));
-          }).catch(() => undefined)
-        : Promise.resolve();
-      await Promise.all([...localReads, apiReads]);
-      if (!controller.signal.aborted) syncSortControls();
-    },
+    root, close, open,
+    syncOrder() { applyOrder(currentOrder()); },
   };
 }

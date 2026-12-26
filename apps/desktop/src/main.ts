@@ -159,8 +159,14 @@ const usageOrder: UsageOrderPreference = {
   },
 };
 const usageSummary = createUsageSummary({
-  access: () => assistantToken(false),
+  async access() {
+    await assistantSession.ensureConnected();
+    return assistantToken(false);
+  },
   read: (token, provider, signal) => localCall(token, `/usage/${provider}`, undefined, "GET", { signal, timeoutMs: 3000 }),
+  refresh: (token, provider, signal) => readUsage(token, provider, true, signal),
+  recover: (key, at) => usageAlerts?.openrouter.recover(key, at),
+  close() { setQuickOpen(false); petButton.focus(); },
   clients: async (token, signal) =>
     (await localCall<{ clients: PairedClient[] }>(token, "/clients", undefined, "GET", { signal, timeoutMs: 3000 })).clients,
   providers: (token, signal) => listUsageProviders(token, signal),

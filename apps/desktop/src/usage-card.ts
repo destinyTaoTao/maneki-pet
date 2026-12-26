@@ -1,6 +1,7 @@
 import {
   CLAUDE_CODE_USAGE_CLIENT,
   isApiUsageProvider,
+  openRouterSpendLabel,
   usageProviderLabel,
   type AgentUsageView,
   type AgentUsageWindow,
@@ -80,10 +81,19 @@ function reporterHint(clients: PairedClient[]): string {
   return { waiting: t.claudeUsageWaiting, revoked: t.claudeUsageRevoked, missing: t.claudeUsageMissing }[reporterState(clients)];
 }
 
-function tightestWindow(windows: AgentUsageWindow[], now: number): AgentUsageWindow | undefined {
-  if (!windows.length) return undefined;
-  const live = windows.filter(w => w.resetsAt === null || w.resetsAt > now);
-  return (live.length ? live : windows).reduce((a, b) => a.usedPercent >= b.usedPercent ? a : b);
+export function hasQuotaRatio(view: AgentUsageView, window: AgentUsageWindow, provider?: UsageProvider) {
+  if (provider === "deepseek" || view.balanceTargetConfigured === false) return view.balanceTargetConfigured === true;
+  return provider !== "openrouter" || window.label !== openRouterSpendLabel;
+}
+
+/** 仅当全部已重置时回看历史。不同币种的余额和不限额消费都没有可比较的剩余比例。 */
+export function quotaWindows(view: AgentUsageView, now: number, provider?: UsageProvider) {
+  const all = view.snapshot?.windows ?? [];
+  const live = all.filter(w => w.resetsAt === null || w.resetsAt > now);
+  const available = live.length ? live : all;
+  const comparable = available.filter(w => hasQuotaRatio(view, w, provider));
+  const tightest = comparable.length ? comparable.reduce((a, b) => a.usedPercent >= b.usedPercent ? a : b) : available[0];
+  return { available, tightest };
 }
 
 export function createUsageCard(
@@ -415,7 +425,9 @@ export function createUsageCard(
   }
 
   function renderRing(data: AgentUsageView["snapshot"], outdated: boolean, now: number): void {
-    const top = data ? tightestWindow(data.windows, now) : undefined;
+    const top = data ? quotaWindows(view, now, provider).tightest : undefined;
+    ring.hidden = !!top && !hasQuotaRatio(view, top, provider);
+    if (ring.hidden) return;
     if (!top) {
       ring.dataset.state = "empty";
       ring.style?.setProperty?.("--ring-pct", "0");
@@ -475,7 +487,8 @@ export function createUsageCard(
       const label = displayWindowLabel(window, index);
       const row = document.createElement("article");
       const previous = outdated || resetPassed;
-      row.dataset.usage = previous ? "previous" : usageLevel(view, window.usedPercent);
+      const ratio = hasQuotaRatio(view, window, provider);
+      row.dataset.usage = previous ? "previous" : ratio ? usageLevel(view, window.usedPercent) : "current";
       const heading = document.createElement("strong");
       heading.textContent = label;
       if (previous || row.dataset.usage === "low") {
@@ -498,7 +511,7 @@ export function createUsageCard(
           : window.resetsAt === null ? t.usageResetUnknown : formatResetCountdown(window.resetsAt, now);
         reset.textContent = window.detail ? `${window.detail} · ${resetText}` : resetText;
       }
-      row.append(heading, amount, meter, reset);
+      row.append(heading, amount, ...(ratio ? [meter] : []), reset);
       windows.append(row);
     }
 
