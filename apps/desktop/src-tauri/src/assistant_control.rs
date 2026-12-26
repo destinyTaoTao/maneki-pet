@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub(crate) fn config_dir() -> Result<PathBuf, String> {
@@ -165,8 +166,19 @@ fn helper(action: &str, client: &str) -> Result<serde_json::Value, String> {
     Ok(value)
 }
 
-pub fn register_installation() -> Result<(), String> {
+pub(super) enum Registration {
+    Startup,
+    Installer,
+}
+
+pub(super) fn register_installation(mode: Registration) -> Result<(), String> {
     let exe = executable()?;
+    let config = config_dir()?;
+    let parent = config.parent().ok_or("invalid_config")?;
+    register_at(parent, &exe, mode)
+}
+
+fn register_at(parent: &Path, exe: &Path, mode: Registration) -> Result<(), String> {
     let directory = exe.parent().ok_or("not_installed")?;
     if !directory.join("maneki-runtime.exe").is_file()
         || !directory
@@ -175,18 +187,30 @@ pub fn register_installation() -> Result<(), String> {
     {
         return Err("not_installed".into());
     }
-    let parent = config_dir()?
-        .parent()
-        .ok_or("invalid_config")?
-        .to_path_buf();
-    std::fs::create_dir_all(&parent).map_err(|_| "invalid_config")?;
+    let destination = parent.join("installation.json");
+    let replace =
+        matches!(mode, Registration::Installer) || directory.join("uninstall.exe").is_file();
+    if !replace && destination.exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(parent).map_err(|_| "invalid_config")?;
     let pending = parent.join(format!("installation.{}.pending", std::process::id()));
     let data = serde_json::json!({"schemaVersion": 1, "protocolVersion": 1, "executable": exe});
-    std::fs::write(&pending, data.to_string()).map_err(|_| "invalid_config")?;
-    let result = std::fs::rename(&pending, parent.join("installation.json"))
-        .map_err(|_| "invalid_config".to_string());
+    let mut file = std::fs::File::create_new(&pending).map_err(|_| "invalid_config")?;
+    let written = file.write_all(data.to_string().as_bytes());
+    drop(file);
+    let result = written.and_then(|()| {
+        if replace {
+            return std::fs::rename(&pending, &destination);
+        }
+        // 预览版首次启动只发布完整文件。若安装器已抢先登记，不能用 rename 覆盖它。
+        match std::fs::hard_link(&pending, &destination) {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            result => result,
+        }
+    });
     let _ = std::fs::remove_file(pending);
-    result
+    result.map_err(|_| "invalid_config".to_string())
 }
 
 fn unregister_at(path: &std::path::Path, exe: &std::path::Path) -> Result<bool, String> {
@@ -320,7 +344,7 @@ pub fn dispatch_cli() -> bool {
             return Err("invalid_config".into());
         }
         if action == "register" {
-            register_installation()?;
+            register_installation(Registration::Installer)?;
             return Ok(serde_json::json!({"registered": true}));
         }
         if action == "unregister" {
@@ -365,6 +389,46 @@ mod tests {
             assert_eq!(host.as_str(), name);
         }
         assert!(serde_json::from_str::<WatchdogHost>(r#""copilot-cli --uninstall""#).is_err());
+    }
+
+    #[test]
+    fn preview_cannot_take_over_the_registered_installer() {
+        let root = std::env::temp_dir().join(format!("maneki-entry-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let entry = root.join("installation.json");
+        let preview = root.join("preview.exe");
+        let installed = root.join("installed.exe");
+        let read = || {
+            let value: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&entry).unwrap()).unwrap();
+            assert_eq!(value["schemaVersion"], 1);
+            assert_eq!(value["protocolVersion"], 1);
+            PathBuf::from(value["executable"].as_str().unwrap())
+        };
+        assert!(register_at(&root, &preview, Registration::Startup).is_err());
+        assert!(!entry.exists());
+        std::fs::create_dir(root.join("resources")).unwrap();
+        let runtime = root.join("maneki-runtime.exe");
+        let bundle = root.join("resources/maneki-runtime-bundle.js");
+        let uninstaller = root.join("uninstall.exe");
+        std::fs::write(&runtime, []).unwrap();
+        std::fs::write(&bundle, []).unwrap();
+        register_at(&root, &preview, Registration::Startup).unwrap();
+        assert_eq!(read(), preview);
+        register_at(&root, &installed, Registration::Installer).unwrap();
+        assert_eq!(read(), installed);
+        register_at(&root, &preview, Registration::Startup).unwrap();
+        let preserved = read();
+        std::fs::write(&uninstaller, []).unwrap();
+        std::fs::write(&entry, b"incomplete").unwrap();
+        register_at(&root, &installed, Registration::Startup).unwrap();
+        assert_eq!(read(), installed);
+        for file in [entry, runtime, bundle, uninstaller] {
+            std::fs::remove_file(file).unwrap();
+        }
+        std::fs::remove_dir(root.join("resources")).unwrap();
+        std::fs::remove_dir(root).unwrap();
+        assert_eq!(preserved, installed);
     }
 
     #[test]

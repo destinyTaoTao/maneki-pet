@@ -13,6 +13,7 @@
 - [x] Windows 独立窗口允许上报用量顺序，只接收当前副窗的完整排列。自动化覆盖开窗同步、收起重建、迟到消息与异常顺序，另校验星弧菜单圆章及文字分区，保留透明间隙。
 - [x] Windows 中文路径回归。Node 24.12.0 下复现同步清理遗留 Hook 暂存文件和配对文件，验证并发设置保留、凭证复用和清理失败释放锁。改用异步清理中文测试目录。
 - [x] 在隔离 NSIS 安装版验证独立窗口的用量排序持久化与收起恢复。Windows WebView2 实测 5 枚圆章、文字和间隙命中，将 Claude Code 移至 Codex 之前，主窗完整保存 7 个来源，速览与重建的独立看板顺序一致。一次同毫秒的 6 项提醒全部显示为系统已受理，标签样例显示为普通文字。
+- [x] 修复预览版启动覆盖已安装桌宠入口。以历史 alpha.5 和首个 alpha.6 候选包复现，Rust 回归覆盖首次登记、安装器接管、预览保留及安装版修复。未改变 dsh 查找路径与 v1 文件格式。
 - [ ] Windows x64 重新打包，验证从已安装的 alpha.5 升级。实机结果单独记录。
 
 在 `pnpm acceptance:windows prepare --headless` 与 `pnpm acceptance:windows finish` 之间运行 `node scripts/acceptance-watchdog-frames.mjs --panel`。默认只验菜单和排序，显式设置 `MANEKI_TOAST_ACCEPTANCE=1` 后会向隔离 Runtime 排入 6 项提醒并实际调用一次 Windows 通知。仅用于隔离验收，系统受理不代表人眼看到横幅。两套安装器中的旧版由当前源码改版本号生成，真实旧包升级另验。

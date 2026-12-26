@@ -294,7 +294,8 @@ pub fn run() {
                 main_builder.build()?;
             }
             companion_power::initialize();
-            let _ = assistant_control::register_installation();
+            let _ =
+                assistant_control::register_installation(assistant_control::Registration::Startup);
             let _ = spawn_runtime_child(app.handle(), true);
             let show = MenuItem::with_id(app, "show", ui_text::SHOW, true, None::<&str>)?;
             let assistant =
