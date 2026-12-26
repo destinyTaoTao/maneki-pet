@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createPanelWindow } from "./panel-window.js";
 import type { FromPanel, PanelSettings, ToPanel } from "./panel-protocol.js";
 import { AssistantClientError } from "./assistant-client.js";
+import { usageProviders } from "@maneki-pet/core";
 
 const settings: PanelSettings = {
   selected: null, packs: [], failed: [],
@@ -19,7 +20,7 @@ function fixture() {
   const owner = {
     settings: vi.fn(() => settings),
     access: vi.fn(async () => {}), say: vi.fn(async () => {}),
-    motion: vi.fn(), choose: vi.fn(), preview: vi.fn(), restore: vi.fn(), setting: vi.fn(),
+    motion: vi.fn(), usageOrder: vi.fn(), choose: vi.fn(), preview: vi.fn(), restore: vi.fn(), setting: vi.fn(),
     shown: vi.fn(), preparing: vi.fn(), closed: vi.fn(), fallback: vi.fn(), unavailable: vi.fn(),
   };
   const listeners = new Map<number, (message: FromPanel) => void>();
@@ -37,6 +38,40 @@ function fixture() {
 }
 
 afterEach(() => vi.useRealTimers());
+
+it("只接受当前已显示副窗提交的完整用量顺序，忽略未知、重复、过期和收起后的消息", async () => {
+  const { window, emit, port, owner } = fixture();
+  const order = [...usageProviders].reverse();
+  window.open({ target: "usage" });
+  await settle();
+  emit({ kind: "ready" });
+  emit({ kind: "usageOrder", order });
+  expect(owner.usageOrder).not.toHaveBeenCalled();
+  emit({ kind: "shown", compact: false });
+  expect(owner.usageOrder).toHaveBeenCalledWith(order);
+  for (const invalid of [null, [], order.slice(1), [order[1], ...order.slice(1)], ["unknown", ...order.slice(1)]]) {
+    emit({ kind: "usageOrder", order: invalid } as FromPanel);
+  }
+  expect(owner.usageOrder).toHaveBeenCalledOnce();
+  const next = [...usageProviders];
+  emit({ kind: "usageOrder", order: next });
+  expect(owner.usageOrder).toHaveBeenLastCalledWith(next);
+  owner.settings.mockReturnValue({ ...settings, usageOrder: next });
+  window.sync();
+  expect(port.send).toHaveBeenLastCalledWith(1, { kind: "sync", settings: { ...settings, usageOrder: next } });
+  window.close();
+  emit({ kind: "usageOrder", order });
+  emit({ kind: "closed" });
+  emit({ kind: "destroyed" });
+  window.open({ target: "usage" });
+  await settle();
+  emit({ kind: "ready" }, 2);
+  expect(port.send).toHaveBeenLastCalledWith(2, expect.objectContaining({ kind: "init", settings: { ...settings, usageOrder: next } }));
+  emit({ kind: "shown", compact: false }, 2);
+  emit({ kind: "usageOrder", order }, 1);
+  expect(owner.usageOrder).toHaveBeenCalledTimes(2);
+  expect(owner.fallback).not.toHaveBeenCalled();
+});
 
 it("注册先到时等待原生完成，冷启动的多次打开合并成最新目标", async () => {
   const { window, emit, port, owner } = fixture();

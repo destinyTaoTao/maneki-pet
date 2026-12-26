@@ -1,5 +1,5 @@
 import { isMotionMode, type MotionMode } from "./desktop-physics.js";
-import type { UsageProvider } from "@maneki-pet/core";
+import { isUsageProvider, usageProviders, type UsageProvider } from "@maneki-pet/core";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { AssistantClientError } from "./assistant-client.js";
 import type { PanelChange } from "./assistant-connection.js";
@@ -45,6 +45,7 @@ interface Session {
   timeout?: ReturnType<typeof setTimeout>;
   next?: PanelRequest;
   pendingMotion?: MotionMode;
+  pendingUsageOrder?: UsageProvider[];
 }
 
 /** 原生创建与页面注册可能以任意顺序完成。两者就绪后发送初始化消息。 */
@@ -122,6 +123,11 @@ export function createPanelWindow(owner: Owner, transport: PanelTransport = nati
           delete session.pendingMotion;
           owner.motion(mode);
         }
+        if (session.pendingUsageOrder) {
+          const order = session.pendingUsageOrder;
+          delete session.pendingUsageOrder;
+          owner.usageOrder?.(order);
+        }
         break;
       case "closing":
         clearTimeout(session.timeout);
@@ -157,7 +163,10 @@ export function createPanelWindow(owner: Owner, transport: PanelTransport = nati
         else if (session.phase === "visible") owner.motion(message.mode);
         break;
       case "usageOrder":
-        if (Array.isArray(message.order)) owner.usageOrder?.(message.order);
+        if (!Array.isArray(message.order) || message.order.length !== usageProviders.length ||
+            !message.order.every(isUsageProvider) || new Set(message.order).size !== message.order.length) return;
+        if (session.phase === "opening") session.pendingUsageOrder = message.order;
+        else if (session.phase === "visible") owner.usageOrder?.(message.order);
         break;
       case "setting": owner.setting(message.name, message.enabled); break;
     }

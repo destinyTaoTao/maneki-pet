@@ -29,12 +29,19 @@ function rectOf(element: HTMLElement): InteractionRect {
   const rect = element.getBoundingClientRect();
   const left = Math.max(0, rect.left);
   const top = Math.max(0, rect.top);
-  return {
-    left, top,
-    width: Math.max(0, Math.min(innerWidth, rect.right) - left),
-    height: Math.max(0, Math.min(innerHeight, rect.bottom) - top),
-    radius: Number.parseFloat(getComputedStyle(element).borderTopLeftRadius) || 0,
-  };
+  const width = Math.max(0, Math.min(innerWidth, rect.right) - left);
+  const height = Math.max(0, Math.min(innerHeight, rect.bottom) - top);
+  const css = getComputedStyle(element).borderTopLeftRadius;
+  const value = Number.parseFloat(css) || 0;
+  const side = Math.min(width, height);
+  const radius = Math.min(side / 2, css.endsWith("%") ? side * value / 100 : value);
+  return { left, top, width, height, radius };
+}
+
+function controlRects(element: HTMLElement): InteractionRect[] {
+  if (!element.matches(".orbit-item")) return [rectOf(element)];
+  // 快捷按钮外框仅负责布局和键盘焦点，两个可见区域之间的透明缝隙透传。
+  return Array.from(element.querySelectorAll<HTMLElement>(":scope > .orbit-disc, :scope > .orbit-label"), rectOf);
 }
 
 export async function attachPetInteraction(
@@ -146,7 +153,7 @@ export async function attachPetInteraction(
   };
   const update = (): void => {
     if (!visible()) return;
-    const regions = { controls: controls().map(rectOf), pressed: pressedPointer !== undefined };
+    const regions = { controls: controls().flatMap(controlRects), pressed: pressedPointer !== undefined };
     const payload = JSON.stringify({ pet: { ...rectOf(pet), radius: 0 }, mask: readMask(), ...regions });
     if (pending) queued = payload;
     else if (payload !== last || performance.now() - lastSent >= 1_000) send(payload);

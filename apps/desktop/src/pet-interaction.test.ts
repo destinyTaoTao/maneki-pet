@@ -7,6 +7,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: native.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: native.listen }));
 
 class Element extends EventTarget {
+  matches(_selector: string): boolean { return false; }
   contains(target: unknown): boolean { return target === this; }
   getBoundingClientRect(): DOMRect {
     return { left: 10, top: 20, right: 234, bottom: 244, width: 224, height: 224 } as DOMRect;
@@ -71,6 +72,23 @@ describe("pet interaction native bridge", () => {
     parent.className = "sprite-frame";
     timer(); await settle();
     expect(lastMap().mask[0]).toBe(1);
+  });
+
+  it("快捷操作仅上报圆章和文字胶囊，58 像素外框以及标签间隙不拦截透明区域", async () => {
+    const disc = { getBoundingClientRect: () => ({ left: 28, top: 50, right: 72, bottom: 94, width: 44, height: 44 }) };
+    const label = { getBoundingClientRect: () => ({ left: 31, top: 97, right: 69, bottom: 117, width: 38, height: 20 }) };
+    const item = Object.assign(new Element(), {
+      matches: (selector: string) => selector === ".orbit-item",
+      querySelectorAll: () => [disc, label],
+    });
+    vi.stubGlobal("getComputedStyle", (node: unknown) => ({ borderTopLeftRadius: node === disc ? "50%" : "999px" }));
+    controls.push(item as unknown as HTMLElement);
+    interaction = await attach();
+    await settle();
+    expect(lastMap()).toMatchObject({ controls: [
+      { left: 28, top: 50, width: 44, height: 44, radius: 22 },
+      { left: 31, top: 97, width: 38, height: 20, radius: 10 },
+    ] });
   });
 
   it("releases a lost pointer capture and ignores a different pointer release", async () => {

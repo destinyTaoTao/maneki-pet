@@ -167,6 +167,7 @@ fn permitted(from_main: bool, kind: &str) -> bool {
                 | "restore"
                 | "motion"
                 | "setting"
+                | "usageOrder"
         )
     }
 }
@@ -261,7 +262,14 @@ mod tests {
             assert!(!permitted(true, kind));
             assert!(!permitted(false, kind));
         }
-        for kind in ["closed", "say", "preview", "setting", "motion"] {
+        for kind in [
+            "closed",
+            "say",
+            "preview",
+            "setting",
+            "motion",
+            "usageOrder",
+        ] {
             assert!(permitted(false, kind));
             assert!(!permitted(true, kind));
         }
