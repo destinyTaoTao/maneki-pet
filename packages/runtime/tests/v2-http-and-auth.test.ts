@@ -25,7 +25,17 @@ async function makeRuntime(readCodexUsage?: ReadCodexUsage) {
     ...(readCodexUsage ? { readCodexUsage } : {}),
   });
   runtimes.push(rt);
-  return { rt, base: `http://127.0.0.1:${rt.port}` };
+  const base = `http://127.0.0.1:${rt.port}`;
+  const pair = async (name: string, scopes: string) => {
+    const res = await fetch(`${base}/v1/pair`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${rt.rootToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ name, scopes }),
+    });
+    expect(res.status).toBe(200);
+    return (await res.json()) as { clientId: string; token: string };
+  };
+  return { rt, base, pair };
 }
 
 describe("Maneki v2 HTTP 鉴权、表达与守夜接口", () => {
@@ -45,17 +55,40 @@ describe("Maneki v2 HTTP 鉴权、表达与守夜接口", () => {
     expect(revokeRoot.status).toBe(409);
   });
 
+  it("守夜快照保留待答选择，与完整读取同权，无提醒、设置和个人记录", async () => {
+    const { rt, base, pair } = await makeRuntime();
+    const desktop = await pair("snapshot-desktop", "desktop");
+    const assistant = await pair("snapshot-personal", "assistant");
+    const observer = await pair("snapshot-external", "observe,express,briefing,remind");
+    const get = (token: string, query = "?view=sessions") => fetch(base + "/v1/assistant/snapshot" + query, {
+      headers: { authorization: "Bearer " + token },
+    });
+    expect((await get(observer.token)).status).toBe(403);
+    expect((await get(observer.token, "?view=bad")).status).toBe(403);
+    expect(await (await get(desktop.token)).json()).toEqual({ observations: [] });
+    rt.assistant.createAgentReminder(observer.clientId, { requestId: "only-full", message: "只在完整快照展示", afterSeconds: 3600 });
+    const event = await fetch(base + "/v1/observations/event", {
+      method: "POST", headers: { authorization: "Bearer " + observer.token, "content-type": "application/json" },
+      body: JSON.stringify({ host: "codex", sessionId: "same-thread", projectName: "demo", phase: "waiting_input" }),
+    });
+    expect(event.status).toBe(202);
+    const full = await (await get(desktop.token, "")).json() as ReturnType<typeof rt.assistant.snapshot>;
+    expect(full.reminders).toMatchObject([{ message: "只在完整快照展示" }]);
+    expect(full.observations?.[0]?.sessions[0]?.selectionId).toEqual(expect.any(String));
+    expect(full.observationReport?.host).toBe("codex");
+    for (const token of [rt.rootToken, desktop.token, assistant.token]) {
+      const result = await get(token);
+      expect(result.status).toBe(200);
+      expect(result.headers.get("cache-control")).toBe("no-store");
+      expect(await result.json()).toEqual({ observations: full.observations, observationReport: full.observationReport });
+    }
+    for (const query of ["?view=", "?view=typo", "?view=sessions&view=sessions", "?extra=1&view=sessions"]) {
+      expect((await get(desktop.token, query)).status).toBe(400);
+    }
+  });
+
   it("4-scope 严格隔离：observe / express / briefing / remind 互不越权", async () => {
-    const { rt, base } = await makeRuntime();
-    const pair = async (name: string, scopes: string) => {
-      const res = await fetch(`${base}/v1/pair`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${rt.rootToken}`, "content-type": "application/json" },
-        body: JSON.stringify({ name, scopes }),
-      });
-      expect(res.status).toBe(200);
-      return (await res.json()) as { clientId: string; token: string };
-    };
+    const { rt, base, pair } = await makeRuntime();
 
     const watcher = await pair("claude-watcher", "observe");
     const bot = await pair("orca-bot", "express,briefing");

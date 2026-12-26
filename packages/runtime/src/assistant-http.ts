@@ -53,7 +53,11 @@ export async function handleAssistantHttp(
       return;
     }
     if (req.method === "GET" && path === "/snapshot") {
-      send(200, service.snapshot());
+      const view = url.searchParams.get("view");
+      if (view !== null && (view !== "sessions" || url.searchParams.size !== 1)) {
+        throw new AssistantError(400, "snapshot_view_invalid");
+      }
+      send(200, view === "sessions" ? service.sessionSnapshot() : service.snapshot());
       return;
     }
     if (req.method === "GET" && path === "/history") {

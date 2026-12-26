@@ -10,6 +10,14 @@ export interface CompanionDisplay {
   say(): Promise<void>;
 }
 
+/** 旧 Runtime 会忽略 view，限制会话刷新能更新的字段。 */
+export async function readSessionSnapshot(token: string, signal?: AbortSignal) {
+  const { observations, observationReport } = await assistantCall<Pick<AssistantSnapshot, "observations" | "observationReport">>(
+    token, "/snapshot?view=sessions", undefined, "GET", signal ? { signal } : {},
+  );
+  return { observations: observations ?? [], ...(observationReport && { observationReport }) };
+}
+
 /** 主窗常驻的授权、提醒和会话定位。按需创建的看板只复用授权，不额外订阅事件流。 */
 export function createAssistantSession(
   events: AssistantFeed | undefined,
@@ -44,10 +52,7 @@ export function createAssistantSession(
     await connect(true);
     signal?.throwIfAborted();
     if (valid && !valid()) return [];
-    const current = await assistantCall<AssistantSnapshot>(
-      connection.token!, "/snapshot", undefined, "GET", signal ? { signal } : {},
-    );
-    return current.observations ?? [];
+    return (await readSessionSnapshot(connection.token!, signal)).observations;
   }, () => snapshotRevision, () => disposed);
 
   return {

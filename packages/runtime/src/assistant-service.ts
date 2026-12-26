@@ -141,6 +141,13 @@ export class AssistantService {
     this.scheduler.wake();
   }
 
+  sessionSnapshot() {
+    return {
+      observationReport: this.deps.observationReport?.(),
+      ...(this.deps.observations ? { observations: this.deps.observations() } : {}),
+    };
+  }
+
   snapshot() {
     const companion = this.companion ? new CompanionStore(this.store) : undefined;
     return {
@@ -150,8 +157,7 @@ export class AssistantService {
       todos: this.store.todos(),
       reminders: this.store.reminders(),
       messages: this.store.messages(Number.MAX_SAFE_INTEGER, 24),
-      observationReport: this.deps.observationReport?.(),
-      ...(this.deps.observations ? { observations: this.deps.observations() } : {}),
+      ...this.sessionSnapshot(),
     };
   }
 

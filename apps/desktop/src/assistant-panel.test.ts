@@ -1848,7 +1848,7 @@ it("概览按需读取并定位进行中的精确会话，选择已过期或校�
     expect(call).not.toHaveBeenCalled();
     const controller = new AbortController();
     expect(await panel.readSessions(controller.signal)).toHaveLength(1);
-    expect(call).toHaveBeenLastCalledWith("local-token", "/snapshot", undefined, "GET", { signal: controller.signal });
+    expect(call).toHaveBeenLastCalledWith("local-token", "/snapshot?view=sessions", undefined, "GET", { signal: controller.signal });
     await panel.open("sessions", codexTarget);
     expect(host.all().some(node => node.dataset.selected === "true")).toBe(true);
     expect(await panel.returnIfCurrent({ ...codexTarget, selectionId: "other" })).toBe(false);
@@ -2010,6 +2010,71 @@ it.each([false, true])("看板的其他会话更新不中断待答操作，换�
     await vi.waitFor(() => expect(local).toHaveBeenCalledWith("local-token", "/observations/ack",
       expect.objectContaining({ sessionId: target.sessionId, selectionId: "round-2", sequence: 2 })));
   } finally { panel.dispose(); }
+});
+
+it("观察事件只刷新会话，兼容旧端完整响应，不覆盖展开的提醒或残留上次上报", async () => {
+  const { host, panel } = setup();
+  const reminder = {
+    id: "older", version: 2, status: "failed", message: "待重试的提醒", remindAt: 1_800_000_000_000, timeZone: "UTC",
+  };
+  call.mockResolvedValueOnce({ ...sessionData(), reminders: [reminder], observationReport: { host: "codex", receivedAt: 100 } });
+  const report = () => host.all().some(n => n.textContent.startsWith(t.lastObservation));
+  const phase = () => host.all().find(n => n.dataset.phase)?.dataset.phase;
+  try {
+    await panel.open("sessions");
+    expect(report()).toBe(true);
+    const history = host.all().find(n => n.className === "reminder-history")!;
+    Object.assign(history, { open: true });
+    history.dispatchEvent(new Event("toggle"));
+    const retry = history.all().find(n => n.textContent === t.reminderRetry)!;
+    retry.focus();
+    // 旧 Runtime 忽略 view，仍返回包含个人字段的完整快照。
+    call.mockResolvedValueOnce(sessionData("waiting_input"));
+    pushChange();
+    await vi.waitFor(() => expect(phase()).toBe("waiting_input"));
+    expect(call.mock.calls.at(-1)?.[1]).toBe("/snapshot?view=sessions");
+    expect(report()).toBe(false);
+    expect(history.hidden).toBe(false);
+    expect(history.contains(retry)).toBe(true);
+    expect(document.activeElement).toBe(retry);
+    call.mockResolvedValueOnce({ observations: [], observationReport: { host: "dsh", receivedAt: 200 } });
+    pushChange();
+    await vi.waitFor(() => expect(report()).toBe(true));
+    expect(phase()).toBeUndefined();
+    expect(history.contains(retry)).toBe(true);
+  } finally { panel.dispose(); }
+});
+
+it("会话刷新途中更新个人数据会补读完整快照，读取失败后下次变化也恢复完整数据", async () => {
+  const { host, panel } = setup();
+  const partial = pendingResult(), full = pendingResult();
+  const phase = () => host.all().find(n => n.dataset.phase)?.dataset.phase;
+  const restored = { ...sessionData("completed"), reminders: [
+    { id: "new", version: 1, status: "accepted", message: "新投递", remindAt: 1_800_000_000_000, timeZone: "UTC" },
+  ] };
+  call.mockResolvedValueOnce(sessionData()).mockReturnValueOnce(partial.promise).mockReturnValueOnce(full.promise);
+  try {
+    await panel.open("sessions");
+    const history = host.all().find(n => n.className === "reminder-history")!;
+    pushChange();
+    panel.notify("assistant.changed");
+    pushChange();
+    partial.resolve({ observations: sessionData("waiting_input").observations });
+    await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(3));
+    expect(call.mock.calls.map(args => args[1])).toEqual(["/snapshot", "/snapshot?view=sessions", "/snapshot"]);
+    expect(phase()).toBe("working");
+    full.resolve(restored);
+    await vi.waitFor(() => expect(phase()).toBe("completed"));
+    expect(history.hidden).toBe(false);
+    call.mockRejectedValueOnce(new AssistantClientError("runtime_unavailable"));
+    pushChange();
+    await vi.waitFor(() => expect(history.hidden).toBe(true));
+    call.mockResolvedValueOnce(restored);
+    pushChange();
+    await vi.waitFor(() => expect(phase()).toBe("completed"));
+    expect(call.mock.calls.at(-1)?.[1]).toBe("/snapshot");
+    expect(history.hidden).toBe(false);
+  } finally { partial.resolve(snapshot); full.resolve(snapshot); panel.dispose(); }
 });
 
 it("看板刷新合并快照，迟到的待答或断线前的请求不会抢焦点或恢复旧卡片", async () => {

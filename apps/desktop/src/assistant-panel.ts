@@ -26,7 +26,7 @@ import { createUsagePanel } from "./usage-panel.js";
 import type { UsageAlertSettings } from "./usage-card.js";
 import type { UsageOrderPreference } from "./usage-order.js";
 import type { UsageProvider } from "./usage-alerts.js";
-import { createAssistantSession, type CompanionDisplay } from "./assistant-session.js";
+import { createAssistantSession, readSessionSnapshot, type CompanionDisplay } from "./assistant-session.js";
 import type { AssistantFeed, PanelChange } from "./assistant-connection.js";
 import "./assistant.css";
 import "./pet-settings.css";
@@ -919,8 +919,8 @@ export function createAssistantPanel(
   async function refresh(scope: "all" | "sessions" = "all"): Promise<void> {
     // 首次配对或已提交的操作可能在收起后才完成。下次打开会重新获取快照。
     if (!connection.token || disposed || host.hidden) return;
-    // 合并请求时保留完整刷新意图。单纯会话变化不能替换用户正在操作的待办和提醒。
-    const full = scope === "all" || !snapshot;
+    // 失联时清空了提醒记录，恢复时必须重新读取。排队的完整刷新不能被会话变更降级。
+    const full = scope === "all" || !snapshot || unavailable;
     if (refreshing) {
       refreshing.full ||= full;
       refreshing.again = true;
@@ -936,7 +936,12 @@ export function createAssistantPanel(
         request.again = false;
         let next: AssistantSnapshot;
         try {
-          next = await assistantCall<AssistantSnapshot>(credential, "/snapshot", undefined, "GET", { signal });
+          if (request.full || !snapshot) {
+            next = await assistantCall<AssistantSnapshot>(credential, "/snapshot", undefined, "GET", { signal });
+          } else {
+            const { settings, todos, reminders } = snapshot;
+            next = { settings, todos, reminders, ...await readSessionSnapshot(credential, signal) };
+          }
         } catch (error) {
           if (signal.aborted) return;
           if (request.again) continue;
@@ -948,7 +953,7 @@ export function createAssistantPanel(
         if (request.again) continue;
         unavailable = false;
         snapshot = next;
-        reminderHistory.update(next.reminders ?? []);
+        if (request.full) reminderHistory.update(next.reminders ?? []);
         // 气泡有时只带会话 ID，在首次有效快照锁定轮次。之后同一会话再次提问也不沿用旧定位。
         if (selectedWait && !selectionEnded) {
           const current = findCurrentSession(next.observations ?? [], selectedWait);
