@@ -14,7 +14,14 @@ export function sessionBoard(sources: SessionObservationSource[], selected?: Obs
     source, session, host: session.host ?? source.host ?? "dsh",
     rank: priority(source, session),
   })));
-  rows.sort((a, b) => a.rank - b.rank || b.session.observedAt - a.session.observedAt);
+  rows.sort((a, b) => {
+    if (a.rank !== b.rank) return a.rank - b.rank;
+    // 已看见仍属于在线待答，只调整同组内的顺序，不改变计数或明确选择的目标。
+    if (a.rank === 0 && !!a.session.acknowledged !== !!b.session.acknowledged) {
+      return a.session.acknowledged ? 1 : -1;
+    }
+    return b.session.observedAt - a.session.observedAt;
+  });
   const index = selected ? rows.findIndex(row => row.session === selected) : -1;
   if (index > 0) rows.unshift(rows.splice(index, 1)[0]!);
   return {

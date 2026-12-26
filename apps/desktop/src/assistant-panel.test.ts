@@ -1003,12 +1003,16 @@ it("已看见保留宿主等待，复制相同局部 ID 时包含来源", async 
   const cards = () => host.all().filter((node) => node.dataset.phase === "waiting_input");
   try {
     await panel.open();
-    cards()[0]!.all().find((node) => node.textContent === "我看到了")!.dispatchEvent(new Event("click"));
-    await vi.waitFor(() => expect(cards()[0]!.all().some((node) => node.textContent.includes("宿主仍在等待"))).toBe(true));
+    const ack = cards()[0]!.all().find(node => node.textContent === t.acknowledgeWait)!;
+    ack.focus();
+    ack.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(cards()[1]!.all().some(node => node.textContent === t.acknowledgedWait)).toBe(true));
+    expect(cards()[0]!.all().some(node => node.textContent === t.acknowledgeWait)).toBe(true);
+    expect(cards()[1]!.contains(document.activeElement as unknown as PanelNode)).toBe(true);
     expect(local).toHaveBeenCalledWith("local-token", "/observations/ack",
       { clientId: "client", sourceId: "alpha", host: "custom", sessionId: "1", sequence: 3, selectionId: "fixture-epoch" });
     expect(cards()).toHaveLength(2);
-    cards()[1]!.all().find((node) => node.textContent === "复制定位信息")!.dispatchEvent(new Event("click"));
+    cards()[0]!.all().find((node) => node.textContent === "复制定位信息")!.dispatchEvent(new Event("click"));
     await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("外部来源 / repo / 1 / profile / client / beta"));
   } finally { panel.dispose(); }
 });
@@ -1158,7 +1162,42 @@ it("切窗前重读轮次，新等待替换旧卡片时不切宿主也不确认"
   } finally { panel.dispose(); }
 });
 
-it("快捷键只使用最新在线待答，读取过程中断线或取消不切窗", async () => {
+it("未看见的待答排在较新的已看见项前，先排序再截断，显式定位仍锁定所选轮次", async () => {
+  const { panel, host } = setup();
+  const row = (id: string, observedAt: number, acknowledged: boolean) => ({
+    sessionId: id, selectionId: "round-" + id, projectName: id, phase: "waiting_input", observedAt, acknowledged,
+  });
+  const waits = Array.from({ length: 20 }, (_, i) => row("seen-" + i, 100 + i, true));
+  const source = { clientId: "client", sourceId: "local", host: "dsh" };
+  const data = { ...snapshot, observations: [{ ...source, connected: true, sessions: [
+    ...waits, row("unseen-old", 1, false), row("unseen-new", 2, false),
+  ] }] };
+  call.mockResolvedValue(data);
+  const cards = () => host.all().filter(node => node.dataset.phase);
+  const projects = () => cards().map(card => card.all().find(n => n.className === "session-project")?.textContent);
+  try {
+    await panel.open();
+    expect(cards()).toHaveLength(20);
+    expect(projects().slice(0, 3)).toEqual(["unseen-new", "unseen-old", "seen-19"]);
+    expect(host.all().some(n => n.textContent === t.sessionCounts(22, 0, 22))).toBe(true);
+    expect(host.all().filter(n => n.className === "session-group").map(n => n.textContent)).toEqual(["待回应 · 20"]);
+    const options = { codexAvailable: false, hostFocusAvailable: true };
+    invokeNative.mockResolvedValue(true);
+    expect(await panel.focusLatestActionable(options)).toMatchObject({
+      focused: true, target: { sessionId: "unseen-new", selectionId: "round-unseen-new" },
+    });
+    const selected = { ...source, sessionId: "seen-0", selectionId: "round-seen-0" };
+    await panel.open("sessions", selected);
+    expect(cards()[0]?.dataset.selected).toBe("true");
+    expect(projects()[0]).toBe("seen-0");
+    expect(await panel.returnIfCurrent(selected, () => true, options)).toBe(true);
+    expect(invokeNative).toHaveBeenLastCalledWith("focus_host_window", { request: { host: "dsh", projectName: "seen-0" } });
+    data.observations[0]!.sessions = waits;
+    expect((await panel.focusLatestActionable(options)).target?.sessionId).toBe("seen-19");
+  } finally { panel.dispose(); }
+});
+
+it("快捷键在同一优先级使用最新在线待答，读取过程中断线或取消不切窗", async () => {
   const row = { projectName: "river", observedAt: 3, focusPidAt: 1, focusHint: { app: "vscode", pid: 123 } };
   const result = { ...snapshot, observations: [
     { clientId: "c", sourceId: "other", host: "cursor", connected: false,
@@ -2316,7 +2355,7 @@ it("概览只显示在线优先项，同名同 ID 的不同客户端仍可区分
   const source = { host: "dsh", sourceId: "local", profileId: "web", connected: true };
   const observations = [
     { ...source, clientId: "first-client", sessions: [waiting, { ...waiting, sessionId: "busy", phase: "working" }] },
-    { ...source, clientId: "other-client", sessions: [{ ...waiting, acknowledged: true }] },
+    { ...source, clientId: "other-client", sessions: [{ ...waiting, acknowledged: true, observedAt: 200 }] },
     { ...source, clientId: "gone", connected: false, sessions: [{ ...waiting, observedAt: 500 }] },
     { ...source, clientId: "done", truncated: true, sessions: [{ ...waiting, phase: "completed" }] },
   ];

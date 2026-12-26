@@ -24,7 +24,7 @@ export const assistantText = {
   reminderMore: "查看更多记录",
   groupLabel: "会话分组",
   sessionHotkey: { primary: "Ctrl+Alt+M", alternate: "Ctrl+Alt+Shift+M", unavailable: "快捷键不可用" },
-  sessionHotkeyHint: "优先回到最新待答，没有待答时切回进行中的会话",
+  sessionHotkeyHint: "待答中优先查看尚未标记「已看见」的会话。没有待答时回到进行中的会话",
   sessionHotkeyUnavailable: "仍可点击气泡或从看板返回宿主",
   byPhase: "按状态",
   byHost: "按宿主",
