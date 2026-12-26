@@ -34,7 +34,7 @@ export class DesktopMotion implements MotionPreference {
   private direction = 1;
   private frameId: number | undefined;
   private writing: Promise<boolean> | undefined;
-  private running = false;
+  private activity: "idle" | "travel" | "recover" = "idle";
   private peeked = false;
   private playback: StridePlayback | undefined;
   private lastGait: Gait | undefined;
@@ -48,20 +48,18 @@ export class DesktopMotion implements MotionPreference {
   current() { return this.mode; }
   setMode(mode: MotionMode) {
     if (!isMotionMode(mode) || mode === this.mode || this.disposed) return;
-    this.pause();
     this.mode = mode;
     this.lastGait = undefined;
     this.next = 0;
     try { this.env.storage.setItem(key, mode); } catch { /* 本次运行有效。 */ }
-    if (this.peeked) void this.recover();
+    this.pauseTravel();
   }
 
   setAvailable(value: boolean) {
     if (this.enabled === value) return;
     this.enabled = value;
     if (value) return;
-    this.pause();
-    if (this.peeked && !this.held) void this.recover();
+    this.pauseTravel();
   }
   approach(nearby: boolean) {
     if (this.nearby === nearby) return;
@@ -69,8 +67,7 @@ export class DesktopMotion implements MotionPreference {
     if (!nearby) return;
     this.next = this.env.now() + 8000;
     if (this.held) return;
-    this.pause();
-    if (this.peeked) void this.recover();
+    this.pauseTravel();
   }
 
   hold() {
@@ -86,11 +83,18 @@ export class DesktopMotion implements MotionPreference {
     return true;
   }
 
+  // 暂停自动移动时仍需回收越界落点。重新读取当前工作区，不继续旧甩抛。
+  // 新的拖动和退出直接调用 pause，取消整次回收。
+  private pauseTravel() {
+    if (!this.held && (this.peeked || this.activity === "recover")) void this.recover();
+    else this.pause();
+  }
+
   private pause() {
     this.epoch++;
     if (this.frameId !== undefined) this.env.cancel(this.frameId);
     this.frameId = undefined;
-    this.running = false;
+    this.activity = "idle";
     this.playback?.stop();
     this.playback = undefined;
   }
@@ -104,7 +108,7 @@ export class DesktopMotion implements MotionPreference {
     if (this.disposed || this.held) return;
     this.pause();
     const epoch = this.epoch;
-    this.running = true;
+    this.activity = "recover";
     const resume = velocity && this.enabled && this.mode !== "peek" && this.mode !== "roam";
     this.next = resume ? 0 : this.env.now() + 8000;
     try {
@@ -118,21 +122,21 @@ export class DesktopMotion implements MotionPreference {
       if (epoch !== this.epoch) return;
       this.peeked = false;
     } catch { /* 原生窗口暂不可用或已隐藏。 */ return; }
-    finally { if (epoch === this.epoch) this.running = false; }
+    finally { if (epoch === this.epoch) this.activity = "idle"; }
     if (resume) await this.tick(velocity);
   }
 
   /** 每两秒跟随已有可见性检查；巡逻两段之间休息，扒边时等到靠近再回来。 */
   async tick(velocity?: Point) {
     const mode = this.mode;
-    if (mode === "off" || this.disposed || this.held || this.running || !this.enabled || this.writing ||
+    if (mode === "off" || this.disposed || this.held || this.activity !== "idle" || !this.enabled || this.writing ||
         (!velocity && (this.nearby || this.peeked || this.env.now() < this.next))) return;
     const epoch = ++this.epoch;
-    this.running = true;
+    this.activity = "travel";
     let leg: RoamLeg | undefined;
     const stop = (arrived = false) => {
       if (epoch !== this.epoch) return;
-      this.running = false;
+      this.activity = "idle";
       if (arrived && mode === "roam") this.lastGait = leg?.gait;
       this.next = this.env.now() + (leg?.restMs ?? (mode === "patrol" ? 12_000 : mode === "bounce" ? 8000 : 1500));
       this.playback?.stop(arrived ? leg?.arrival : undefined);

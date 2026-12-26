@@ -225,6 +225,32 @@ it.each(["roam", "peek", "bounce", "patrol", "perch"] as const)("启用 %s 仍�
   f.motion.dispose();
 });
 
+it.each(["busy", "hover", "mode", "hold", "dispose"])("松手读场景时发生 %s，暂停不取消回收，新拖动或退出不移动", async cause => {
+  const f = setup("bounce");
+  f.scene.window.y = -82;
+  let finish!: (scene: DesktopScene) => void;
+  const read = new Promise<DesktopScene>(resolve => { finish = resolve; });
+  f.read.mockImplementation(() => read);
+  f.motion.hold();
+  f.motion.release({ x: 1, y: -.2 });
+  await settle();
+  expect(f.read).toHaveBeenCalledOnce();
+  if (cause === "busy") f.motion.setAvailable(false);
+  if (cause === "hover") f.motion.approach(true);
+  if (cause === "mode") f.motion.setMode("off");
+  if (cause === "hold") f.motion.hold();
+  if (cause === "dispose") f.motion.dispose();
+  finish(structuredClone(f.scene));
+  await settle();
+  if (cause === "hold" || cause === "dispose") {
+    expect(f.move).not.toHaveBeenCalled();
+  } else {
+    expect(f.move).toHaveBeenCalledExactlyOnceWith({ x: -900, y: 0 }, "recover");
+  }
+  expect(f.frames.size).toBe(0);
+  f.motion.dispose();
+});
+
 it("在途场景不能覆盖新的拖动，慢 IPC 一次只提交一帧", async () => {
   const f = setup("bounce");
   let finish!: (scene: DesktopScene) => void;
