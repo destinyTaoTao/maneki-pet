@@ -110,6 +110,30 @@ describe("Antigravity 订阅额度读取与解析", () => {
     expect(parsed.windows.map(w => w.durationMinutes)).toEqual([1_440, 43_200, null, null, null, null]);
   });
 
+  it("不把数字限定的未知周期误作日、周或月，不丢掉同池余量更少的窗口", () => {
+    const parsed = parseAntigravityUsagePayload({ buckets: [
+      { id: "gemini", period: "weekly", used_percent: 10 },
+      { id: "gemini", period: "2_week", used_percent: 95 },
+      { id: "gemini", period: "3_month", used_percent: 42 },
+      { id: "gemini", period: "3_month", used_percent: 42 },
+      { id: "pool-1.5_day", used_percent: 31 },
+      { id: "pool-3_month", used_percent: 32 },
+      { id: "desk_30_day", used_percent: 33 },
+      { id: "extra-5_hour", used_percent: 34 },
+      { id: "model-3_weekly", used_percent: 35 },
+    ] });
+    expect(parsed.windows.map(w => [w.durationMinutes, w.usedPercent, w.label])).toEqual([
+      [10_080, 10, "Gemini · 每周"],
+      [null, 95, "Gemini"],
+      [null, 42, "Gemini (2)"],
+      [null, 31, "pool-1.5_day"],
+      [null, 32, "pool-3_month"],
+      [43_200, 33, "desk · 每月"],
+      [300, 34, "extra · 5 小时"],
+      [10_080, 35, "model-3 · 每周"],
+    ]);
+  });
+
   it("相同显示名、时长和重置点下按原始组和桶去重，保留最低余量的模型池", () => {
     const base = { id: "weekly", remaining_fraction: 0.6 };
     const parsed = parseAntigravityUsagePayload({ groups: [

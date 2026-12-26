@@ -105,25 +105,44 @@ function parseTimestamp(value: unknown): number | null {
   return null;
 }
 
+const namedPeriods = [
+  [/\bfive[\s-]?hour\b/i, 300],
+  [/\b(weekly|week|seven[\s-]?day)\b|每周/i, 10_080],
+  [/\b(daily|day)\b|每日/i, 1_440],
+  [/\b(monthly|month)\b|每月/i, 43_200],
+] as const;
+
+function periodMarker(value: string) {
+  // 只替换分隔符，保留标记在原文中的位置，池名去后缀时也用这套规则。
+  const hint = value.replaceAll("_", " ");
+  const token = /(?<![a-z\d.,])(\d+(?:[.,]\d+)?)[\s-]*(hours?\b|hr?\b|小时|days?\b|d\b|天)/i.exec(hint);
+  if (token?.[2]) {
+    const n = Number(token[1]);
+    if (token[2] === "天" || /^d/i.test(token[2])) {
+      if (n === 1 || n === 7 || n === 30) return { minutes: n * 1_440, token };
+    } else if (Number.isInteger(n) && n > 0 && n <= 720) return { minutes: n * 60, token };
+    return { minutes: null, token };
+  }
+  for (const [pattern, minutes] of namedPeriods) {
+    const word = pattern.exec(hint);
+    if (!word) continue;
+    // “2_week” 不能按单周去重，否则会吞掉同池另一项更低的余量。
+    if (/^(day|week|month)$/i.test(word[0]) && /\d[\s-]*$/.test(hint.slice(0, word.index))) {
+      return { minutes: null, token: word };
+    }
+    return { minutes, token: word };
+  }
+  return undefined;
+}
+
 function inferDurationMinutes(raw: Record<string, unknown>): number | null {
   const explicit = raw.durationMinutes ?? raw.duration_minutes ?? raw.windowDurationMins ?? raw.window_duration_mins;
   if (typeof explicit === "number" && Number.isSafeInteger(explicit) && explicit > 0) return explicit;
   // 先取周期字段，再看桶名。分别匹配，避免把一个字段末尾的数字和另一个字段的单位拼起来。
   for (const value of [raw.period, raw.window, raw.id, raw.name, raw.label]) {
     if (typeof value !== "string") continue;
-    const hint = value.toLowerCase().replaceAll("_", " ");
-    // 中文的“时”后面没有英文单词边界。数字前排除小数点，避免把 1.5h 读成 5h。
-    const amount = /(?:^|[^a-z\d.,])(\d{1,3})[\s-]*(hours?\b|hr\b|h\b|小时|days?\b|d\b|天)/.exec(hint);
-    if (amount?.[2]) {
-      const n = Number(amount[1]);
-      if (amount[2] === "天" || amount[2].startsWith("d")) {
-        if (n === 1 || n === 7 || n === 30) return n * 1_440;
-      } else if (n > 0 && n <= 720) return n * 60;
-    }
-    if (/\bfive[\s-]?hour\b/.test(hint)) return 300;
-    if (/\b(weekly|week|seven[\s-]?day)\b|每周/.test(hint)) return 10_080;
-    if (/\bdaily\b|每日/.test(hint) || (!amount && /\bday\b/.test(hint))) return 1_440;
-    if (/\b(monthly|month)\b|每月/.test(hint)) return 43_200;
+    const marker = periodMarker(value);
+    if (marker) return marker.minutes;
   }
   return null;
 }
@@ -148,15 +167,24 @@ function extractUsedPercent(raw: Record<string, unknown>): number | undefined {
   return undefined;
 }
 
-function formatGroupLabel(groupName: string | undefined, bucketId: string | undefined): string | undefined {
+function formatGroupLabel(
+  groupName: string | undefined, bucketId: string | undefined, minutes: number | null,
+): string | undefined {
   const raw = groupName ?? bucketId;
   if (!raw) return undefined;
   const lower = raw.toLowerCase();
   if (lower.startsWith("gemini") || lower.includes("gemini")) return "Gemini";
   if (lower.startsWith("3p") || /third[\s_-]*party/i.test(lower)) return "第三方模型";
   if (lower.includes("claude") || lower.includes("gpt")) return cleanText(raw, 32);
-  const cleaned = raw.replace(/[-_](?:5h|5\s*小时|weekly|7d|daily|1d|monthly|30d|24h)$/i, "").trim();
-  return cleanText(cleaned, 32);
+  const marker = minutes === null ? undefined : periodMarker(raw);
+  if (marker && marker.minutes === minutes) {
+    const { token } = marker;
+    const { index } = token;
+    if (index > 1 && index + token[0].length === raw.length && /[-_]/.test(raw.charAt(index - 1))) {
+      return cleanText(raw.slice(0, index - 1), 32);
+    }
+  }
+  return cleanText(raw, 32);
 }
 
 function sourceId(raw: Record<string, unknown> | undefined): string | number | undefined {
@@ -189,12 +217,14 @@ function collectBuckets(pools: QuotaPools, items: unknown[], group?: Record<stri
     const resetsAt = parseTimestamp(raw.reset_time ?? raw.resetTime ?? raw.resets_at ?? raw.resetsAt);
     // 先按原始标识去重，避免同名或被截短的模型池丢掉最紧张的窗口。
     const id = sourceId(raw);
-    const key = JSON.stringify([id, durationMinutes, resetsAt, id === undefined ? usedPercent : null]);
+    // 未识别的周期不参与展示推算，但仍能区分同一个桶下的两条来源记录。
+    const periodKey = durationMinutes ?? [raw.period, raw.window].map(v => typeof v === "string" ? v.trim() : null);
+    const key = JSON.stringify([id, periodKey, resetsAt, id === undefined ? usedPercent : null]);
     if (seen.has(key)) continue;
     seen.add(key);
 
     const bucketId = cleanText(raw.id ?? raw.label ?? raw.name, 48);
-    let pool = formatGroupLabel(groupName, bucketId);
+    let pool = formatGroupLabel(groupName, bucketId, durationMinutes);
     const period = antigravityPeriodText(durationMinutes);
     if (pool) {
       const name = JSON.stringify([pool, period]);
