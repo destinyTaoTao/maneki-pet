@@ -129,12 +129,12 @@ Claude Code 授权已撤销时，先确认确实需要重新接入，将旧的 `
 先在日常使用的 dsh 中运行 `/maneki status`。这条命令只检查小招后台。没有这条命令时，使用随预览版提供的插件 tgz。以下示例用于普通 CLI 的 `web` 配置，请按实际情况替换插件路径。安装或更新后重启对应的 dsh。
 
 ```powershell
-dsh plugin --profile web add 'C:\Downloads\Maneki\maneki-pet-dsh-plugin-0.4.2.tgz'
+dsh plugin --profile web add 'C:\Downloads\Maneki\maneki-pet-dsh-plugin-0.4.3.tgz'
 ```
 
 **Desktop 用户**先打开一次 DeepSeek Harness Desktop 初始化配置，完全退出后，使用 Desktop 自带的 dsh 入口执行 `plugin --profile desktop add <插件包路径>`。全局 npm 入口无法管理保留的 `desktop` 配置。安装后重新启动 Desktop。
 
-首次配对时在 dsh 执行 `/maneki pair` 并核对原生确认框。确认后会自动连接，已配对但断线时可执行 `/maneki connect`。用 `/maneki assistant` 打开守夜看板。插件 `0.4.2` 只展示主会话，多个提问或授权全部回应后方可退出待答。
+首次配对时在 dsh 执行 `/maneki pair` 并核对原生确认框。确认后会自动连接，已配对但断线时可执行 `/maneki connect`。用 `/maneki assistant` 打开守夜看板。插件 `0.4.3` 只展示主会话，多个提问或授权全部回应后方可退出待答。
 
 ## 校验与卸载
 

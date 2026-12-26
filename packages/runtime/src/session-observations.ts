@@ -35,7 +35,7 @@ interface Observation {
   row: ObservedSession;
   host: ObservationHost;
   online: boolean;
-  repeatedWait?: boolean;
+  waitChange?: "repeat" | "replace";
 }
 
 interface ObservationView {
@@ -185,6 +185,7 @@ export class SessionObservations {
         projectParent: { type: "string", required: false, maxLength: MAX_PROJECT_PARENT_LENGTH },
         phase: { type: "string", required: true, maxLength: 20, enumValues: sessionPhases },
         sequence: { type: "number", required: true, min: 0, max: Number.MAX_SAFE_INTEGER },
+        waitStartSequence: { type: "number", required: false, min: 0, max: Number.MAX_SAFE_INTEGER },
         observedAt: { type: "number", required: true, min: 0, max: this.now() + 60_000 },
         summary: { type: "string", required: false, maxLength: 200 },
       });
@@ -192,11 +193,15 @@ export class SessionObservations {
       const rawRow = item.value;
       const summary = sanitizeSummary(rawRow.summary);
       const projectParent = rawRow.projectParent as string | undefined;
+      const start = rawRow.waitStartSequence as number | undefined;
+      if (start !== undefined && (host !== "dsh" || rawRow.phase !== "waiting_input" ||
+          !Number.isSafeInteger(start) || start > Number(rawRow.sequence))) return invalid();
       const value: ObservedSession = {
         sessionId: String(rawRow.sessionId),
         projectName: String(rawRow.projectName),
         phase: rawRow.phase as SessionPhase,
         sequence: Number(rawRow.sequence),
+        ...(start !== undefined ? { waitStartSequence: start } : {}),
         observedAt: Number(rawRow.observedAt),
         host,
         ...(projectParent !== undefined ? { projectParent } : {}),
@@ -229,7 +234,9 @@ export class SessionObservations {
       if (
         older &&
         (row.sequence < older.sequence ||
-          (row.sequence === older.sequence && (older.phase !== row.phase || older.observedAt !== row.observedAt)))
+          (row.sequence === older.sequence && (older.phase !== row.phase || older.observedAt !== row.observedAt ||
+            (older.waitStartSequence !== undefined && row.waitStartSequence !== undefined &&
+              older.waitStartSequence !== row.waitStartSequence))))
       ) {
         throw new ObservationReportError(409, "observation_sequence_conflict");
       }
@@ -605,10 +612,20 @@ export class SessionObservations {
       }
       if (updateHistory) {
         if (online && !older) {
-          // 心跳超时会撤回气泡和选择标识。恢复同一条已在线的观察时只还原状态，不补招手。
+          // 中间工作态可能被合并。起点越过上条序号才能确定换轮，旧插件仅在失联后按序号判断。
           if (source.mode === "snapshot" && row.phase === "waiting_input" && latest?.phase === row.phase &&
-              latest.sourceId === source.sourceId && latest.sequence === row.sequence && latest.observedAt === row.observedAt) {
-            observation.repeatedWait = true;
+              latest.sourceId === source.sourceId && latest.sequence !== undefined) {
+            const replaced = row.waitStartSequence !== undefined
+              ? row.waitStartSequence > latest.sequence
+              : observation.host === "dsh" && this.selections.get(key)?.online === false && row.sequence > latest.sequence;
+            if (replaced) {
+              this.dispositions.delete(key);
+              this.selections.delete(key);
+              observation.waitChange = "replace";
+            } else if (row.waitStartSequence !== undefined ||
+                (latest.sequence === row.sequence && latest.observedAt === row.observedAt)) {
+              observation.waitChange = "repeat";
+            }
           }
           this.latest.set(key, { phase: row.phase, observedAt: row.observedAt, sourceId: source.sourceId, sequence: row.sequence });
         }
@@ -645,12 +662,12 @@ export class SessionObservations {
     this.deps.onAggregateState?.(this.aggregate(view));
     const next = new Map<string, { identity: WaitingIdentity; acknowledged: boolean }>();
     const newNotices: Array<WaitingIdentity & { projectName: string; summary?: string }> = [];
-    for (const [waitingId, { row, source, online, host, repeatedWait }] of view.rows) {
+    for (const [waitingId, { row, source, online, host, waitChange }] of view.rows) {
       if (!online || row.phase !== "waiting_input" || this.hidden(waitingId, row)) continue;
       const acknowledged = this.dispositions.get(waitingId)?.action === "ack";
       const identity = { waitingId, clientId: source.clientId, sourceId: source.sourceId, host, sessionId: row.sessionId };
       next.set(waitingId, { identity, acknowledged });
-      if (!acknowledged && !repeatedWait && !this.waiting.has(waitingId)) {
+      if (!acknowledged && (waitChange === "replace" || (!waitChange && !this.waiting.has(waitingId)))) {
         newNotices.push({ ...identity, projectName: row.projectName, ...(row.summary ? { summary: row.summary } : {}) });
       }
     }
@@ -659,7 +676,7 @@ export class SessionObservations {
     const waitingCount = next.size;
     for (const [key, prior] of previous) {
       const current = next.get(key);
-      if (!current || (current.acknowledged && !prior.acknowledged)) {
+      if (!current || (!prior.acknowledged && (current.acknowledged || view.rows.get(key)?.waitChange === "replace"))) {
         this.deps.onWaitingCleared?.({ ...(current?.identity ?? prior.identity), waitingCount });
       }
     }

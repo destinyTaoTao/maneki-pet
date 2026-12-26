@@ -2,6 +2,20 @@ import { describe, expect, it } from "vitest";
 import { DshSessionObserver } from "../src/index.js";
 
 describe("DshSessionObserver", () => {
+  it("用第一次等待的序号标识整轮，并发提问部分应答保留起点，解除和换轮后更新", () => {
+    const observer = new DshSessionObserver();
+    const emit = (seq: number, type: string, data: Record<string, unknown>) =>
+      observer.process({ sessionId: "a", event: { seq, type, data } });
+    expect(emit(0, "approval/asked", { id: "a", turn: 1 })?.waitStartSequence).toBe(0);
+    expect(emit(1, "tool/call", { name: "ask_user_question", callId: "b" })?.waitStartSequence).toBe(0);
+    expect(emit(2, "approval/decided", { id: "a" })?.waitStartSequence).toBe(0);
+    expect(emit(3, "tool/result", { message: { toolCallId: "b" } })).not.toHaveProperty("waitStartSequence");
+    expect(emit(4, "approval/asked", { id: "c" })?.waitStartSequence).toBe(4);
+    expect(emit(5, "approval/asked", { turn: 2 })?.waitStartSequence).toBe(5);
+    observer.release("a");
+    expect(emit(0, "approval/asked", {})?.waitStartSequence).toBe(0);
+  });
+
   it("映射会话事件并过滤乱序与已结束轮次的旧事件", () => {
     const observer = new DshSessionObserver();
     expect(observer.process({ sessionId: "s1", event: { seq: 1, type: "turn/start", data: { turn: 0 } } }, 100)?.phase).toBe("working");

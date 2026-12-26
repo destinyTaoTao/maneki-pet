@@ -60,6 +60,57 @@ it("仅 observe 的现代连接直接上报会话，无独立表情租约，跳�
   expect(removeEvents).toHaveBeenCalledTimes(2);
 });
 
+it("旧会话仍在途时快速重开，即使移除快照失败也要先确认移除，并持续更新其他会话", async () => {
+  const snapshots: Array<string[]> = [];
+  let release!: (response: Response) => void;
+  const held = new Promise<Response>(resolve => { release = resolve; });
+  const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  vi.mocked(controlAssistant).mockResolvedValue({ state: "ready", token: "client-test-token-that-is-long-enough" });
+  vi.stubGlobal("fetch", vi.fn(async (_url, options) => {
+    const rows: Array<{ sessionId: string; sequence: number }> = JSON.parse(options.body).sessions;
+    snapshots.push(rows.map(r => r.sessionId + r.sequence));
+    if (snapshots.length === 3) return held;
+    return new Response(null, { status: snapshots.length === 4 ? 503 : 202 });
+  }));
+  await apply(context, { showOnConnect: false });
+  await vi.waitFor(() => expect(snapshots).toHaveLength(1));
+  const emit = (id: string, seq: number) => sessionListener!({ id }, { seq, type: "step/start", data: { turn: 1 } });
+  emit("B", 2);
+  await vi.waitFor(() => expect(snapshots).toHaveLength(2));
+  emit("A", 9);
+  await vi.waitFor(() => expect(snapshots).toHaveLength(3));
+  sessionDisposed!({ id: "A" });
+  emit("A", 0);
+  emit("B", 3);
+  release(new Response(null, { status: 202 }));
+  await vi.waitFor(() => expect(log).toHaveBeenCalled());
+  expect(snapshots[3]).toEqual(["B3"]);
+  emit("B", 4);
+  await vi.waitFor(() => expect(snapshots.slice(4)).toEqual([["B4"], ["B4", "A0"]]));
+});
+
+it("协商后才传等待起点，运行时降级拒绝新字段时用原始会话重试", async () => {
+  const starts: Array<number | undefined> = [];
+  vi.mocked(controlAssistant).mockResolvedValue({ state: "ready", token: "client-test-token-that-is-long-enough" });
+  vi.stubGlobal("fetch", vi.fn(async (_url, options) => {
+    const row = JSON.parse(options.body).sessions[0];
+    if (row) starts.push(row.waitStartSequence);
+    return new Response(null, { status: starts.length === 3 ? 400 : 202,
+      headers: starts.length === 1 || starts.length === 2 ? { "x-maneki-wait-start": "1" } : {} });
+  }));
+  await apply(context, { showOnConnect: false });
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  const ask = (seq: number) => sessionListener!({ id: "A" }, { seq, type: "approval/asked", data: { id: String(seq) } });
+  ask(0);
+  await vi.waitFor(() => expect(starts).toEqual([undefined]));
+  ask(1);
+  await vi.waitFor(() => expect(starts).toEqual([undefined, 0]));
+  ask(2);
+  await vi.waitFor(() => expect(starts).toEqual([undefined, 0, 0, undefined]));
+  ask(3);
+  await vi.waitFor(() => expect(starts).toEqual([undefined, 0, 0, undefined, undefined]));
+});
+
 it("旧 express 凭证只维持兼容表情，恢复快照时撤回活动租约，后续不再发送表情", async () => {
   const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
   const states: string[] = [];

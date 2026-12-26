@@ -256,6 +256,7 @@ export class LocalHttpApi {
         this.deps.observations.report(client.clientId, body);
         res.setHeader("x-maneki-project-parent", "1");
         res.setHeader("x-maneki-focus-hint", "1");
+        res.setHeader("x-maneki-wait-start", "1");
         this.sendJson(res, 202, { accepted: true });
       } catch (error) {
         if (!(error instanceof ObservationReportError)) throw error;

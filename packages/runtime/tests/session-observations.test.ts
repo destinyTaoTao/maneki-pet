@@ -75,6 +75,70 @@ it("dsh 心跳断续只恢复原待答，不重复招手；离线期间的新等
   expect(onWaitingInput).toHaveBeenCalledTimes(3);
 });
 
+it.each(["acknowledge", "dismiss"] as const)("dsh 断连前的 %s 不应遮住失联期间开始的下一次等待", action => {
+  const { feed, advance, onWaitingInput } = setup();
+  feed.report("owner", report(1, rows("waiting_input", 9)));
+  const first = feed.snapshot()[0]!.sessions[0]!;
+  feed[action]({ clientId: "owner", sourceId, sessionId: first.sessionId, host: "dsh",
+    sequence: first.sequence, selectionId: first.selectionId });
+  advance(16_000);
+  feed.report("owner", report(2, rows("waiting_input", 9)));
+  expect(onWaitingInput).toHaveBeenCalledOnce();
+  advance(16_000);
+  feed.report("owner", report(3, rows("waiting_input", 13)));
+  expect(feed.snapshot()[0]?.sessions[0]).toMatchObject({ sessionId: "session-A", sequence: 13 });
+  expect(feed.snapshot()[0]?.sessions[0]?.acknowledged).toBeUndefined();
+  expect(feed.briefing().waiting).toHaveLength(1);
+  expect(onWaitingInput).toHaveBeenCalledTimes(2);
+});
+
+const marked = (sequence: number, waitStartSequence: number) => [
+  { ...rows("waiting_input", sequence)[0]!, waitStartSequence },
+];
+
+it.each(["acknowledge", "dismiss"] as const)("dsh 同轮部分响应保留 %s，合并掉中间工作态的新一轮独立招手", action => {
+  const { feed, advance, onWaitingInput } = setup();
+  feed.report("owner", report(1, marked(9, 9)));
+  const first = feed.snapshot()[0]!.sessions[0]!;
+  feed[action]({ clientId: "owner", sourceId, sessionId: first.sessionId, host: "dsh",
+    sequence: first.sequence, selectionId: first.selectionId });
+  feed.report("owner", report(2, marked(11, 9)));
+  if (action === "acknowledge") expect(feed.snapshot()[0]?.sessions[0]).toMatchObject({ acknowledged: true, selectionId: first.selectionId });
+  else expect(feed.snapshot()[0]?.sessions).toHaveLength(0);
+  advance(16_000);
+  feed.report("owner", report(3, marked(12, 9)));
+  expect(onWaitingInput).toHaveBeenCalledOnce();
+  feed.report("owner", report(4, marked(14, 13)));
+  expect(feed.snapshot()[0]?.sessions[0]?.acknowledged).toBeUndefined();
+  expect(feed.briefing().waiting).toHaveLength(1);
+  expect(onWaitingInput).toHaveBeenCalledTimes(2);
+});
+
+it("dsh 同轮断续不重复招手，直接切换等待先清旧提示并替换选择标识", () => {
+  const { feed, advance, onWaitingInput, onWaitingCleared } = setup();
+  feed.report("owner", report(1, marked(0, 0)));
+  advance(16_000);
+  feed.report("owner", report(2, marked(2, 0)));
+  expect(onWaitingInput).toHaveBeenCalledOnce();
+  const selection = feed.snapshot()[0]!.sessions[0]!.selectionId;
+  feed.report("owner", report(3, marked(4, 4)));
+  expect(feed.snapshot()[0]!.sessions[0]!.selectionId).not.toBe(selection);
+  expect(onWaitingCleared).toHaveBeenCalledTimes(2);
+  expect(onWaitingInput).toHaveBeenCalledTimes(2);
+  expect(onWaitingCleared.mock.invocationCallOrder[1]).toBeLessThan(onWaitingInput.mock.invocationCallOrder[1]!);
+});
+
+it("等待起点只允许 dsh 等待快照带入，不能晚于本条序号或在同序号重写", () => {
+  const { feed } = setup();
+  for (const marker of [-1, 0.5, 5]) {
+    expect(() => feed.report("owner", report(1, marked(4, marker)))).toThrow("observation_report_invalid");
+  }
+  expect(() => feed.report("owner", { ...report(1, marked(4, 2)), host: "codex" })).toThrow("observation_report_invalid");
+  expect(() => feed.report("owner", report(1, [{ ...marked(4, 2)[0]!, phase: "working" }]))).toThrow("observation_report_invalid");
+  feed.report("owner", report(1, marked(4, 2)));
+  expect(() => feed.report("owner", report(2, marked(4, 4)))).toThrow("observation_sequence_conflict");
+});
+
 it("首次收到离线快照不招手，相同记录首次上线才提示", () => {
   const { feed, onWaitingInput } = setup();
   feed.report("owner", { ...report(), connected: false });

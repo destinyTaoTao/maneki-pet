@@ -18,7 +18,7 @@ Windows 安装完成时选择打开小招，在「守夜」点击「前往接入
 
 ## Windows 首次试用
 
-本轮面向 Windows x64，桌面版 `0.2.0-alpha.5`，dsh 插件 `0.4.2`。使用本机试用包时先按[安装指南](docs/install-windows.md)核对校验文件。插件单独安装。默认保留命令 Hook，桌宠不会替你确认操作。
+本轮面向 Windows x64，桌面版 `0.2.0-alpha.5`，dsh 插件 `0.4.3`。使用本机试用包时先按[安装指南](docs/install-windows.md)核对校验文件。插件单独安装。默认保留命令 Hook，桌宠不会替你确认操作。
 
 1. 安装后进入守夜看板，点「前往接入宿主」，选择实际使用的 Agent。按页面提示在宿主里确认接入。只有收到事件才会出现会话。
 2. 在宿主中发起一次需要你选择的任务。等小招招手，点待答气泡或按 **Ctrl+Alt+M**。主键被占用时，看板会提示备用键 **Ctrl+Alt+Shift+M** 或快捷键不可用。没有唯一窗口时从看板核对项目和会话。
@@ -185,7 +185,7 @@ node $cli report --host zcode --session zcode-42 --project sample --phase waitin
 
 ### dsh
 
-在日常使用的 dsh 配置中执行 `/maneki status`。该命令只检查小招后台。没有这条命令时，先为当前配置安装 [dsh 插件](apps/dsh-plugin/README.md) 并重启 dsh。Desktop 用户通过桌面版自带入口管理插件。首次运行 `/maneki pair` 并确认后会自动连接，断线时可用 `/maneki connect` 重连。插件 `0.4.2` 支持并行提问和授权，最后一项回应后才退出待答。dsh 目前展示会话进度和待答，不提供订阅额度。需要 MCP 工具时，使用 [统一 MCP 配置示例](apps/dsh-plugin/mcp.patch.example.yml)。
+在日常使用的 dsh 配置中执行 `/maneki status`。该命令只检查小招后台。没有这条命令时，先为当前配置安装 [dsh 插件](apps/dsh-plugin/README.md) 并重启 dsh。Desktop 用户通过桌面版自带入口管理插件。首次运行 `/maneki pair` 并确认后会自动连接，断线时可用 `/maneki connect` 重连。插件 `0.4.3` 支持并行提问和授权，最后一项回应后才退出待答。dsh 目前展示会话进度和待答，不提供订阅额度。需要 MCP 工具时，使用 [统一 MCP 配置示例](apps/dsh-plugin/mcp.patch.example.yml)。
 
 ### Orca bot
 

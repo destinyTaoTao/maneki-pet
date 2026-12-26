@@ -106,6 +106,7 @@ describe("Maneki v2 HTTP 鉴权、表达与守夜接口", () => {
     });
     expect(rejectedSnapshot.status).toBe(403);
     expect(rejectedSnapshot.headers.has("x-maneki-focus-hint")).toBe(false);
+    expect(rejectedSnapshot.headers.has("x-maneki-wait-start")).toBe(false);
     const ready = await fetch(`${base}/v1/observations/sessions`, {
       method: "POST",
       headers: { authorization: `Bearer ${watcher.token}`, "content-type": "application/json" },
@@ -114,6 +115,7 @@ describe("Maneki v2 HTTP 鉴权、表达与守夜接口", () => {
     });
     expect(ready.status).toBe(202);
     expect(ready.headers.get("x-maneki-focus-hint")).toBe("1");
+    expect(ready.headers.get("x-maneki-wait-start")).toBe("1");
 
     // 勿扰期间 say 被抑制
     await fetch(`${base}/v1/dnd`, {

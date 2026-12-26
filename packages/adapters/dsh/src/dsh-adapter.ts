@@ -10,11 +10,13 @@ export interface DshObservedUpdate {
   sessionId: string;
   phase: SessionPhase;
   sequence: number;
+  waitStartSequence?: number;
   observedAt: number;
 }
 
 interface Position {
   sequence: number;
+  waitStartSequence?: number;
   turn: number | undefined;
   settledTurn: number;
   waiting: Set<string>;
@@ -44,9 +46,14 @@ export class DshSessionObserver {
     const phase = mapPhase(event, waiting);
     if (!phase) return undefined;
     if (end) waiting.clear();
+    const currentPhase = waiting.size ? "waiting_input" : phase;
+    const start = currentPhase === "waiting_input"
+      ? { waitStartSequence: newTurn ? event.seq : previous?.waitStartSequence ?? event.seq }
+      : {};
     this.positions.delete(sessionId);
     this.positions.set(sessionId, {
       sequence: event.seq,
+      ...start,
       turn: turn ?? previous?.turn,
       settledTurn: (end ? turn : previous?.settledTurn) ?? -1,
       waiting,
@@ -54,7 +61,7 @@ export class DshSessionObserver {
     if (this.positions.size > 128) {
       this.positions.delete(this.positions.keys().next().value!);
     }
-    return { sessionId, phase: waiting.size ? "waiting_input" : phase, sequence: event.seq, observedAt: now };
+    return { sessionId, phase: currentPhase, sequence: event.seq, observedAt: now, ...start };
   }
 
   release(sessionId: string): void {

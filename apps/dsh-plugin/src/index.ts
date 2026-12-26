@@ -82,13 +82,17 @@ export async function apply(ctx: DshPluginContext, config: Config = {}): Promise
   const controller = new AbortController();
   let delivery = new AbortController();
   const observer = new DshSessionObserver();
-  const sessions = new Map<string, ObservedSession>();
+  // 每行记录加入时的移除次数。只有服务端确认过此前的移除，才允许新行从序号零重新加入。
+  const sessions = new Map<string, ObservedSession & { afterRelease: number }>();
+  let releases = 0;
+  let confirmedReleases = 0;
   let reportSequence = 0;
   let truncated = false;
   let fallbackStatus: 403 | 404 | undefined;
   let expressionActive = false;
   let projectParentsSupported = true;
   let focusSupported = false;
+  let waitStartSupported = false;
   let pulse: PetState = "idle";
   let pulseTimer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
@@ -103,7 +107,9 @@ export async function apply(ctx: DshPluginContext, config: Config = {}): Promise
   };
 
   const postObservations = async (connected: boolean, signal: AbortSignal): Promise<202 | 403 | 404> => {
-    const rows = [...sessions.values()];
+    const released = releases;
+    const rows = [...sessions.values()].filter(row => row.afterRelease <= confirmedReleases);
+    const withheld = rows.length < sessions.size;
     const sendSnapshot = (snapshot: ObservedSession[]) => fetch(observationEndpoint, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -119,25 +125,34 @@ export async function apply(ctx: DshPluginContext, config: Config = {}): Promise
       signal,
       redirect: "error",
     });
-    const withoutParents = () => rows.map(({ projectParent: _, ...row }) => row);
-    const includeParents = projectParentsSupported && rows.some((row) => row.projectParent !== undefined);
-    const baseRows = projectParentsSupported ? rows : withoutParents();
     // 仅声明支持此字段的本机 Runtime 可以接收。旧 Runtime 不会因首条快照携带新字段而丢帧。
     const hint = focusSupported && process.platform === "win32" && rows.length
       ? inferFocusHint("dsh", process.env, process.pid) : undefined;
-    let response = await sendSnapshot(hint ? baseRows.map(row => ({ ...row, focusHint: hint })) : baseRows);
+    const snapshot = rows.map(({ afterRelease: _, projectParent, waitStartSequence, ...row }) => ({
+      ...row,
+      ...(projectParentsSupported && projectParent ? { projectParent } : {}),
+      ...(waitStartSupported && waitStartSequence !== undefined ? { waitStartSequence } : {}),
+      ...(hint ? { focusHint: hint } : {}),
+    }));
+    let response = await sendSnapshot(snapshot);
     await response.body?.cancel();
     signal.throwIfAborted();
-    if (response.status === 400 && (includeParents || hint)) {
+    if (response.status === 400 && snapshot.some(row => row.projectParent || row.focusHint || row.waitStartSequence !== undefined)) {
       focusSupported = false;
-      response = await sendSnapshot(withoutParents());
+      waitStartSupported = false;
+      response = await sendSnapshot(snapshot.map(({ projectParent: _p, focusHint: _h, waitStartSequence: _s, ...row }) => row));
       await response.body?.cancel();
       signal.throwIfAborted();
       if (response.status === 202) projectParentsSupported = false;
     }
     const { status } = response;
     focusSupported = status === 202 && response.headers.get("x-maneki-focus-hint") === "1";
-    if (status === 202 && response.headers.get("x-maneki-project-parent") === "1") projectParentsSupported = true;
+    waitStartSupported = status === 202 && response.headers.get("x-maneki-wait-start") === "1";
+    if (status === 202) {
+      if (response.headers.get("x-maneki-project-parent") === "1") projectParentsSupported = true;
+      confirmedReleases = released;
+      if (withheld && connected) dirty = true;
+    }
     if (status === 202 || status === 403 || status === 404) return status;
     throw new Error("session observations unavailable");
   };
@@ -230,17 +245,16 @@ export async function apply(ctx: DshPluginContext, config: Config = {}): Promise
         return;
       }
       sessions.delete(settled.sessionId);
+      releases++;
     }
 
     const directory = win32.basename(session.header?.cwd ?? "").trim().slice(0, 80);
     const projectParent = observationProjectParent(session.header?.cwd);
     sessions.set(update.sessionId, {
-      sessionId: update.sessionId,
+      ...update,
+      afterRelease: sessions.get(update.sessionId)?.afterRelease ?? releases,
       projectName: isObservationProjectName(directory) ? directory : "",
       ...(projectParent ? { projectParent } : {}),
-      phase: update.phase,
-      sequence: update.sequence,
-      observedAt: update.observedAt,
     });
     send();
   });
@@ -248,7 +262,10 @@ export async function apply(ctx: DshPluginContext, config: Config = {}): Promise
   const stopDisposals = ctx.on("session/disposed", (session) => {
     if (closed || session.header?.origin === "subagent") return;
     observer.release(session.id);
-    if (sessions.delete(session.id)) send();
+    if (sessions.delete(session.id)) {
+      releases++;
+      send();
+    }
   });
 
   const heartbeat = setInterval(send, 5_000);
@@ -277,6 +294,7 @@ export async function apply(ctx: DshPluginContext, config: Config = {}): Promise
       truncated = false;
       observer.clear();
       sessions.clear();
+      releases++;
       clearTimeout(pulseTimer);
       pulse = "idle";
       return "助理后台已停止；外部 dsh 任务可能继续，未被取消。重新启用请执行 /maneki connect";

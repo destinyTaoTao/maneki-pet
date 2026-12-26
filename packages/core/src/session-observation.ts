@@ -107,6 +107,8 @@ export interface ObservedSession {
   selectionId?: string;
   acknowledged?: true;
   sequence: number;
+  /** dsh 当前连续等待的起始事件序号，仅在协商后随等待快照上报。 */
+  waitStartSequence?: number;
   observedAt: number;
   host?: ObservationHost;
   summary?: string;
