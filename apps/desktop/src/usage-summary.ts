@@ -12,7 +12,7 @@ import {
 import { AssistantClientError, type PairedClient } from "./assistant-client.js";
 import { assistantText as t } from "./assistant-text.js";
 import { button, el } from "./panel-elements.js";
-import { displayWindowLabel, hasQuotaRatio, quotaWindows, reporterState, staleAfterMs } from "./usage-card.js";
+import { displayWindowLabel, hasQuotaRatio, needsRefresh, quotaWindows, reporterState, staleAfterMs } from "./usage-card.js";
 import { openRouterRecovery, usageLevel } from "./usage-alerts.js";
 import {
   moveUsageProvider,
@@ -88,14 +88,6 @@ export function usageSummary(view: AgentUsageView, now: number, chosen?: AgentUs
     state: previous ? "old" : ratio && usageLevel(view, selected.usedPercent) === "low" ? "low" : "current",
     expires: !previous ? expires : undefined,
   };
-}
-
-function needsRefresh(data: AgentUsageView) {
-  const now = Date.now();
-  const sample = data.snapshot;
-  return !sample?.windows.length || data.status !== "ready" || sample.observedAt > now ||
-    now >= sample.observedAt + staleAfterMs || sample.windows.every(w => w.resetsAt !== null && w.resetsAt <= now) ||
-    sample.windows.some(w => w.resetsAt !== null && sample.observedAt < w.resetsAt && w.resetsAt <= now);
 }
 
 /** 各来源独立显示，打开才读取，慢来源不阻塞其他行。 */

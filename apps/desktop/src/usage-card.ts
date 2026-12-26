@@ -15,6 +15,14 @@ import { assistantText as t } from "./assistant-text.js";
 import { openRouterRecovery, usageLevel, type UsageNotice } from "./usage-alerts.js";
 
 export const staleAfterMs = 5 * 60_000;
+
+export function needsRefresh(data: AgentUsageView) {
+  const now = Date.now();
+  const sample = data.snapshot;
+  return !sample?.windows.length || data.status !== "ready" || sample.observedAt > now ||
+    now >= sample.observedAt + staleAfterMs || sample.windows.every(w => w.resetsAt !== null && w.resetsAt <= now) ||
+    sample.windows.some(w => w.resetsAt !== null && sample.observedAt < w.resetsAt && w.resetsAt <= now);
+}
 const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
 const percent = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 1 });
 
@@ -539,7 +547,7 @@ export function createUsageCard(
     if (recovery) alerts.recover(recovery.key, recovery.observedAt);
   }
 
-  function refresh(): Promise<void> {
+  function refresh(force = true): Promise<void> {
     if (loading) return loading;
     reading = new AbortController();
     const { signal } = reading;
@@ -555,7 +563,8 @@ export function createUsageCard(
         applyReading(cached);
         if (provider !== "claude-code") {
           render();
-          if (isApi && cached.reason === "not_configured") return;
+          // 进入管理时，刚在速览中读过的来源无需再启动 CLI 或请求服务商。
+          if ((isApi && cached.reason === "not_configured") || (!force && !needsRefresh(cached))) return;
           const result = await read(true, signal);
           if (!signal.aborted) applyReading(result);
         } else if (view.status === "idle" && !view.snapshot && listClients) {
@@ -590,7 +599,7 @@ export function createUsageCard(
       }
       visible = true;
       root.hidden = false;
-      return refresh();
+      return refresh(forceRefresh || !overview);
     },
     hide(): void {
       visible = false;

@@ -632,6 +632,7 @@ export function createAssistantPanel(
     windows: hasDesktopScene(),
     travel: pet?.travel,
     preview: appearanceBlock,
+    resetScroll: () => { content.scrollTop = 0; },
   });
   function goBack(): void {
     if (fromBoard) {
@@ -657,6 +658,7 @@ export function createAssistantPanel(
   function selectCategory(id: "home" | typeof sections[number]["id"], direct = false): void {
     settingsRead?.abort();
     if (id !== "wardrobe") pet?.stopPreview();
+    if (id !== "connections") hosts.collapse();
     const home = id === "home";
     fromBoard = direct;
     back.textContent = direct ? t.backToProgress : home ? t.backToMenu : t.settingsBack;
@@ -700,7 +702,15 @@ export function createAssistantPanel(
   host.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat) return;
     const target = event.target;
-    if (!(target instanceof HTMLElement) || target.closest("input:not([type=checkbox]), textarea, select, [contenteditable=true]")) return;
+    if (!(target instanceof HTMLElement)) return;
+    // 编辑时第一次 Esc 回到菜单控件。保留搜索框清空和输入法原生操作。
+    if (target.matches("input:not([type=checkbox]), textarea, [contenteditable=true]")) {
+      if (target instanceof HTMLInputElement && target.type === "search" && target.value) return;
+      event.preventDefault();
+      back.focus();
+      return;
+    }
+    if (target.closest("select")) return;
     event.preventDefault();
     const details = target.closest<HTMLDetailsElement>("details[open]");
     if (details) {

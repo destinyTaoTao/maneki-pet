@@ -41,9 +41,24 @@ export function createHostConnections(
     invoke<T>(command, args).catch((error: unknown) => {
       throw new AssistantClientError(typeof error === "string" && Object.hasOwn(t.errors, error) ? error : "runtime_unavailable");
     });
+  // 浏览器原生详情组负责键盘操作与互斥展开。列表只展示概要，不会因展开而写配置。
+  function hostItem(name: string, state: HTMLElement) {
+    const card = el("details");
+    card.setAttribute("name", "pet-hosts");
+    card.className = "host-connection";
+    const summary = el("summary");
+    summary.className = "host-summary";
+    summary.append(el("strong", name), state);
+    card.append(summary);
+    card.addEventListener("toggle", () => {
+      if (card.open && isVisible()) card.scrollIntoView({ block: "start" });
+    });
+    return card;
+  }
   const watchdogs = watchdogHosts.map((host) => {
     const name = observationHostLabel[host];
-    const card = el("article");
+    const brief = el("span", t.hostChecking);
+    const card = hostItem(name, brief);
     const status = el("p", t.checkingHosts);
     const diagnostic = el("small");
     const installLabel = t.setupHost(name);
@@ -65,19 +80,25 @@ export function createHostConnections(
     const proof = el("small");
     proof.className = "host-proof";
     const help = el("small", t.hostHints[host]);
-    info.append(el("strong", name), hint, status, proof, help, diagnostic);
+    info.append(hint, status, proof, help, diagnostic);
     const controls = el("div");
     controls.append(setup, remove);
-    card.className = "host-connection";
     card.append(info, controls);
     return {
-      host, name, card, hint, status, proof, help, diagnostic, setup, remove, installLabel, readable: false, revision: 0,
+      host, name, card, brief, hint, status, proof, help, diagnostic, setup, remove, installLabel, checking: false, readable: false, revision: 0,
       managed: false, configured: false, authorization: "unknown" as keyof typeof t.watchAuthorization,
       authorized: new Set<string>(), reports: [] as Pick<SessionObservationSource, "clientId" | "connected">[],
     };
   });
   // 配置、客户端授权和收到会话是三份独立证据。只保留本机白名单上报客户端的 ID。
   type Row = typeof watchdogs[number];
+  function summaryStatus(row: Row, state: keyof typeof t.watchReport): string {
+    if (row.authorization === "revoked") return t.watchAuthorization.revoked;
+    if (state === "connected" || state === "offline" || state === "pending") return t.watchReport[state];
+    if (state !== "none" || row.managed) return t.hostNeedsReview;
+    if (row.readable) return t.notConfigured;
+    return row.checking ? t.hostChecking : t.hostCheckFailed;
+  }
   function showProof(row: Row): void {
     const live = row.reports.filter(report => report.connected);
     const owned = row.reports.filter(report => row.authorized.has(report.clientId));
@@ -88,6 +109,8 @@ export function createHostConnections(
     const useful = row.managed || row.reports.length > 0 || authorization === "allowed" || authorization === "revoked";
     row.proof.textContent = useful ? t.watchAuthorization[authorization] + " · " + t.watchReport[state] : "";
     row.proof.dataset.state = confirmed ? "connected" : authorization;
+    row.brief.dataset.state = state;
+    row.brief.textContent = summaryStatus(row, state);
     row.help.textContent = authorization === "revoked" ? t.reauthorize(row.host) :
       row.configured && authorization === "allowed" && !confirmed ? t.hostSetupDone[row.host] : t.hostHints[row.host];
   }
@@ -121,10 +144,11 @@ export function createHostConnections(
     // 每次检查会启动一个短命 CLI。预先标记所有待查行，限制并行数，忽略已过期的响应。
     const pending = watchdogs.filter(row => !changedHost || changedHost === row.host).map(row => {
       const revision = ++row.revision;
+      row.checking = true;
       row.readable = row.managed = row.configured = false;
-      showProof(row);
       row.setup.disabled = row.remove.disabled = true;
       row.status.textContent = t.checkingHosts;
+      showProof(row);
       row.diagnostic.textContent = "";
       return { row, revision };
     });
@@ -137,7 +161,6 @@ export function createHostConnections(
         row.managed = Boolean(managed);
         row.configured = state.configured && !state.staleManaged && !state.legacyPreToolUse;
         row.status.textContent = managed ? configuredStatus(row.host, state) : t.notConfigured;
-        showProof(row);
         if (state.lastDrop) {
           row.diagnostic.textContent = `${t.lastHookDrop} ${new Date(state.lastDrop.at).toLocaleString("zh-CN")} · ${t.dropReasons[state.lastDrop.reason]}`;
         }
@@ -150,6 +173,8 @@ export function createHostConnections(
         row.status.textContent = (error instanceof AssistantClientError && t.errors[error.code]) || t.errors.watchdog_status_failed!;
         row.remove.hidden = true;
       }
+      row.checking = false;
+      showProof(row);
       row.setup.disabled = row.remove.disabled = onboardingPending || !row.readable;
     };
     const worker = async () => {
@@ -203,12 +228,8 @@ export function createHostConnections(
     });
   }
   // dsh 通过插件主动连接。只按收到的快照显示状态，不读取用户 profile 或代为授权。
-  const dsh = el("article");
-  dsh.className = "host-connection";
-  const dshInfo = el("div");
   const dshStatus = el("span", t.dshStatus.unknown);
-  dshStatus.className = "dsh-status";
-  dshInfo.append(el("strong", observationHostLabel.dsh), dshStatus, el("small", t.dshHint));
+  const dsh = hostItem(observationHostLabel.dsh, dshStatus);
   const dshSteps = el("div");
   dshSteps.className = "dsh-guide";
   dshSteps.id = "dsh-guide";
@@ -224,7 +245,7 @@ export function createHostConnections(
   guide.setAttribute("aria-label", t.dshGuideLabel);
   guide.setAttribute("aria-controls", dshSteps.id);
   guide.setAttribute("aria-expanded", "false");
-  dsh.append(dshInfo, guide, dshSteps);
+  dsh.append(el("small", t.dshHint), guide, dshSteps);
   function updateSources(sources: SessionObservationSource[]): void {
     for (const row of watchdogs) {
       row.reports = sources.filter(source => source.host === row.host ||
@@ -250,26 +271,32 @@ export function createHostConnections(
   const recovery = el("details");
   recovery.append(el("summary", t.rollbackTitle), el("p", t.rollbackHelp), el("p", t.revokeHelp));
   const integrationHeading = el("h2", t.integrations);
-  integrations.append(integrationHeading, el("p", t.integrationHint), recovery, ...watchdogs.flatMap(({ card, host }) => host === "codex" ? [card, dsh] : [card]), manualHosts, bot);
+  const rows = watchdogs.flatMap(({ card, host }) => host === "codex" ? [card, dsh] : [card]);
+  for (const group of [manualHosts, bot, recovery]) group.setAttribute("name", "pet-hosts");
+  integrations.append(integrationHeading, el("p", t.integrationHint), ...rows, manualHosts, bot, recovery);
+
+  function collapse() {
+    for (const group of [...rows, manualHosts, bot, recovery]) group.open = false;
+    dshSteps.hidden = true;
+    guide.setAttribute("aria-expanded", "false");
+  }
 
   return {
     root: integrations,
     heading: integrationHeading,
     refresh: refreshWatchdogs,
-    updateSources, updateClients,
+    updateSources, updateClients, collapse,
     resetView(): void {
       for (const row of watchdogs) {
         row.authorized.clear();
         row.authorization = "unknown";
-        row.reports = [];
-        row.proof.textContent = "";
-        row.help.textContent = t.hostHints[row.host];
+        row.readable = row.checking = row.managed = row.configured = false;
+        row.diagnostic.textContent = "";
+        row.status.textContent = t.checkingHosts;
+        row.hint.textContent = "";
       }
-      recovery.open = false;
-      dshSteps.hidden = true;
-      guide.setAttribute("aria-expanded", "false");
-      manualHosts.open = false;
-      bot.open = false;
+      collapse();
+      updateSources([]);
     },
     dispose(): void { disposed = true; },
   };

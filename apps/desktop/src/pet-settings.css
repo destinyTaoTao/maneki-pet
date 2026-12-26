@@ -64,14 +64,25 @@
 
 .pet-connections { font-size: 12px; }
 .pet-connections :is(h2, details, p) { margin: 4px 0; }
-.pet-connections article, .host-connection {
+.pet-connections article {
   padding: 7px 4px;
   border-top: 1px solid var(--rule);
 }
-.host-connection > div:first-child { display: grid; gap: 3px; }
-.host-connection strong { font-size: 13px; }
+.pet-connections .host-connection { margin: 0; border-bottom: 1px solid var(--rule); }
+.host-connection > div { padding: 2px 5px; }
+.host-connection > small { display: block; padding: 4px 5px; }
+.host-connection > div :is(small, p, span):empty { display: none; }
+.host-connection:has(.host-summary [data-state="none"]) > div p:only-of-type { margin-block: 2px; }
+.host-connection > div > small { display: block; padding-bottom: 2px; }
+.host-summary { display: flex; align-items: center; gap: 6px; }
+.host-summary::before { content: ""; width: 5px; height: 5px; border: solid currentColor;
+  border-width: 1px 1px 0 0; transform: rotate(45deg); }
+.host-connection[open] > .host-summary::before { transform: rotate(135deg); }
+.host-summary > strong { font-weight: 600; color: var(--ink); }
+.host-summary > span { margin-left: auto; font-size: 11px; font-weight: 400; color: var(--muted); }
+.host-detection { font-size: 11px; color: var(--muted); }
 .host-connection button, .pet-connections article button { margin: 4px 3px 1px 0; }
-.host-proof[data-state="connected"], .dsh-status[data-state="connected"] { color: var(--accent-strong); font-weight: 600; }
+.host-proof[data-state="connected"], .host-summary > [data-state="connected"] { color: var(--accent-strong); font-weight: 600; }
 .pet-connections label { display: grid; gap: 3px; margin: 5px 0; }
 .dsh-guide, .runtime-line { color: var(--muted); margin-top: 5px; }
 .host-connection small { user-select: text; }

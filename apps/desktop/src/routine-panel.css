@@ -1,3 +1,17 @@
+.routine-sections {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 3px;
+}
+.routine-sections button { flex: 1; }
+.routine-preview > summary { font-size: 12px; }
+.routine-preview .routine-field, [data-routine-page="motion"] { padding-bottom: 0; border: 0; }
+.routine-preview strong, [data-routine-page="motion"] > strong { display: none; }
+.routine [data-routine-page] { padding-block: 1px; }
+.routine [data-routine-page="motion"], .routine [data-routine-page="breaks"] { padding-top: 9px; gap: 6px; border-bottom: 0; }
+.routine :is(.routine-field:last-child, [data-routine-page="breaks"]) { border-bottom: none; }
+.routine [data-routine-page="companion"] .routine-field { padding-block: 4px; gap: 1px; }
+.routine [data-routine-page="breaks"] button { padding-inline: 4px; }
 .routine-field {
   display: grid;
   align-items: center;
@@ -18,7 +32,7 @@
 }
 .routine-motion-pills { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .routine-pills button { flex: auto; padding-inline: 5px; }
-.routine-weather { padding: 7px 3px; }
+.routine-weather { padding: 1px 3px; }
 .routine-weather > div:first-child {
   display: flex;
   justify-content: space-between;

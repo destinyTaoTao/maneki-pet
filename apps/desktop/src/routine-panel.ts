@@ -84,12 +84,17 @@ export function createRoutinePanel(deps: {
   windows: boolean;
   travel: MotionPreference | undefined;
   preview?: HTMLElement;
+  resetScroll?(): void;
 }) {
   const root = el("section");
   root.className = "routine";
   const motionControls: PillGroup[] = [];
+  const previewOptions = el("details");
+  previewOptions.className = "routine-preview";
+  const previewTitle = el("summary");
   const syncMotion = () => {
     const mode = deps.travel?.current() ?? "off";
+    previewTitle.textContent = t.currentMovement(t.movementOptions[mode]);
     for (const control of motionControls) control.setValue(mode);
   };
   function movementField(hint: string) {
@@ -105,11 +110,15 @@ export function createRoutinePanel(deps: {
     motionControls.push(movement);
     return pillField(t.movement, hint, movement);
   }
-  if (deps.windows && deps.travel) {
-    root.append(movementField(t.movementHint));
-    deps.preview?.append(movementField(t.previewMovementHint));
-    syncMotion();
+  const movement = deps.windows && deps.travel ? movementField(t.movementHint) : undefined;
+  if (movement && deps.preview) {
+    previewOptions.append(previewTitle, movementField(t.previewMovementHint));
+    previewOptions.addEventListener("toggle", () => {
+      if (previewOptions.open) previewOptions.scrollIntoView({ block: "start" });
+    });
+    deps.preview.append(previewOptions);
   }
+  syncMotion();
   const frequency = pillGroup(
     t.frequency,
     Object.keys(routineFrequencyHours).map(key => [key, t.frequencyOptions[key as RoutineFrequency]]),
@@ -123,7 +132,6 @@ export function createRoutinePanel(deps: {
     value => void save({ breakMinutes: Number(value) as RoutineView["breakMinutes"] }),
   );
   const breaks = pillField(t.break, t.breakHint, rest);
-  breaks.hidden = !deps.windows;
   const city = el("strong", t.disabled);
   const weather = el("section");
   weather.className = "routine-weather";
@@ -160,8 +168,41 @@ export function createRoutinePanel(deps: {
   const notice = el("p");
   notice.className = "routine-status";
   notice.setAttribute("role", "status");
-  weather.append(heading, forecast, notice, buttons, morningRow, consent, search, results, el("small", t.sources));
-  root.append(pillField(t.frequency, t.frequencyHint, frequency), row(t.hourly, t.hourlyHint, hourly), breaks, weather);
+  weather.append(heading, forecast, buttons, morningRow, consent, search, results, el("small", t.sources));
+  const companion = el("section");
+  companion.append(pillField(t.frequency, t.frequencyHint, frequency), row(t.hourly, t.hourlyHint, hourly));
+  const pages: [keyof typeof t.sections, HTMLElement][] = [];
+  if (movement) pages.push(["motion", movement]);
+  pages.push(["companion", companion]);
+  if (deps.windows) pages.push(["breaks", breaks]);
+  pages.push(["weather", weather]);
+  const first = pages[0]![0];
+  const sections = pillGroup(t.heading, pages.map(([id]) => [id, t.sections[id]]), selectSection);
+  sections.root.className = "routine-sections";
+  root.append(sections.root, notice);
+  pages.forEach(([id, page], index) => {
+    page.id = "routine-" + id;
+    page.dataset.routinePage = id;
+    page.hidden = id !== first;
+    sections.root.children[index]!.setAttribute("aria-controls", page.id);
+    root.append(page);
+  });
+
+  function selectSection(id: string) {
+    if (!weather.hidden && id !== "weather") {
+      if (pending) {
+        cancel();
+        settle();
+      }
+      query.value = "";
+      results.replaceChildren();
+      if (value && !writing) notice.textContent = "";
+    }
+    if (notice.textContent === t.saved) notice.textContent = "";
+    for (const [key, page] of pages) page.hidden = key !== id;
+    sections.setValue(id);
+    deps.resetScroll?.();
+  }
 
   let value: RoutineView | undefined;
   let open = false;
@@ -169,6 +210,7 @@ export function createRoutinePanel(deps: {
   let writing = false;
   let stale = false;
   let deferredRead = false;
+  let reading: AbortController | undefined;
   let pending: AbortController | undefined;
   function render() {
     const disabled = writing || !value;
@@ -195,18 +237,21 @@ export function createRoutinePanel(deps: {
   }
   function cancel() {
     generation++;
+    reading?.abort();
     pending?.abort();
     pending = undefined;
   }
   async function load(message = "") {
     if (!open) return;
     if (writing || pending) { deferredRead = true; return; }
+    reading?.abort();
+    const { signal } = reading = new AbortController();
     const current = ++generation;
     if (!value) notice.textContent = t.loading;
     try {
       const token = await deps.token();
       if (generation !== current) return;
-      const result = await assistantCall<RoutineView>(token, "/routine");
+      const result = await assistantCall<RoutineView>(token, "/routine", undefined, "GET", { signal });
       if (generation !== current) return;
       value = result;
       notice.textContent = message;
@@ -233,6 +278,7 @@ export function createRoutinePanel(deps: {
       cancel();
       results.replaceChildren();
     }
+    reading?.abort();
     const current = ++generation;
     writing = true;
     notice.textContent = "";
@@ -270,6 +316,7 @@ export function createRoutinePanel(deps: {
       notice.textContent = t.errors.weather_query_invalid!;
       return;
     }
+    reading?.abort();
     const current = ++generation;
     const controller = pending = new AbortController();
     const version = value.version;
@@ -320,10 +367,11 @@ export function createRoutinePanel(deps: {
   render();
   return {
     root, syncMotion,
-    show() { open = true; void load(); },
+    show() { open = true; selectSection(first); void load(); },
     refresh: load,
     hide() {
       open = false;
+      previewOptions.open = false;
       cancel();
       deferredRead = false;
       query.value = "";

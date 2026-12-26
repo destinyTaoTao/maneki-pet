@@ -435,6 +435,7 @@ it.each([true, false])("天气刷新失败后以城市本地日期核对缓存�
   try {
     await panel.open("settings");
     click("日常");
+    click("天气");
     await vi.waitFor(() => expect(node("routine-forecast").textContent).toContain("3–12°C"));
     const before = reads;
     click("刷新天气");
@@ -445,6 +446,64 @@ it.each([true, false])("天气刷新失败后以城市本地日期核对缓存�
     else expect(node("routine-forecast").textContent).not.toContain("3–12°C");
     expect(call.mock.calls.filter(([, path]) => path === "/weather/refresh")).toHaveLength(1);
   } finally { panel.dispose(); }
+});
+
+it("日常按用途只展开一组，离开天气即取消搜索并清除候选和搜索词", async () => {
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+  vi.stubGlobal("navigator", { userAgent: "Windows" });
+  const host = new PanelNode();
+  const panel = createAssistantPanel(host as unknown as HTMLElement, vi.fn(), vi.fn(), new PanelNode() as unknown as HTMLElement,
+    companion, undefined, undefined, undefined, { travel: { current: () => "roam", setMode: vi.fn() },
+      wardrobe: new PanelNode() as unknown as HTMLElement, stopPreview: vi.fn() });
+  const node = (cls: string) => host.all().find(n => n.className === cls)!;
+  const searching = pendingResult();
+  const prefs = { version: 2, hourly: false, morning: false, frequency: "often", breakMinutes: 0, place: null, forecast: null };
+  call.mockImplementation(async (_token, path) => path === "/routine" ? prefs :
+    path === "/weather/search" ? searching.promise : snapshot);
+  try {
+    await panel.open("settings");
+    host.all().find(n => n.textContent === "日常")!.dispatchEvent(new Event("click"));
+    const tabs = node("routine-sections").children;
+    const selected = () => host.all().filter(n => n.dataset.routinePage && !n.hidden).map(n => n.dataset.routinePage);
+    expect(tabs.map(n => n.textContent)).toEqual(["游走", "陪伴", "休息", "天气"]);
+    expect(selected()).toEqual(["motion"]);
+    for (const [index, key] of ["motion", "companion", "breaks", "weather"].entries()) {
+      tabs[index]!.dispatchEvent(new Event("click"));
+      expect(tabs[index]!.attributes["aria-pressed"]).toBe("true");
+      expect(selected()).toEqual([key]);
+    }
+    await vi.waitFor(() => expect(node("routine-query")).toHaveProperty("disabled", false));
+    expect(call.mock.calls.filter(([, path]) => path.startsWith("/weather/"))).toHaveLength(0);
+    node("routine-query").value = "示例";
+    node("routine-search").dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(call.mock.calls.some(([, path]) => path === "/weather/search")).toBe(true));
+    const signal = call.mock.calls.find(([, path]) => path === "/weather/search")![4].signal;
+    tabs[1]!.dispatchEvent(new Event("click"));
+    expect(signal.aborted).toBe(true);
+    searching.resolve([{ id: 100, name: "旧城市" }]);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(node("routine-query").value).toBe("");
+    expect(node("routine-results").children).toHaveLength(0);
+    expect(selected()).toEqual(["companion"]);
+    panel.backOrClose();
+    host.all().find(n => n.textContent === "日常")!.dispatchEvent(new Event("click"));
+    expect(selected()).toEqual(["motion"]);
+  } finally { searching.resolve([]); panel.dispose(); }
+});
+
+it("离开日常设置会中止未完成的读取", async () => {
+  const { host, panel } = setup();
+  const request = pendingResult();
+  call.mockImplementation(async (_token, path) => path === "/routine" ? request.promise : snapshot);
+  try {
+    await panel.open("settings");
+    host.all().find(n => n.textContent === "日常")!.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(call.mock.calls.some(([, path]) => path === "/routine")).toBe(true));
+    const signal = call.mock.calls.find(([, path]) => path === "/routine")?.[4]?.signal;
+    expect(signal?.aborted).toBe(false);
+    panel.close();
+    expect(signal.aborted).toBe(true);
+  } finally { request.resolve({}); panel.dispose(); }
 });
 
 it("日常设置仅打开时读取，选择后才请求该城市预报，关闭后清空显示", async () => {
@@ -482,6 +541,7 @@ it("日常设置仅打开时读取，选择后才请求该城市预报，关闭�
     freqBtn("quiet").dispatchEvent(new Event("click"));
     await vi.waitFor(() => expect(freqBtn("quiet").attributes["aria-pressed"]).toBe("true"));
     expect(view.frequency).toBe("quiet");
+    click("天气");
     node("routine-query").value = "青城";
     expect(call.mock.calls.some(([, path]) => path.startsWith("/weather/"))).toBe(false);
     node("routine-search").dispatchEvent(new Event("submit", { cancelable: true }));
@@ -730,10 +790,11 @@ it("未设目标余额时明细与速览展示金额，不把默认刻度当成�
 });
 
 it("主动打开用量后才查询，刷新失败保留上次读数，返回时交给快捷菜单恢复速览", async () => {
-  const observedAt = Date.now();
+  // 周窗口在上次采集后刚刚重置。仍有 5h 数据时也应尝试更新，失败要保留原读数。
+  const observedAt = Date.now() - 65_000;
   const data = { observedAt, windows: [
-    { durationMinutes: 300, usedPercent: 82.5, resetsAt: observedAt + 60_000 },
-    { durationMinutes: 10_080, usedPercent: 100, resetsAt: observedAt - 60_000 },
+    { durationMinutes: 300, usedPercent: 82.5, resetsAt: observedAt + 120_000 },
+    { durationMinutes: 10_080, usedPercent: 100, resetsAt: observedAt + 60_000 },
   ] };
   local.mockImplementation(async (_token, path, _body, method) => {
     if (path === "/usage/providers" && method === "GET") return { providers: [] };
@@ -773,6 +834,22 @@ it("主动打开用量后才查询，刷新失败保留上次读数，返回时�
   } finally {
     panel.dispose();
   }
+});
+
+it("用量管理不重复刷新刚读过的来源，主动刷新才重新读取", async () => {
+  const { host, panel } = setup();
+  const sample = { status: "ready", snapshot: { observedAt: Date.now(), windows: [
+    { durationMinutes: 300, usedPercent: 76, resetsAt: Date.now() + 60_000 },
+  ] } };
+  local.mockImplementation(async (_token, path) => path === "/usage/providers" ?
+    { providers: [{ provider: "glm", configured: true }] } : sample);
+  const refreshes = () => local.mock.calls.map(([, path]) => path).filter(path => path.endsWith("/refresh")).sort();
+  try {
+    await panel.open("usage");
+    expect(refreshes()).toEqual([]);
+    host.all().find(n => n.className === "panel-reload")!.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(refreshes()).toEqual(["/usage/antigravity/refresh", "/usage/codex/refresh", "/usage/glm/refresh"]));
+  } finally { panel.dispose(); }
 });
 
 it("额度总览分开渲染三个本机来源，切换明细复用读数，手动刷新只查当前来源", async () => {
@@ -1607,6 +1684,36 @@ it("设置页按用户点击配置指定宿主并复制命名 Bot 的 MCP 配置
     click("复制 Bot MCP 配置");
     await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(config));
     expect(invokeNative).toHaveBeenCalledWith("bot_mcp_config", { name: "local-bot" });
+  } finally { panel.dispose(); }
+});
+
+it("连接入口只列出折叠的宿主和真实状态，返回时收起详情", async () => {
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+  invokeNative.mockImplementation(async cmd => cmd === "watchdog_status" ?
+    { configured: true, installedEvents: 4, totalEvents: 4 } : undefined);
+  local.mockResolvedValue({ clients: [{ name: "codex-watchdog", clientId: "watch", scopes: ["observe"], revokedAt: null }] });
+  const { host, panel } = setup();
+  try {
+    await panel.open("settings");
+    host.all().find(n => n.textContent === t.connections)!.dispatchEvent(new Event("click"));
+    const rows = host.all().filter(n => n.className === "host-connection");
+    expect(rows.length).toBeGreaterThan(5);
+    for (const row of rows) {
+      expect(row.attributes.name).toBe("pet-hosts");
+      expect(row.firstElementChild?.className).toBe("host-summary");
+    }
+    const codex = rows[0]!;
+    const state = () => codex.firstElementChild!.children.at(-1)?.textContent;
+    await vi.waitFor(() => expect(state()).toBe(t.watchReport.pending));
+    Object.assign(codex, { open: true });
+    call.mockResolvedValue({ ...snapshot, observations: [
+      { host: "codex", clientId: "watch", sourceId: "test", connected: true, sessions: [] },
+    ] });
+    host.all().find(n => n.textContent === t.reload)!.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(state()).toBe(t.watchReport.connected));
+    panel.backOrClose();
+    expect(codex).toHaveProperty("open", false);
+    expect(invokeNative.mock.calls.some(([command]) => command === "setup_watchdog" || command === "uninstall_watchdog")).toBe(false);
   } finally { panel.dispose(); }
 });
 
