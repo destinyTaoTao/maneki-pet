@@ -127,7 +127,10 @@ async function connect() {
     if (reply.exceptionDetails) throw new Error(reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text);
     return reply.result.value;
   }
-  if (!menuMode) await send("Network.enable", {});
+  // 验收只读请求元数据和 WS 事件。限制调试器保留的响应体，避免循环视频撑大页面进程。
+  if (!menuMode) await send("Network.enable", {
+    maxTotalBufferSize: 2 * 1024 * 1024, maxResourceBufferSize: 32 * 1024, maxPostDataSize: 0,
+  });
   async function capture(path) {
     const { data } = await send("Page.captureScreenshot", { format: "png" });
     writeFileSync(path, Buffer.from(data, "base64"));
