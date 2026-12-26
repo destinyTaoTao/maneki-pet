@@ -1,0 +1,64 @@
+import { describe, expect, it } from "vitest";
+import { summarizeResources } from "../../../scripts/summarize-windows-resources.mjs";
+
+const header = '"ElapsedSeconds","Processes","TotalMiB","DesktopMiB","WebView2MiB","RuntimeMiB","RuntimeProcesses","CpuPercent"';
+const roles = ',"WebView2BrowserMiB","WebView2GpuMiB","WebView2RendererMiB","WebView2OtherMiB"';
+const row = (seconds, total = 300, runtime = 32, cpu = "", count = 1) =>
+  [seconds, 9, total, 15, total - runtime - 15, runtime, count, cpu].map(v => v === "" ? "" : '"' + v + '"').join(",");
+const csv = (...rows) => [header, ...rows, ""].join("\r\n");
+
+describe("Windows 进程树长测", () => {
+  it("按实际采样时间统计，CPU 缺失不按零计，包含临界值和短尾段", () => {
+    const log = csv(row(0), row(30.5, 301, 75, 0), row(60.6, 290, 76), row(75.5, 291, 31, 2));
+    const report = summarizeResources("\ufeff" + log, 75, 30);
+    expect(report).toMatchObject({
+      complete: true, samples: 4, elapsedSeconds: 75.5, missed: 0,
+      cpu: { valid: 2, mean: 1 }, over300: 1, runtimeOver75: 1,
+      total: { median: 295.5, p95: 301, peak: 301 }, runtime: { peak: 76 },
+    });
+    expect(report.gpu).toBeUndefined();
+  });
+
+  it("识别按小时的增长、额外管理进程和 WebView2 分项，小时边界不重复计入", () => {
+    const rows = Array.from({ length: 121 }, (_, i) =>
+      row(i * 30, i < 120 ? 290 : 325, 35, "", i === 22 ? 2 : 1) + ',"45","120","50","' + (i < 120 ? 25 : 60) + '"');
+    const report = summarizeResources([header + roles, ...rows].join("\n"), 86400, 30);
+    expect(report).toMatchObject({
+      complete: false, extraRuntimeSamples: 1, cpu: { valid: 0, mean: null },
+      gpu: { median: 120 }, renderer: { peak: 50 },
+    });
+    expect(report.hours.map(h => [h.samples, h.total.median])).toEqual([[120, 290], [1, 325]]);
+  });
+
+  it("中途跳过采样时段或缺少进程时，时长达到目标也不能算连续全树样本", () => {
+    const gap = summarizeResources(csv(row(0), row(60.1), row(90.4)), 90, 30);
+    expect(gap).toMatchObject({ complete: false, missed: 1, maxGapSeconds: 60.1 });
+    const missing = summarizeResources(csv(row(0), row(30, 210, 0, "", 0)), 30, 30);
+    expect(missing).toMatchObject({ complete: false, incompleteTreeSamples: 1 });
+    expect(summarizeResources(csv(row(0), row(29.999)), 30, 30).complete).toBe(false);
+  });
+
+  it("处理实际长测导出的 UTC 列和 24 小时末样本", () => {
+    const log = ['"Utc",' + header, ...Array.from({ length: 2881 }, (_, i) =>
+      '"' + new Date(i * 30000).toISOString() + '",' + row(30 * i))].join("\n");
+    const report = summarizeResources(log);
+    expect(report).toMatchObject({ complete: true, missed: 0, samples: 2881, elapsedSeconds: 86400 });
+    expect(report.hours).toHaveLength(24);
+    expect(report.hours.at(-1).samples).toBe(121);
+  });
+
+  it("墙上时间中断时不把跨休眠样本计为连续驻留", () => {
+    const log = ['"Utc",' + header, '"2026-01-01T00:00:00.0000000Z",' + row(0),
+      '"2026-01-01T01:02:03.0000000Z",' + row(30)].join("\n");
+    expect(summarizeResources(log, 30, 30)).toMatchObject({ complete: false, wallClockGaps: 1 });
+  });
+
+  it.each([
+    csv(), csv(row(0), row(30), row(30)), csv(row(0), row(60), row(30)), csv(row(5)),
+    csv(row(0), '"30","9","291"'), csv(row(0, 290, 35, "NaN")), csv(row(0)).replace('"300"', '""'),
+    csv(row(0)).replace("DesktopMiB", "RuntimeMiB"), csv(row(0)).replace("WebView2MiB", "Bogus"),
+    csv(row(0)).replace('"253"', '"260"'),
+  ])("拒绝不完整或无效的输入 %#", log => {
+    expect(() => summarizeResources(log)).toThrow();
+  });
+});

@@ -68,9 +68,13 @@ Windows 隔离安装复测用 `pnpm acceptance:windows prepare --headless`，确
 
 ```powershell
 $out = Join-Path $env:TEMP ("maneki-24h-{0}.csv" -f (Get-Date -Format yyyyMMdd-HHmmss))
-./scripts/measure-windows-resources.ps1 -DurationSeconds 86400 -IntervalSeconds 30 |
+./scripts/measure-windows-resources.ps1 -DurationSeconds 86400 -IntervalSeconds 30 -WebViewBreakdown |
+    Select-Object @{Name='Utc';Expression={[DateTime]::UtcNow.ToString('o')}}, * |
     Export-Csv -LiteralPath $out -Encoding UTF8 -NoTypeInformation -NoClobber
+node scripts/summarize-windows-resources.mjs $out 86400 30
 ```
+
+[汇总脚本](../scripts/summarize-windows-resources.mjs) 的两个数字须与采样时长、间隔一致。它按小时汇总中位数、p95、峰值、超预算样本和有效 CPU 读数，保留启动及交互峰值。样本未满、跳过采样时段、UTC 不递增或相邻间隔大于两倍周期、缺少桌宠、WebView2、可识别的渲染进程或 Runtime 时，`complete` 为假，仍输出统计并以状态码 1 退出。`complete` 只说明采样覆盖情况。判断预算还需结合 `over300`、`runtimeOver75`、`extraRuntimeSamples` 和实际操作时段。历史文件缺少 UTC 或 WebView2 分项时无法核对相应条件。
 
 多份桌宠并存时指定 `-DesktopId`。默认只合计桌宠及其子进程，若 Runtime 独立启动，需用 `-RuntimeId` 加入同一套配置的服务。检查 `RuntimeProcesses`，为 0 的样本不能用于整套预算验收，短时管理命令也可能计入。显式指定的进程退出时停止。首个样本、进程更替或相隔超过两个采样周期时，CPU 留空。另记工作、空闲与休眠时段，避免把操作峰值计为空闲值。
 
