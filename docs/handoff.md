@@ -1,8 +1,8 @@
 # Maneki 小招 · 迭代交接
 
-2026-12-27 · Windows x64 · 候选包 `0.2.0-alpha.8`（`f86bc4b`） · dsh 插件 `0.4.4` · 本机试用
+2026-12-27 · Windows x64 · 候选包 `0.2.0-alpha.8`（`b4d0a65`） · dsh 插件 `0.4.4` · 本机试用
 
-先确认实际启动的桌宠、插件与 `release.json` 里的提交号。同版本的本地试用包可能来自不同提交。最新目录后缀为 `-dogfood-f86bc4b`，包含[续约内存优化](roadmap.md#续约时的-runtime-内存)和[气泡与视频切换优化](roadmap.md#气泡与视频切换)。`1c524bf` 与 `0144acc` 保留作长测对照。产品目标见[路线图](roadmap.md)，接口和权限见[架构](architecture.md)，提交规则见 [AGENTS.md](../AGENTS.md)。
+先确认实际启动的桌宠、插件与 `release.json` 里的提交号。同版本的本地试用包可能来自不同提交。最新目录后缀为 `-dogfood-b4d0a65`，包含[续约内存优化](roadmap.md#续约时的-runtime-内存)、[气泡与视频切换优化](roadmap.md#气泡与视频切换)和[同池多周期修正](roadmap.md#同池多周期)。`1c524bf` 与 `0144acc` 保留作长测对照。产品目标见[路线图](roadmap.md)，接口和权限见[架构](architecture.md)，提交规则见 [AGENTS.md](../AGENTS.md)。
 
 ## 从哪里继续
 
