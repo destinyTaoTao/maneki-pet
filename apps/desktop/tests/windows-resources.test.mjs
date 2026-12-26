@@ -38,6 +38,24 @@ describe("Windows 进程树长测", () => {
     expect(summarizeResources(csv(row(0), row(29.999)), 30, 30).complete).toBe(false);
   });
 
+  it("短尾样本不能同时补上缺失的整周期采样点", () => {
+    expect(summarizeResources(csv(row(0), row(30.5), row(75.5)), 75, 30)).toMatchObject({
+      complete: false, missed: 1,
+    });
+    expect(summarizeResources(csv(row(0), row(29.9), row(30.5), row(75.5)), 75, 30).complete).toBe(false);
+    expect(summarizeResources(csv(row(0), row(1.1)), 1, 30).complete).toBe(true);
+  });
+
+  it("标出全树峰值时的进程和未归类内存，不假定额外开销来自常驻进程", () => {
+    const probe = row(30.5, 320, 30).replace('"320"', '"480"');
+    const log = csv(row(0), probe, row(60, 305, 29));
+    const report = summarizeResources(log, 60, 30);
+    expect(report.peakSample).toEqual({
+      elapsedSeconds: 30.5, processes: 9, totalMiB: 480, desktopMiB: 15,
+      runtimeMiB: 30, webView2MiB: 275, otherMiB: 160,
+    });
+  });
+
   it("处理实际长测导出的 UTC 列和 24 小时末样本", () => {
     const log = ['"Utc",' + header, ...Array.from({ length: 2881 }, (_, i) =>
       '"' + new Date(i * 30000).toISOString() + '",' + row(30 * i))].join("\n");

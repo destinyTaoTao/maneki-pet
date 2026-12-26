@@ -70,6 +70,7 @@ export function summarizeResources(csv, duration = 86400, interval = 30) {
       !Number.isInteger(interval) || interval < 2 || interval > 3600) throw new Error("请确认目标秒数和采样间隔");
   const rows = parseSamples(csv);
   const elapsedSeconds = rows.at(-1).ElapsedSeconds;
+  const endSlot = Math.ceil(duration / interval);
   let missed = 0, maxGapSeconds = 0, lastSlot = 0, wallClockGaps = 0;
   const hours = new Map();
   for (const [i, row] of rows.entries()) {
@@ -82,7 +83,9 @@ export function summarizeResources(csv, duration = 86400, interval = 30) {
       }
     }
     // 采样器从起点对齐，越过整段的间隔绝不补齐。不能仅凭行数或最后时刻验收。
-    const slot = Math.floor(t / interval);
+    // 总时长不整除时，末样本与最后一个整周期分属两个时段。
+    const scheduled = Math.floor(t / interval);
+    const slot = t >= duration ? Math.max(endSlot, scheduled) : scheduled;
     missed += Math.max(0, slot - lastSlot - 1);
     lastSlot = slot;
     const endpoint = i === rows.length - 1 && t >= duration && t < duration + interval;
@@ -92,7 +95,13 @@ export function summarizeResources(csv, duration = 86400, interval = 30) {
   }
   const incompleteTreeSamples = rows.filter(r => !r.DesktopMiB || !r.WebView2MiB ||
     r.WebView2RendererMiB === 0 || !r.RuntimeProcesses || !r.RuntimeMiB).length;
+  const peak = rows.reduce((a, b) => b.TotalMiB > a.TotalMiB ? b : a);
   return {
+    peakSample: {
+      elapsedSeconds: peak.ElapsedSeconds, processes: peak.Processes, totalMiB: peak.TotalMiB,
+      desktopMiB: peak.DesktopMiB, runtimeMiB: peak.RuntimeMiB, webView2MiB: peak.WebView2MiB,
+      otherMiB: Math.max(0, round(peak.TotalMiB - peak.DesktopMiB - peak.RuntimeMiB - peak.WebView2MiB)),
+    },
     complete: elapsedSeconds >= duration && !missed && !wallClockGaps && !incompleteTreeSamples,
     elapsedSeconds, maxGapSeconds: round(maxGapSeconds), missed, wallClockGaps, incompleteTreeSamples,
     extraRuntimeSamples: rows.filter(r => r.RuntimeProcesses > 1).length,
