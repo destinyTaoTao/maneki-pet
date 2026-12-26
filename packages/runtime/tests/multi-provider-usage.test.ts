@@ -11,7 +11,7 @@ import {
   parseOpenRouterUsage,
 } from "../src/api-usage-providers.js";
 import { UsageConfigStore } from "../src/usage-config.js";
-import { startRuntime } from "../src/runtime.js";
+import { startFetchCompatibleRuntime } from "./fetch-compatible-runtime.js";
 
 const dirs: string[] = [];
 function tempDir() {
@@ -146,7 +146,7 @@ describe("官方多平台订阅额度解析与安全配置", () => {
 
   it("配置 PUT 和 DELETE 磁盘失败只返回固定 503，不回显文件路径或密钥", async () => {
     const dir = tempDir();
-    const runtime = await startRuntime({ configDir: dir, port: 0 });
+    const runtime = await startFetchCompatibleRuntime({ configDir: dir });
     try {
       const configure = (method: "PUT" | "DELETE") => fetch(`http://127.0.0.1:${runtime.port}/v1/usage/glm/config`, {
         method, headers: { authorization: `Bearer ${runtime.rootToken}`, "content-type": "application/json" },
@@ -340,9 +340,8 @@ describe("官方多平台订阅额度解析与安全配置", () => {
 
   it("Runtime HTTP 接口严格鉴权，支持 Antigravity 与多平台配置、刷新及删除清理", async () => {
     const dir = tempDir();
-    const runtime = await startRuntime({
+    const runtime = await startFetchCompatibleRuntime({
       configDir: dir,
-      port: 0,
       readAntigravityUsage: async () => ({
         plan: "Google AI Ultra",
         sourceTag: "agy CLI",
