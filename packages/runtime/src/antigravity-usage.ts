@@ -156,12 +156,27 @@ function formatGroupLabel(groupName: string | undefined, bucketId: string | unde
   return cleanText(cleaned, 32);
 }
 
-function collectBuckets(
-  items: unknown[],
-  groupName: string | undefined,
-  windows: AgentUsageWindow[],
-  seen: Set<string>,
-): void {
+function sourceId(raw: Record<string, unknown> | undefined): string | number | undefined {
+  if (raw) {
+    for (const value of [raw.id, raw.name, raw.title, raw.label]) {
+      if (typeof value === "string" && value.trim()) return value.trim();
+      if (typeof value === "number" && Number.isFinite(value)) return value;
+    }
+  }
+  return undefined;
+}
+
+interface QuotaPools {
+  windows: AgentUsageWindow[];
+  buckets: Map<ReturnType<typeof sourceId>, Set<string>>;
+  labels: Map<string, number>;
+}
+
+function collectBuckets(pools: QuotaPools, items: unknown[], group?: Record<string, unknown>): void {
+  const groupId = sourceId(group);
+  const groupName = group && cleanText(group.name ?? group.title ?? group.label ?? group.id, 36);
+  const seen = pools.buckets.get(groupId) ?? new Set<string>();
+  pools.buckets.set(groupId, seen);
   for (const item of items) {
     const raw = asRecord(item);
     if (!raw) continue;
@@ -169,19 +184,23 @@ function collectBuckets(
     if (usedPercent === undefined) continue;
     const durationMinutes = inferDurationMinutes(raw);
     const resetsAt = parseTimestamp(raw.reset_time ?? raw.resetTime ?? raw.resets_at ?? raw.resetsAt);
-    const bucketId = cleanText(raw.id ?? raw.label ?? raw.name, 48);
-    const pool = formatGroupLabel(groupName, bucketId);
-    const period = antigravityPeriodText(durationMinutes);
-    const label = pool && period ? `${pool} · ${period}` : pool ?? bucketId;
-    const key = `${label ?? ""}:${durationMinutes ?? "x"}:${resetsAt ?? "x"}`;
+    // 先按原始标识去重，避免同名或被截短的模型池丢掉最紧张的窗口。
+    const id = sourceId(raw);
+    const key = JSON.stringify([id, durationMinutes, resetsAt, id === undefined ? usedPercent : null]);
     if (seen.has(key)) continue;
     seen.add(key);
-    windows.push({
-      durationMinutes,
-      usedPercent,
-      resetsAt,
-      ...(label ? { label } : {}),
-    });
+
+    const bucketId = cleanText(raw.id ?? raw.label ?? raw.name, 48);
+    let pool = formatGroupLabel(groupName, bucketId);
+    const period = antigravityPeriodText(durationMinutes);
+    if (pool) {
+      const name = JSON.stringify([pool, period]);
+      const count = (pools.labels.get(name) ?? 0) + 1;
+      pools.labels.set(name, count);
+      if (count > 1) pool += ` (${count})`;
+    }
+    const label = pool && period ? `${pool} · ${period}` : pool ?? bucketId;
+    pools.windows.push({ durationMinutes, usedPercent, resetsAt, ...(label ? { label } : {}) });
   }
 }
 
@@ -195,25 +214,20 @@ export function parseAntigravityUsagePayload(value: unknown): AntigravityReadRes
     40,
   );
   const windows: AgentUsageWindow[] = [];
-  const seen = new Set<string>();
+  const pools: QuotaPools = { windows, buckets: new Map(), labels: new Map() };
 
   const groups = Array.isArray(data.groups) ? data.groups : Array.isArray(root.groups) ? root.groups : undefined;
   if (groups) {
     for (const entry of groups) {
       const group = asRecord(entry);
       if (!group) continue;
-      const groupName = cleanText(group.name ?? group.title ?? group.label ?? group.id, 36);
-      if (Array.isArray(group.buckets)) {
-        collectBuckets(group.buckets, groupName, windows, seen);
-      } else {
-        collectBuckets([group], groupName, windows, seen);
-      }
+      collectBuckets(pools, Array.isArray(group.buckets) ? group.buckets : [group], group);
     }
   }
 
   for (const candidate of [data.buckets, data.quotas, data.models, root.buckets, root.quotas]) {
     if (Array.isArray(candidate) && windows.length === 0) {
-      collectBuckets(candidate, undefined, windows, seen);
+      collectBuckets(pools, candidate);
     }
   }
 

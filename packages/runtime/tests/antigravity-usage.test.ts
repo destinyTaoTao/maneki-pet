@@ -77,6 +77,33 @@ describe("Antigravity 订阅额度读取与解析", () => {
     });
   });
 
+  it("相同显示名、时长和重置点下按原始组和桶去重，保留最低余量的模型池", () => {
+    const base = { id: "weekly", remaining_fraction: 0.6 };
+    const parsed = parseAntigravityUsagePayload({ groups: [
+      { id: "g1", name: "Gemini", buckets: [base, base] },
+      { id: "g2", name: "Gemini", buckets: [
+        { ...base, remaining_fraction: 0.08 },
+        { ...base, id: "secondary-weekly", remaining_fraction: 0.32 },
+      ] },
+      { id: "g1", name: "Gemini", buckets: [base] },
+    ] });
+    expect(parsed.windows).toEqual([
+      { durationMinutes: 10_080, usedPercent: 40, resetsAt: null, label: "Gemini · 每周" },
+      { durationMinutes: 10_080, usedPercent: 92, resetsAt: null, label: "Gemini (2) · 每周" },
+      { durationMinutes: 10_080, usedPercent: 68, resetsAt: null, label: "Gemini (3) · 每周" },
+    ]);
+  });
+
+  it("同名前缀超过展示上限时也保留独立窗口，不把额外标识放进显示名", () => {
+    const prefix = "gemini-" + "x".repeat(48);
+    const parsed = parseAntigravityUsagePayload({ buckets: ["A", "B", "A"].map((id, i) => ({
+      id: prefix + id, durationMinutes: 300, usedPercent: i === 1 ? 96 : 17, reset_time: 1_950_000_000,
+    })) });
+    expect(parsed.windows.map(w => [w.label, w.usedPercent])).toEqual([
+      ["Gemini · 5 小时", 17], ["Gemini (2) · 5 小时", 96],
+    ]);
+  });
+
   it("兼容 NDJSON 流式输出并忽略无效 JSON 行", () => {
     const raw = [
       "loading quota...",
