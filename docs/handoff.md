@@ -1,32 +1,32 @@
 # Maneki 小招 · 迭代交接
 
-2026-12-26 · Windows x64 · 桌面版 `0.2.0-alpha.6` · dsh 插件 `0.4.4` · 本机试用
+2026-12-26 · Windows x64 · 桌面版 `0.2.0-alpha.7` · dsh 插件 `0.4.4` · 本机试用
 
 先确认实际启动的桌宠、插件与 `release.json` 里的提交号。同版本的本地试用包可能来自不同提交。产品目标见[路线图](roadmap.md)，接口和权限见[架构](architecture.md)，提交规则见 [AGENTS.md](../AGENTS.md)。
 
 ## 从哪里继续
 
-**优先验证真实宿主落点和长期使用。** Windows 版已经接通从空看板接入、并行待答、分组定位、返回宿主到结束收起的流程。更多证据和边界见[本轮验证](roadmap.md#本轮验证)。
+**优先核对单窗菜单、真实宿主落点和长期使用。** 进度、额度、设置都在头顶菜单和托盘。没有观察数据时提示可选连接。旧版有独立窗口的资源和交互记录只作基线，当前验收见[快捷菜单](roadmap.md#020-alpha7--桌宠快捷菜单)。
 
-1. 使用两条同仓库 Codex 线程和另一同名项目的 dsh 提问。先答 dsh，再中断一条 Codex，再答另一条。分别通过待答气泡、键盘和快捷键返回，核对实际被激活的窗口与宿主内部会话。用看板上的实际组合键，主键被占时会尝试备用键。记录被系统拒绝、目标不确定和误入窗口三种结果。
+1. 使用两条同仓库 Codex 线程和另一同名项目的 dsh 提问。先答 dsh，再中断一条 Codex，再答另一条。分别通过待答气泡、键盘和快捷键返回，核对实际被激活的窗口与宿主内部会话。用进度菜单显示的实际组合键，主键被占时会尝试备用键。记录被系统拒绝、目标不确定和误入窗口三种结果。
 2. 用干净 Windows 用户配置验证人工接入 3 分钟目标。从启动安装程序开始计时，包含结束页、宿主信任和首条待答。升级时先退出旧版并备份数据，在同一用户目录验证恢复，分别检查登录启动和卸载后的数据。
-3. 对照固定角色与状态下纯空闲和每批 6 次看板操作，收起后持续量测。分别跑 24 和 72 小时，覆盖跨屏 DPI、全屏、物理睡眠与唤醒。登录态与真实配额告急保留给明确授权的日常环境。
+3. 对照固定角色与状态下纯空闲和每批 6 次菜单操作，收起后持续量测。分别跑 24 和 72 小时，覆盖跨屏 DPI、全屏、物理睡眠与唤醒。登录态与真实配额告急保留给明确授权的日常环境。
 
 ## 现有实现与入口
 
 | 范围 | 从这里开始 | 需要保持的行为 |
 | --- | --- | --- |
-| 桌宠、星弧罗盘与设置 | [main.ts](../apps/desktop/src/main.ts)、[面板](../apps/desktop/src/assistant-panel.ts)、[独立窗样式](../apps/desktop/src/assistant-window.css)、[回退样式](../apps/desktop/src/pet-settings.css) | 桌宠右键展开 5 枚星弧罗盘圆章；Windows [独立看板](../apps/desktop/src/panel-window.ts)按需创建，提供守夜/用量/设置三栏，设置采用单层 4 分段（形象/动作/日常/连接）与触感胶囊，桌面壳不再暴露个人待办与快捷指令输入框。 |
+| 桌宠与快捷菜单 | [主入口](../apps/desktop/src/main.ts)、[菜单](../apps/desktop/src/pet-menu.ts)、[二级操作](../apps/desktop/src/assistant-panel.ts)、[菜单样式](../apps/desktop/src/assistant.css)、[设置样式](../apps/desktop/src/pet-settings.css) | 右键或 Shift+F10 展开五项。设置首页换角色和开关，按需进入动作、日常、连接。主窗独占播放器和事件订阅，收起中止读取，已提交的写入可完成。 |
 | 头顶概览 | [概览](../apps/desktop/src/session-overview.ts)、[排序与同名区分](../apps/desktop/src/session-board.ts)、[样式](../apps/desktop/src/style.css) | 复用现有助手快照，不另起轮询。计数覆盖整份快照，前两项只列在线待答或进行中。连续忙碌时长从本地观察算起。 |
-| 窗口与鼠标 | [布局请求](../apps/desktop/src/assistant-layout.ts)、[原生锚点](../apps/desktop/src-tauri/src/window_layout.rs)、[轮廓采样](../apps/desktop/src/pet-interaction.ts)、[命中判断](../apps/desktop/src-tauri/src/interaction.rs) | 桌宠 300×360。Windows 副窗初始 520×648，最小 420×480。单窗回退保留紧凑 480×400、完整 760×640。靠边避让，拖动优先。只登记可见控件，保留透明间隙穿透，原生上限 20 个区域。 |
+| 窗口与鼠标 | [拖动](../apps/desktop/src/window-drag.ts)、[游走恢复](../apps/desktop/src/desktop-motion.ts)、[轮廓采样](../apps/desktop/src/pet-interaction.ts)、[命中判断](../apps/desktop/src-tauri/src/interaction.rs) | 主窗 300×360，二级菜单最大 278×206，不增开 WebView。只登记可见控件，透明间隙穿透。检查手动落点、靠边探头恢复、托盘和全局快捷键恢复交互。 |
 | 动作与音乐 | [角色节奏](../apps/desktop/src/pet-behavior.ts)、[播放器](../apps/desktop/src/player.ts)、[预览](../apps/desktop/src/pet-motion.ts)、[音乐联动](../apps/desktop/src/music-dance.ts) | 星夜小招、桃桃猴、青团龙在空闲约 95、70、85 秒后的片尾回应。当地 23 时至次日 7 时间隔加倍。预览 3 秒，音乐默认关闭。 |
 | 自由漫游 | [路线](../apps/desktop/src/roam.ts)、[移动调度](../apps/desktop/src/desktop-motion.ts)、[原画与构建](../apps/desktop/scripts/build-roaming.mjs) | Windows 手动开启，动作和日常两处设置同步。步态首帧就绪再移动，朝向和点击轮廓一致。点播只在原地播放。 |
 | 观察和返回 | [Runtime 聚合](../packages/runtime/src/session-observations.ts)、[看板排序](../apps/desktop/src/session-board.ts)、[等待通知](../apps/desktop/src/waiting-notices.ts)、[定位](../apps/desktop/src/session-return.ts) | 区分来源、宿主和会话。Codex 优先使用可验证的线程入口。其他情况按[本机线索](../apps/desktop/src-tauri/src/session_return.rs)定位，断连后清掉进程提示，存在歧义时回看板或复制定位。 |
 | 宿主接入 | [CLI 接入](../packages/cli/src/setup.ts)、[Hook](../packages/cli/src/hooks.ts)、[dsh 插件](../apps/dsh-plugin/src/index.ts)、[适配器](../packages/adapters/dsh/src/dsh-adapter.ts) | Codex 首次默认 7 个命令 Hook，需在宿主审阅信任。dsh 只看主会话，按标识合并并行等待。发现本机命令不代表已接入。 |
 | 日常与游走 | [计时](../apps/desktop/src/daily-companion.ts)、[游走](../apps/desktop/src/desktop-motion.ts)、[天气](../packages/runtime/src/weather.ts) | 游走、天气、晨报、久坐和报时独立控制。测试长间隔、校时与城市跨日，勿扰与高优先级事件让主动展示暂停。 |
-| 多平台用量 | [Antigravity 读取](../packages/runtime/src/antigravity-usage.ts)、[API 平台读取](../packages/runtime/src/api-usage-providers.ts)、[速览](../apps/desktop/src/usage-summary.ts)、[用量面板](../apps/desktop/src/usage-panel.ts)、[圆形余量卡片](../apps/desktop/src/usage-card.ts)、[低余量提示](../apps/desktop/src/usage-alerts.ts) | 支持 3 个本机来源（Codex、Claude Code 状态栏、Antigravity `agy usage --json`）与 4 个可选官方 API 平台（Kimi Code、智谱 GLM/Z.ai、DeepSeek、OpenRouter），密钥仅存 Runtime `0o600` 文件；dsh 不推算百分比。 |
+| 多平台用量 | [Codex 读取](../packages/runtime/src/codex-usage.ts)、[速览](../apps/desktop/src/usage-summary.ts)、[管理](../apps/desktop/src/usage-panel.ts)、[详情](../apps/desktop/src/usage-card.ts)、[低余量提示](../apps/desktop/src/usage-alerts.ts) | 三个本机来源和四个可选 API 平台。速览按来源先选余量最少的有效窗口，带 ⇄ 的行切换周期，套餐仅展示来源返回值。配置失败、缺失和读取过期分开处理。 |
 
-**dsh 更新要点。** 先确认实际使用的 profile 和已装插件版本。安装桌宠不会自动更新旧插件。Desktop 的保留配置要用桌面版自带入口管理，见[安装说明](../apps/dsh-plugin/README.md)。`/maneki status` 只说明后台状态，是否收到会话要看守夜页实际记录。
+**dsh 更新要点。** 先确认实际使用的 profile 和已装插件版本。安装桌宠不会自动更新旧插件。Desktop 的保留配置要用桌面版自带入口管理，见[安装说明](../apps/dsh-plugin/README.md)。`/maneki status` 只说明后台状态，是否收到会话要看「进度」里的实际记录。
 
 ## alpha.6 日用可靠性
 
@@ -62,6 +62,8 @@ corepack pnpm --filter @maneki-pet/desktop tauri build --no-bundle
 cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --lib --release
 ```
 
+Windows 隔离安装复测用 `pnpm acceptance:windows prepare --headless`，确认测试后台独占本机 18100 端口。用 `node scripts/acceptance-watchdog-frames.mjs` 测首帧，加 `--dsh` 测待答，加 `--panel` 测单窗菜单与合成额度，加 `--menu` 测短时资源。最后才运行 `--first-menu`，它会结束已核对身份的测试后台，在独立空配置核对首次配对。用 `pnpm acceptance:windows finish` 完成卸载。不要在日常环境替换 Agent 配置。
+
 桌宠已启动并稳定后，用 [Windows 资源采样脚本](../scripts/measure-windows-resources.ps1) 做长测。默认只输出一次。下例间隔约 30 秒，连续一天，输出到临时目录的新文件。脚本不启动、修改或关闭桌宠。
 
 ```powershell
@@ -72,4 +74,4 @@ $out = Join-Path $env:TEMP ("maneki-24h-{0}.csv" -f (Get-Date -Format yyyyMMdd-H
 
 多份桌宠并存时指定 `-DesktopId`。默认只合计桌宠及其子进程，若 Runtime 独立启动，需用 `-RuntimeId` 加入同一套配置的服务。检查 `RuntimeProcesses`，为 0 的样本不能用于整套预算验收，短时管理命令也可能计入。显式指定的进程退出时停止。首个样本、进程更替或相隔超过两个采样周期时，CPU 留空。另记工作、空闲与休眠时段，避免把操作峰值计为空闲值。
 
-动到布局时优先复测 `assistant-layout.test.ts`、`assistant-panel.test.ts`、`pet-interaction.test.ts`，再看真实窗口。修改宿主接入时用独立配置和合成事件，勿把机器路径、会话内容、令牌、数据库或验收日志写进仓库。变更协议时先更新[架构](architecture.md)，按当次授权处理提交。后续推送、安装覆盖和真实宿主配置变更需要对应授权。
+动到布局时优先复测 `pet-menu.test.ts`、`assistant-panel.test.ts`、`pet-interaction.test.ts`，再看真实窗口。修改宿主接入时用独立配置和合成事件，勿把机器路径、会话内容、令牌、数据库或验收日志写进仓库。变更协议时先更新[架构](architecture.md)，按当次授权处理提交。后续推送、安装覆盖和真实宿主配置变更需要对应授权。
