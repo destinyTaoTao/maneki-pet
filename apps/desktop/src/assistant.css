@@ -304,6 +304,20 @@
 .session-return-hint:empty { display: none; }
 .session-actions { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .session-actions button { margin: 0; }
+.reminder-history {
+  margin: 4px 0 12px;
+  padding: 0 12px;
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  background: var(--field);
+}
+.reminder-history summary { cursor: pointer; padding: 9px 0; color: var(--accent); font-weight: 600; }
+.reminder-history ol { margin: 0; padding: 0; list-style: none; }
+.reminder-history li { padding: 10px 0; border-top: 1px solid var(--rule); overflow-wrap: anywhere; }
+.reminder-history p { margin: 0 0 4px; white-space: pre-wrap; }
+.reminder-history small { display: block; color: var(--muted); }
+.reminder-history li[data-status="failed"] small { font-weight: 600; color: inherit; }
+.reminder-history button { margin: 6px 0; }
 .session-toolbar {
   display: flex;
   flex-wrap: wrap;

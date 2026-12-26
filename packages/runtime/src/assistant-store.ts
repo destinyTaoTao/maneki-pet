@@ -15,6 +15,12 @@ import { CompanionReferences } from "./companion-references.js";
 import { AssistantError, defaultAssistantSettings } from "./assistant-settings.js";
 
 export const MAX_AGENT_REMINDERS_PER_HOUR = 30;
+const MAX_ACTIVE_REMINDERS = 200;
+const MAX_REMINDER_HISTORY = 200;
+const REMINDER_COLUMNS = "id,todo_id AS todoId,message,remind_at AS remindAt,time_zone AS timeZone,status,attempts,code,version,seen_at AS seenAt";
+// 先沿现有 (status, remind_at) 索引各取一页，避免看板每次刷新时排序全部历史。
+const HISTORY_PAGE = `SELECT * FROM (SELECT ${REMINDER_COLUMNS} FROM assistant_reminders
+  WHERE status=? ORDER BY remind_at DESC,id LIMIT ?)`;
 
 interface AgentReminderRow extends AgentReminderSummary {
   status: PersonalReminder["status"];
@@ -231,14 +237,36 @@ export class AssistantStore {
     this.db.prepare("DELETE FROM assistant_todos WHERE id=?").run(id);
   }
   reminders(): PersonalReminder[] {
-    return this.db
-      .prepare(
-        "SELECT id,todo_id AS todoId,message,remind_at AS remindAt,time_zone AS timeZone,status,attempts,code,version,seen_at AS seenAt FROM assistant_reminders ORDER BY remind_at,id LIMIT 200",
-      )
-      .all() as unknown as PersonalReminder[];
+    const active = this.db.prepare(`SELECT ${REMINDER_COLUMNS} FROM assistant_reminders
+      WHERE status IN ('pending','sending') ORDER BY remind_at,id`).all() as unknown as PersonalReminder[];
+    // 重试/补投的原定时间可能很早，不能让最近一批被历史上限切断。只保留 ID，正文仍取当前行。
+    const ids = this.get("lastReminderBatch") ?? "[]";
+    const latest = (this.db.prepare(`SELECT ${REMINDER_COLUMNS} FROM assistant_reminders
+      WHERE id IN (SELECT value FROM json_each(CASE WHEN json_valid(?) THEN ? ELSE '[]' END) LIMIT ?)
+      ORDER BY remind_at,id`).all(ids, ids, MAX_REMINDER_HISTORY) as unknown as PersonalReminder[])
+      .filter(row => row.status === "accepted" || row.status === "failed");
+    const pinned = new Set(latest.map(row => row.id));
+    const limit = MAX_REMINDER_HISTORY;
+    const history = this.db.prepare(`${HISTORY_PAGE} UNION ALL ${HISTORY_PAGE} UNION ALL ${HISTORY_PAGE}
+      ORDER BY remindAt DESC,id LIMIT ?`).all("accepted", limit, "failed", limit, "cancelled", limit, limit) as unknown as PersonalReminder[];
+    return [
+      ...active,
+      ...latest.map(row => ({ ...row, latestDelivery: true as const })),
+      ...history.filter(row => !pinned.has(row.id)).slice(0, MAX_REMINDER_HISTORY - latest.length),
+    ];
+  }
+  requireReminderSlot(): void {
+    const { count } = this.db.prepare(
+      "SELECT count(*) AS count FROM assistant_reminders WHERE status IN ('pending','sending')",
+    ).get() as { count: number };
+    if (count >= MAX_ACTIVE_REMINDERS) throw new AssistantError(409, "reminder_limit");
+  }
+  hasReminderForTodo(todoId: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM assistant_reminders WHERE todo_id=?").get(todoId);
   }
   reminder(id: string): PersonalReminder | undefined {
-    return this.reminders().find((item) => item.id === id);
+    return this.db.prepare(`SELECT ${REMINDER_COLUMNS} FROM assistant_reminders WHERE id=?`)
+      .get(id) as unknown as PersonalReminder | undefined;
   }
   private agentReminderRows(creatorId: string, id?: string): Iterable<AgentReminderRow> {
     // 先用 mutation 主键前缀限定来源，再用回执中的 UUID 与提醒主键关联。
@@ -314,10 +342,12 @@ export class AssistantStore {
         .get() as { time: number | null }
     ).time;
   }
+  pendingReminders(until = Number.MAX_SAFE_INTEGER): PersonalReminder[] {
+    return this.db.prepare(`SELECT ${REMINDER_COLUMNS} FROM assistant_reminders
+      WHERE status='pending' AND remind_at<=? ORDER BY remind_at,id`).all(until) as unknown as PersonalReminder[];
+  }
   due(now: number): PersonalReminder[] {
-    return this.reminders().filter(
-      (r) => r.status === "pending" && r.remindAt <= now,
-    );
+    return this.pendingReminders(now);
   }
   deliveryId(id: string): string | null {
     return (

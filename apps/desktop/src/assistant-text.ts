@@ -13,6 +13,15 @@ export const assistantText = {
   companionSnoozedUntil: "暂停至",
 
   sessions: "守夜",
+  reminderHistory: (total: number, failed: number) =>
+    `提醒记录 · ${total} 项${failed ? ` · ${failed} 项失败` : ""}`,
+  reminderAccepted: "系统已受理",
+  reminderBlocked: "系统通知已关闭，请先开启通知",
+  reminderFailed: "投递失败",
+  reminderMeta: (status: string, at: string, zone: string, latest: boolean) =>
+    `${latest ? "最近一批 · " : ""}${status} · 原定 ${at}（${zone}）`,
+  reminderRetry: "重新投递",
+  reminderMore: "查看更多记录",
   groupLabel: "会话分组",
   sessionHotkey: { primary: "Ctrl+Alt+M", alternate: "Ctrl+Alt+Shift+M", unavailable: "快捷键不可用" },
   sessionHotkeyHint: "优先回到最新待答，没有待答时切回进行中的会话",
@@ -135,6 +144,9 @@ export const assistantText = {
     settings_invalid: "本机设置无法读取。",
     settings_version_conflict: "设置已变化，请重新读取后再试。",
     version_conflict: "此条目已修改，请重新读取后再试。",
+    reminder_limit: "已有 200 项提醒待投递，请稍后重试。",
+    reminder_not_failed: "提醒状态已变化，请重新读取后再试。",
+    todo_unavailable: "关联待办已完成或已移除，无法重新投递。",
     companion_display_busy: "轻陪伴正在连接，请稍后再试。",
     companion_display_not_shown: "这句未能显示，请重试。",
     companion_state_unavailable: "轻陪伴暂不可用。",

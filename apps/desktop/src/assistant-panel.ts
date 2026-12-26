@@ -19,6 +19,7 @@ import { button, el, syncChildren } from "./panel-elements.js";
 import type { MotionPreference } from "./desktop-motion.js";
 import { hasDesktopScene } from "./desktop-scene.js";
 import { createRoutinePanel } from "./routine-panel.js";
+import { createReminderHistory } from "./reminder-history.js";
 import { routineText } from "./routine-text.js";
 import { createHostConnections } from "./host-connections.js";
 import { createUsagePanel } from "./usage-panel.js";
@@ -284,7 +285,9 @@ export function createAssistantPanel(
   }
   emptyBoard.append(el("h2", t.noSessions), el("p", t.startWatching), firstHost, hostPills);
   const sessionList = el("div");
-  views.get("sessions")!.append(sessionToolbar, sessionList, emptyBoard);
+  const reminderHistory = createReminderHistory((id, version) =>
+    perform(() => mutate({ action: "reminder.retry", id, version })));
+  views.get("sessions")!.append(sessionToolbar, reminderHistory.root, sessionList, emptyBoard);
 
   function showConnections(): void {
     selectTab("settings");
@@ -896,6 +899,7 @@ export function createAssistantPanel(
   function invalidateSessions(): void {
     cancelRefresh();
     unavailable = true;
+    reminderHistory.update([]);
     hosts.updateSources([]);
     renderSessions();
   }
@@ -932,6 +936,7 @@ export function createAssistantPanel(
         if (request.again) continue;
         unavailable = false;
         snapshot = next;
+        reminderHistory.update(next.reminders ?? []);
         // 气泡有时只带会话 ID，在首次有效快照锁定轮次。之后同一会话再次提问也不沿用旧定位。
         if (selectedWait && !selectionEnded) {
           const current = findCurrentSession(next.observations ?? [], selectedWait);
@@ -1059,12 +1064,14 @@ export function createAssistantPanel(
       sessionControls.clear();
       otherSessions = undefined;
       sessionList.replaceChildren();
+      reminderHistory.update([]);
       partners.replaceChildren();
       hosts.resetView();
     },
     dispose(): void {
       routine.hide();
       cancelRefresh();
+      reminderHistory.update([]);
       pet?.stopPreview();
       hosts.dispose();
       usage.hide();

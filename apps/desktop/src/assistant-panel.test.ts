@@ -1484,6 +1484,43 @@ it("面板只提供守夜、用量与设置，不再挂载个人待办提醒表�
   } finally { panel.dispose(); }
 });
 
+it("守夜提醒记录默认折叠，逐条显示合并通知、区分受理和失败，只有主动重试才提交带版本的操作", async () => {
+  const { host, panel } = setup();
+  const reminders = Array.from({ length: 6 }, (_, i) => ({
+    id: "id-" + i, version: 3, remindAt: 1_800_000_000_000, timeZone: "Asia/Shanghai", latestDelivery: true,
+    status: "accepted", message: "<em>提醒 " + i + "</em>",
+  }));
+  call.mockResolvedValue({ ...snapshot, reminders: [
+    ...reminders,
+    { ...reminders[0], id: "failed", latestDelivery: false, message: "失败记录", status: "failed", code: "notifications_blocked" },
+    { ...reminders[0], id: "later", latestDelivery: false, message: "尚未发送", status: "pending" },
+  ] });
+  try {
+    await panel.open("sessions");
+    const history = host.all().find(n => n.className === "reminder-history")!;
+    expect(history?.hidden).toBe(false);
+    expect(history.firstElementChild?.textContent).toContain("提醒记录");
+    expect(history.all().some(n => n.textContent.includes("<em>"))).toBe(false);
+    Object.assign(history, { open: true });
+    history.dispatchEvent(new Event("toggle"));
+    const lines = history.all().map(n => n.textContent);
+    expect(lines).toContain("<em>提醒 5</em>");
+    expect(lines).not.toContain("尚未发送");
+    expect(lines.join(" ")).toContain("系统已受理");
+    expect(lines.join(" ")).toContain("系统通知已关闭");
+    const retry = history.all().filter(n => n.textContent === "重新投递");
+    expect(retry).toHaveLength(1);
+    expect(call.mock.calls.some(([, path]) => path === "/mutations")).toBe(false);
+    retry[0]!.dispatchEvent(new Event("click"));
+    await panel.waitIdle();
+    expect(call).toHaveBeenCalledWith("local-token", "/mutations", {
+      requestId: expect.any(String), action: "reminder.retry", id: "failed", version: 3,
+    });
+    panel.close();
+    expect(history.all().some(n => n.textContent.includes("<em>"))).toBe(false);
+  } finally { panel.dispose(); }
+});
+
 it("收起时等待已提交的偏好操作结束后再完成 waitIdle", async () => {
   const { host, panel } = setup();
   const pending = pendingResult();

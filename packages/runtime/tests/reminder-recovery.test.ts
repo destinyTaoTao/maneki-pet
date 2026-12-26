@@ -46,6 +46,36 @@ function setup() {
     });
   return { runtime, store, notify, scheduler, events, seed };
 }
+it("超过 200 条旧记录仍投递全部新到期项，通知指向守夜记录，延后重试的旧批次也完整可查", async () => {
+  const { store, scheduler, notify, seed } = setup();
+  store.transaction(() => {
+    for (let i = 0; i < 210; i++) {
+      const id = "history-" + i;
+      seed(id, Date.now() - 1000);
+      store.claim(id, "old");
+      store.finishDelivery(id, "accepted", null);
+    }
+    for (let i = 0; i < 6; i++) seed("new-" + i);
+  });
+  scheduler.wake();
+  await vi.advanceTimersByTimeAsync(5);
+  expect(notify).toHaveBeenCalledOnce();
+  expect(notify.mock.calls[0]![0].title).toContain("6 项 · 守夜 → 提醒记录");
+  expect(notify.mock.calls[0]![0].body).toContain("另有 2 项，请到「守夜 → 提醒记录」查看");
+  expect(store.nextDue()).toBeNull();
+  expect(store.reminders().filter(r => r.latestDelivery).map(r => r.id)).toEqual(
+    Array.from({ length: 6 }, (_, i) => "new-" + i),
+  );
+  seed("overdue", Date.now() - 5_000);
+  notify.mockResolvedValueOnce({ status: "failed", code: "notifications_blocked" });
+  scheduler.wake();
+  await vi.advanceTimersByTimeAsync(5);
+  expect(store.reminders()).toHaveLength(200);
+  expect(store.reminders().filter(r => r.latestDelivery)).toMatchObject([{ id: "overdue", status: "failed" }]);
+  expect(store.reminder("history-0")?.status).toBe("accepted");
+  expect(notify).toHaveBeenCalledTimes(2);
+});
+
 it("持续存储故障退避 30 秒，wake 洪泛和到期记录不会导致 1ms 空转", async () => {
   const { store, scheduler, notify, seed } = setup();
   seed("one");

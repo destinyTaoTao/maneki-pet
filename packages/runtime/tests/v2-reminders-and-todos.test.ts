@@ -25,6 +25,38 @@ async function makeRuntime() {
 }
 
 describe("Maneki v2 提醒、重复调度与确定性快捷指令", () => {
+  it("活动提醒独立计数，历史不阻塞创建，满员时发送中占用名额且失败重试不能绕过上限", async () => {
+    const { rt } = await makeRuntime();
+    const db = rt.store.assistantStore();
+    const now = Date.now();
+    const seed = (id: string, status: "accepted" | "failed" | "cancelled" | "sending" | "pending", remindAt: number) =>
+      db.saveReminder({ id, status, remindAt, message: id, timeZone: "Asia/Shanghai", version: 1, todoId: null,
+        code: null, attempts: status === "pending" ? 0 : 1 });
+    db.transaction(() => {
+      seed("failed", "failed", now - 500);
+      for (let i = 1; i <= 200; i++) seed("history-" + i, i % 2 ? "accepted" : "cancelled", now - i);
+    });
+    const create = { requestId: "first", message: "新提醒", afterSeconds: 3600 };
+    const receipt = rt.assistant.createAgentReminder("agent", create);
+    expect(rt.assistant.listAgentReminders("agent").reminders).toMatchObject([{ reminderId: receipt.reminderId }]);
+    db.transaction(() => {
+      for (let i = 1; i <= 198; i++) seed("active-" + i, "pending", now + 60_000);
+      seed("sending", "sending", now);
+    });
+    const snapshot = rt.assistant.snapshot().reminders;
+    expect(snapshot).toHaveLength(400);
+    expect(snapshot.filter(r => r.status === "pending" || r.status === "sending")).toHaveLength(200);
+    expect(snapshot.some(r => r.id === "failed")).toBe(false);
+    expect(rt.assistant.createAgentReminder("agent", create)).toEqual(receipt);
+    expect(() => rt.assistant.createAgentReminder("agent", { ...create, requestId: "second" })).toThrow("reminder_limit");
+    const retry = { requestId: "retry", action: "reminder.retry", id: "failed", version: 1 };
+    expect(() => rt.assistant.mutation("desktop", retry)).toThrow("reminder_limit");
+    db.finishDelivery("sending", "accepted", null);
+    expect(rt.assistant.mutation("desktop", retry)).toEqual({ reminderId: "failed", retried: true });
+    expect(rt.assistant.mutation("desktop", retry)).toEqual({ reminderId: "failed", retried: true });
+    expect(db.reminder("failed")).toMatchObject({ version: 2, status: "pending" });
+  });
+
   it("无 LLM 确定性快捷指令可创建待办/提醒并查询跨宿主会话进度", async () => {
     const { rt, base } = await makeRuntime();
     const call = (path: string, body?: unknown) =>

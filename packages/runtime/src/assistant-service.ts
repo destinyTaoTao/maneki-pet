@@ -269,7 +269,7 @@ export class AssistantService {
             .map((item) => `- [${item.completed ? "x" : " "}] ${item.title}${item.dueDate ? `（${item.dueDate}）` : ""}`)
             .join("\n");
         }
-        const reminders = this.store.reminders().filter((item) => item.status === "pending");
+        const reminders = this.store.pendingReminders();
         if (!reminders.length) return "当前没有待触发的提醒。";
         return reminders
           .slice(0, 15)
@@ -302,7 +302,7 @@ export class AssistantService {
         return `已删除待办：「${target.title}」。`;
       }
       case "reminder.cancel": {
-        const matches = this.store.reminders().filter((item) => item.status === "pending" && item.message.includes(intent.title));
+        const matches = this.store.pendingReminders().filter((item) => item.message.includes(intent.title));
         if (matches.length !== 1) return matches.length ? "找到多条同名提醒，请在面板里确认取消。" : "未找到对应的待触发提醒。";
         const target = matches[0]!;
         this.applyMutation(client, {
@@ -625,18 +625,19 @@ export class AssistantService {
             const todo = this.store.todo(current!.todoId);
             if (!todo || todo.completed) throw new AssistantError(409, "todo_unavailable");
           }
+          this.store.requireReminderSlot();
           this.store.retryReminder(current!.id);
           out = { reminderId: current!.id, retried: true };
         } else {
           if (current && current.status !== "pending") throw new AssistantError(409, "reminder_not_pending");
           const now = this.now();
           if (afterSeconds !== undefined) this.store.consumeAgentReminderQuota("creation", client, now);
-          if (creating && this.store.reminders().length >= 200) throw new AssistantError(409, "reminder_limit");
+          if (creating) this.store.requireReminderSlot();
           const todoId = current?.todoId ?? (raw.todoId ? String(raw.todoId) : null);
           if (todoId) {
             const todo = this.store.todo(todoId);
             if (!todo || todo.completed) throw new AssistantError(409, "todo_unavailable");
-            if (creating && this.store.reminders().some((r) => r.todoId === todoId)) {
+            if (creating && this.store.hasReminderForTodo(todoId)) {
               throw new AssistantError(409, "reminder_already_linked");
             }
           }

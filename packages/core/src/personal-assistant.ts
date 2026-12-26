@@ -19,6 +19,8 @@ export interface PersonalReminder {
   code: string | null;
   version: number;
   seenAt?: number | null;
+  /** 桌面快照中最近一次单次通知已结算的批次。 */
+  latestDelivery?: true;
 }
 export interface SystemNotifier {
   notify(input: {

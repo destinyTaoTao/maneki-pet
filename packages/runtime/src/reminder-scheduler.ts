@@ -114,12 +114,13 @@ export class ReminderScheduler {
         .map((item) => this.body(item))
         .join("\n") +
       (claimed.length > 4
-        ? `\n另有 ${claimed.length - 4} 项，请打开助手查看`
+        ? `\n另有 ${claimed.length - 4} 项，请到「守夜 → 提醒记录」查看`
         : "");
     const result = await this.notify(id, claimed.length, body);
     this.store.transaction(() => {
       for (const item of claimed)
         this.store.finishDelivery(item.id, result.status, result.code ?? null);
+      this.store.set("lastReminderBatch", JSON.stringify(claimed.map(item => item.id)));
     });
     if (this.stopped) return;
     this.publish(id, body, result.status);
@@ -132,7 +133,7 @@ export class ReminderScheduler {
     try {
       return await this.notifier.notify({
         id,
-        title: count === 1 ? "小招提醒" : `小招提醒 · ${count} 项`,
+        title: count === 1 ? "小招提醒" : `小招提醒 · ${count} 项 · 守夜 → 提醒记录`,
         body,
       });
     } catch {
