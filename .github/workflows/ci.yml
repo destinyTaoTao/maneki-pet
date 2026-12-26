@@ -31,8 +31,12 @@ jobs:
       - run: corepack pnpm install --frozen-lockfile
       - run: corepack pnpm -r build
       - run: corepack pnpm -r typecheck
-      # 桌面 FFmpeg 编码与 Runtime 真实进程测试分开运行，保留各包内部并行度和原始超时。
+      # Windows 跑批时，多个文件会同时启动真实 Node、Git Bash 和 FFmpeg。
+      # 只限制跨文件并行度；同一测试内的并发连接、超时和断言保持不变。
       - run: corepack pnpm -r --workspace-concurrency=1 test
+        env:
+          VITEST_MIN_FORKS: '1'
+          VITEST_MAX_FORKS: '1'
       - run: corepack pnpm --filter @maneki-pet/desktop generate:icons
       - run: node packages/runtime/scripts/build-runtime-bundle.mjs
       - run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml

@@ -13,15 +13,18 @@ const cli = join(import.meta.dirname, "../dist/cli.js");
 const dirs: string[] = [];
 const runtimes: StartedRuntime[] = [];
 function directory() { const dir = mkdtempSync(join(tmpdir(), "maneki-manager-")); dirs.push(dir); return dir; }
+// 失败时只报告安全的错误码，不打印可能含凭证的管理命令输出。
+function managementErrorCode(stdout?: string): string {
+  try {
+    const value = JSON.parse(stdout ?? "") as { error?: unknown };
+    if (typeof value.error === "string" && /^[a-z_]+$/.test(value.error)) return value.error;
+  } catch {}
+  return "unknown";
+}
+
 function manage(dir: string, port: number, action: string, client = "web") {
   return exec(process.execPath, [cli, "--config-dir", dir, "--port", String(port), "--assistant-manager", action, "--client", client], { timeout: 25_000 }).catch((error: Error & { stdout?: string }) => {
-    // 子进程默认错误只展示 stderr；补充安全错误码，不输出可能含凭证的 stdout。
-    let code = "unknown";
-    try {
-      const value = JSON.parse(error.stdout ?? "") as { error?: unknown };
-      if (typeof value.error === "string" && /^[a-z_]+$/.test(value.error)) code = value.error;
-    } catch {}
-    error.message += `\nManagement failure code: ${code}`;
+    error.message += `\nManagement failure code: ${managementErrorCode(error.stdout)}`;
     throw error;
   });
 }
@@ -64,7 +67,8 @@ it("无窗口按需启动、并发复用、管理调用退出后后台仍在，�
     expect(JSON.parse((await manage(dir, port, "status")).stdout)).toEqual({ state: "stopped" });
     expect(existsSync(join(dir, "runtime.db"))).toBe(false);
     const results = await Promise.allSettled([manage(dir, port, "connect"), manage(dir, port, "connect", "work")]);
-    expect(results.every((r) => r.status === "rejected" && r.reason.stdout === '{"error":"pairing_required"}')).toBe(true);
+    const codes = results.map((r) => r.status === "rejected" ? managementErrorCode(r.reason.stdout) : "unexpected_success");
+    expect(results.every((r) => r.status === "rejected" && r.reason.stdout === '{"error":"pairing_required"}'), codes.join(", ")).toBe(true);
     const holder = readFileSync(join(dir, "runtime.lock"), "utf8");
     const first = await manage(dir, port, "pair");
     expect(JSON.parse(first.stdout).state).toBe("ready");
