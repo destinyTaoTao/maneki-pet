@@ -69,10 +69,10 @@ export async function verifyInstalledDsh({ meta, lab, appdata, evidence, cdp, op
             }
             board = await openBoard();
             proof.waiting = await visibleCard(id, "waiting_input");
+            await codexObserver.reportSession({ ...codex, phase: "waiting_input" });
+            codexReported = true;
             if (!quiet) {
               assert.equal(proof.waiting.selected, true, "dsh waiting bubble selects the corresponding session");
-              await codexObserver.reportSession({ ...codex, phase: "waiting_input" });
-              codexReported = true;
               await until(async () => {
                 const { waiting } = await briefing();
                 return [id, codex.sessionId].every(sessionId => waiting.some(row => row.sessionId === sessionId));
@@ -93,6 +93,21 @@ export async function verifyInstalledDsh({ meta, lab, appdata, evidence, cdp, op
               assert.equal(proof.parallel.codex.selected, false);
               assert.equal(proof.parallel.dsh.project, basename(evidence) + "/" + projectName);
               assert.equal(proof.parallel.codex.project, codex.projectParent + "/" + projectName);
+            } else {
+              // 从菜单进入不会锁定气泡目标。先确认最新的 Codex，仍未处理的 dsh 应升到首位。
+              await visibleCard(codex.sessionId, "waiting_input", "Codex", "available");
+              const order = () => board.evaluate(`[...document.querySelectorAll('#watchdog-panel article[data-phase="waiting_input"]')]
+                .map(card => card.querySelector('.session-host').textContent)`);
+              const before = await order();
+              assert.deepEqual(before, ["Codex", "dsh"]);
+              await visibleCard(codex.sessionId, "waiting_input", "Codex", "click");
+              await visibleCard(codex.sessionId, "waiting_input", "Codex", "seen");
+              const after = await order();
+              assert.deepEqual(after, ["dsh", "Codex"]);
+              const sessionReads = board.events.filter(event => event.kind === "session-snapshot").length;
+              assert.ok(sessionReads > 0, "independent panel read the session-only snapshot");
+              proof.priority = { before, after, sessionReads };
+              await board.capture(join(evidence, "quiet-priority.png"));
             }
             await board.capture(join(evidence, quiet ? "quiet-board-waiting.png" : "board-waiting.png"));
             await visibleCard(id, "waiting_input", "dsh", "click");
@@ -110,7 +125,7 @@ export async function verifyInstalledDsh({ meta, lab, appdata, evidence, cdp, op
             assert.equal(updated, !quiet, "only the old bubble selection needs a changed-wait hint");
             const { waiting } = await briefing();
             assert.equal(waiting.filter(row => row.sessionId === id).length, 1);
-            if (!quiet) assert.ok(waiting.some(row => row.sessionId === codex.sessionId));
+            assert.ok(waiting.some(row => row.sessionId === codex.sessionId));
             await board.capture(join(evidence, quiet ? "quiet-board-next.png" : "board-next.png"));
             answerSentAt = performance.now();
             host.send("answer");
@@ -121,8 +136,8 @@ export async function verifyInstalledDsh({ meta, lab, appdata, evidence, cdp, op
             proof.answerToCompletedCardMs = Math.ceil(performance.now() - answerSentAt);
             const { waiting } = await briefing();
             assert.ok(!waiting.some(row => row.sessionId === id));
+            assert.ok(waiting.some(row => row.sessionId === codex.sessionId), "answering dsh preserves the Codex wait");
             if (!quiet) {
-              assert.ok(waiting.some(row => row.sessionId === codex.sessionId), "answering dsh preserves the Codex wait");
               proof.parallel.remaining = await visibleCard(codex.sessionId, "waiting_input", "Codex");
             }
             const frames = cdp.events.slice(cursor).filter(e => e.kind === "observations.waiting" && e.sessionId === id);

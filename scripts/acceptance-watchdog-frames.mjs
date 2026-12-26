@@ -87,6 +87,11 @@ async function connect(label) {
   let nextId = 0;
   socket.addEventListener("message", ({ data }) => {
     const msg = JSON.parse(data);
+    if (dshMode && label === "assistant" && msg.method === "Network.responseReceived" &&
+        msg.params.type === "Fetch" && msg.params.response.status === 200 &&
+        msg.params.response.url === "http://127.0.0.1:18100/v1/assistant/snapshot?view=sessions") {
+      events.push({ kind: "session-snapshot" });
+    }
     if (msg.method === "Network.webSocketFrameReceived") {
       if (msg.params.response.opcode !== 1) return;
       const frame = JSON.parse(msg.params.response.payloadData);
@@ -293,7 +298,7 @@ async function verifyFrames(cdp, env) {
       briefing: () => clientFor("acceptance-installed-bot").getBriefing() };
     result.normal = await verifyInstalledDsh({ ...options, quiet: false });
     result.quiet = await verifyInstalledDsh({ ...options, quiet: true });
-    console.log("PASS installed dsh consecutive questions, acknowledgement reset, waiting bubble, parallel Codex wait and DND");
+    console.log("PASS installed dsh consecutive questions, acknowledgement reset, waiting bubble, parallel Codex wait, priority, session snapshots and DND");
   } else {
     result.timing = {};
     result.timing.sdk = await measure(cdp, clips, "sdk", sdkCycles, async (phase) => {
