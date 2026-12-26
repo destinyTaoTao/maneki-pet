@@ -161,28 +161,49 @@ it("透明视频只负责绘制，不显示原生播放控件、画中画或投�
   } finally { player.dispose(); vi.useRealTimers(); }
 });
 
-function setupVideo() {
-  vi.useFakeTimers();
+function makeVideo() {
   const video = {
     parentElement: null as HTMLElement | null,
-    className: "", loop: false,
+    className: "", loop: false, ended: false, currentTime: 0,
+    onended: null as (() => void) | null,
     onloadedmetadata: null as (() => void) | null,
     src: "", currentSrc: "", readyState: 0, duration: 5, videoWidth: 384, videoHeight: 384,
     canPlayType: () => "probably",
     getAttribute: () => video.src,
     removeAttribute: vi.fn(() => { video.src = ""; }),
-    pause: vi.fn(), load: vi.fn(), play: vi.fn(async () => {}),
+    pause: vi.fn(), play: vi.fn(async () => {}),
+    load: vi.fn(() => { video.currentSrc = ""; video.readyState = 0; video.ended = false; }),
   };
+  return video;
+}
+
+async function startVideo(video: ReturnType<typeof makeVideo>) {
+  await vi.advanceTimersByTimeAsync(0);
+  expect(video.src).not.toBe("");
+  video.currentSrc = video.src;
+  video.readyState = 4;
+  video.onloadedmetadata?.();
+  await vi.advanceTimersByTimeAsync(0);
+}
+
+function setupVideo(idleBytes = 8, waveBytes = 8) {
+  vi.useFakeTimers();
+  const videos: ReturnType<typeof makeVideo>[] = [];
   const still = { getContext: () => ({ drawImage: vi.fn() }) };
-  vi.stubGlobal("document", { createElement: (tag: string) => tag === "video" ? video : tag === "canvas" ? still : {} });
+  vi.stubGlobal("document", { createElement(tag: string) {
+    if (tag !== "video") return tag === "canvas" ? still : {};
+    const video = makeVideo();
+    videos.push(video);
+    return video;
+  } });
   vi.stubGlobal("window", { setTimeout, clearTimeout });
   vi.spyOn(crypto.subtle, "digest").mockResolvedValue(new ArrayBuffer(32));
-  vi.spyOn(media, "readMedia").mockResolvedValue(new ArrayBuffer(8));
+  vi.spyOn(media, "readMedia").mockImplementation(async (_url, bytes) => new ArrayBuffer(bytes));
   vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:fixture");
   vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
   const onFallback = vi.fn(), onRestricted = vi.fn(), onRecovered = vi.fn();
   const container = { replaceChildren: vi.fn((child?: unknown) => {
-    video.parentElement = child === video ? container as unknown as HTMLElement : null;
+    for (const video of videos) video.parentElement = child === video ? container as unknown as HTMLElement : null;
   }) };
   const player = new PetPlayer(container as unknown as HTMLElement, onFallback, onRestricted, onRecovered);
   const videoPack: PetPack = {
@@ -193,8 +214,9 @@ function setupVideo() {
     },
     states: { idle: pack.states.idle },
   };
-  player.loadPack(videoPack, "fixture", manifest);
-  return { player, video, onFallback, onRestricted, onRecovered, container, still };
+  const files = manifest.files.map(f => ({ ...f, bytes: f.path.endsWith("idle.webm") ? idleBytes : waveBytes }));
+  player.loadPack(videoPack, "fixture", { ...manifest, files });
+  return { player, video: videos[0]!, videos, videoPack, onFallback, onRestricted, onRecovered, container, still };
 }
 
 it("漫游往返复用已校验的小视频，手动点播与隐藏后重新校验被淘汰的素材", async () => {
@@ -227,7 +249,7 @@ it("漫游往返复用已校验的小视频，手动点播与隐藏后重新校�
 });
 
 it("自动步态等到视频可播才放行，循环复用同一解码器，被手动同名点播替换后不再镜像或循环", async () => {
-  const { player, video } = setupVideo();
+  const { player, video, videos } = setupVideo();
   try {
     expect(player.startStride("walk", false)).toBeUndefined();
     player.setIdleAvailable(true);
@@ -249,7 +271,11 @@ it("自动步态等到视频可播才放行，循环复用同一解码器，被�
     walk.stop("skip");
     await vi.advanceTimersByTimeAsync(0);
     expect(video.loop).toBe(false);
-    expect(video.className).toBe("pet-media");
+    const manual = videos[1]!;
+    await startVideo(manual);
+    expect(manual.loop).toBe(false);
+    expect(manual.className).toBe("pet-media");
+    expect(video.src).toBe("");
     expect(player.startStride("run", false)).toBeUndefined();
   } finally { player.dispose(); }
 });
@@ -309,22 +335,110 @@ it("透明视频不可用时，精灵条首帧解码后才移动，循环结束�
   } finally { player.dispose(); }
 });
 
-it("动作切换时保留上一帧直到下一段能够播放", async () => {
-  const { player, video, container, still } = setupVideo();
+it("动作切换时保留上一帧直到下一段能够播放，切换完成就卸载旧视频", async () => {
+  const { player, video, videos, container, still } = setupVideo();
   try {
-    await vi.advanceTimersByTimeAsync(0);
-    video.currentSrc = video.src;
-    video.readyState = 4;
-    video.onloadedmetadata?.();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(container.replaceChildren).toHaveBeenLastCalledWith(video);
+    await startVideo(video);
+    expect(videos).toHaveLength(1);
     player.playAction("wave");
     await vi.advanceTimersByTimeAsync(100);
-    expect(container.replaceChildren).toHaveBeenLastCalledWith(still);
-    video.currentSrc = video.src;
-    video.onloadedmetadata?.();
-    await vi.advanceTimersByTimeAsync(0);
+    expect(video.pause).toHaveBeenCalled();
+    expect(video.src).not.toBe("");
     expect(container.replaceChildren).toHaveBeenLastCalledWith(video);
+    expect(container.replaceChildren).not.toHaveBeenCalledWith(still);
+    const next = videos[1]!;
+    expect(next).toMatchObject({ controls: false, disablePictureInPicture: true, disableRemotePlayback: true, muted: true, tabIndex: -1 });
+    await startVideo(next);
+    expect(container.replaceChildren).toHaveBeenLastCalledWith(next);
+    expect(video.src).toBe("");
+    expect(video.load).toHaveBeenCalledOnce();
+    player.setState("idle");
+    await startVideo(video);
+    expect(container.replaceChildren).toHaveBeenLastCalledWith(video);
+    expect(next.src).toBe("");
+    expect(videos).toHaveLength(2);
+  } finally { player.dispose(); }
+});
+
+it("同一小片段自然结束后用另一元素接画面，复用已校验的同一 URL", async () => {
+  const { player, videos, video, container } = setupVideo();
+  try {
+    await startVideo(video);
+    for (let i = 0; i < 6; i++) {
+      const active = videos[i % 2]!;
+      active.ended = true;
+      active.onended?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(container.replaceChildren).toHaveBeenLastCalledWith(active);
+      await startVideo(videos[(i + 1) % 2]!);
+      expect(active.src).toBe("");
+    }
+    expect(videos).toHaveLength(2);
+    expect(media.readMedia).toHaveBeenCalledOnce();
+    expect(URL.createObjectURL).toHaveBeenCalledOnce();
+  } finally { player.dispose(); }
+});
+
+it("清单允许的零字节视频直接降级，不把无效大小交给缓存", async () => {
+  const { player, onFallback, onRestricted } = setupVideo(0);
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onRestricted).toHaveBeenCalledOnce();
+    expect(onFallback).toHaveBeenCalledOnce();
+    expect(media.readMedia).not.toHaveBeenCalled();
+  } finally { player.dispose(); }
+});
+
+it.each(["旧文件超限", "新文件超限", "旧帧过大"])("%s 时只留有界画布，不同时保留两个媒体源", async (stage) => {
+  const large = 1024 * 1024 + 1;
+  const { player, videos, video, container, still } = setupVideo(stage === "旧文件超限" ? large : 8, stage === "新文件超限" ? large : 8);
+  try {
+    if (stage === "旧帧过大") video.videoWidth = 768;
+    await startVideo(video);
+    player.playAction("wave");
+    expect(container.replaceChildren).toHaveBeenLastCalledWith(still);
+    expect(still).toMatchObject({ width: 384, height: stage === "旧帧过大" ? 192 : 384 });
+    expect(video.src).toBe("");
+    await startVideo(video);
+    expect(container.replaceChildren).toHaveBeenLastCalledWith(video);
+    expect(videos).toHaveLength(1);
+  } finally { player.dispose(); }
+});
+
+it.each(["抢占", "换装", "隐藏", "销毁", "超时"])("新视频等待播放时发生%s，迟到成功不能替换画面", async (stage) => {
+  const { player, videos, video, videoPack, onRestricted, onRecovered, onFallback, container } = setupVideo();
+  try {
+    await startVideo(video);
+    player.playAction("wave");
+    await vi.advanceTimersByTimeAsync(0);
+    const next = videos[1]!;
+    let resume = () => {};
+    next.play.mockImplementationOnce(() => new Promise<void>(resolve => { resume = resolve; }));
+    await startVideo(next);
+    const hidden = stage === "隐藏" || stage === "销毁";
+    if (stage === "换装") player.loadPack(structuredClone(videoPack), "other", manifest);
+    else if (stage === "隐藏") player.setVisible(false);
+    else if (stage === "销毁") player.dispose();
+    else if (stage === "超时") await vi.advanceTimersByTimeAsync(5000);
+    else player.setState("idle");
+    expect(next.load).toHaveBeenCalledOnce();
+    resume();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onRecovered).toHaveBeenCalledOnce();
+    expect(onRestricted).toHaveBeenCalledTimes(stage === "超时" ? 1 : 0);
+    expect(onFallback).not.toHaveBeenCalled();
+    if (hidden) {
+      expect(videos.every(v => !v.src)).toBe(true);
+      expect(container.replaceChildren).toHaveBeenLastCalledWith();
+      expect(vi.getTimerCount()).toBe(0);
+    } else {
+      expect(container.replaceChildren).toHaveBeenLastCalledWith(video);
+      if (stage === "换装") expect(media.readMedia).toHaveBeenLastCalledWith("/packs/other/assets/idle.webm", 8, expect.any(AbortSignal));
+      await startVideo(next);
+      expect(onRecovered).toHaveBeenCalledTimes(2);
+      expect(video.src).toBe("");
+      expect(videos).toHaveLength(2);
+    }
   } finally { player.dispose(); }
 });
 
@@ -408,24 +522,20 @@ it("隐藏时取消在途素材并释放 URL，恢复只渲染最新状态", asy
 });
 
 it("减少动态效果只展示状态静帧，用户仍能手动点播", async () => {
-  const { player, video } = setupVideo();
+  const { player, video, videos } = setupVideo();
   try {
     player.setReducedMotion(true);
     await vi.advanceTimersByTimeAsync(0);
-    const start = async () => {
-      video.pause.mockClear();
-      video.currentSrc = video.src;
-      video.readyState = 4;
-      video.onloadedmetadata?.();
-      await vi.advanceTimersByTimeAsync(0);
-    };
-    await start();
+    video.pause.mockClear();
+    await startVideo(video);
     expect(video.pause).toHaveBeenCalledOnce();
     player.playAction("wave");
     await vi.advanceTimersByTimeAsync(0);
-    await start();
-    expect(video.play).toHaveBeenCalledTimes(2);
-    expect(video.pause).not.toHaveBeenCalled();
+    const manual = videos[1]!;
+    await startVideo(manual);
+    expect(video.play).toHaveBeenCalledOnce();
+    expect(manual.play).toHaveBeenCalledOnce();
+    expect(manual.pause).not.toHaveBeenCalled();
   } finally { player.dispose(); }
 });
 

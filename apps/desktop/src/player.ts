@@ -18,6 +18,23 @@ const VIDEO_START_TIMEOUT_MS = 5_000;
 const ROAM_CACHE_BYTES = 2 * 1024 * 1024;
 const ROAM_ACTIONS = new Set(["walk", "run", "skip", "scout"]);
 
+const HANDOFF_FILE_BYTES = 1024 * 1024;
+const STILL_EDGE = 384;
+
+function createVideo(): HTMLVideoElement {
+  const video = document.createElement("video");
+  video.className = "pet-media";
+  // 桌宠本身是唯一交互目标，透明视频不显示浏览器的媒体浮层。
+  video.controls = false;
+  video.disablePictureInPicture = true;
+  video.disableRemotePlayback = true;
+  video.tabIndex = -1;
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = "metadata";
+  return video;
+}
+
 export class PetPlayer {
   private chain: AnimationChain | undefined;
   private pack: PetPack | undefined;
@@ -42,8 +59,9 @@ export class PetPlayer {
   private musicVariation = false;
   private cancelCurrent: () => void = () => {};
   private readonly cache: AssetCache<ClipSource>;
-  private readonly video = document.createElement("video");
-  private videoPath = "";
+  private video = createVideo();
+  private standby: HTMLVideoElement | undefined;
+  private displayed: { source: ClipSource; compact: boolean } | undefined;
   private stride: { playback: Playback; left: boolean; ready: boolean } | undefined;
 
   constructor(
@@ -52,15 +70,6 @@ export class PetPlayer {
     private readonly onRestricted: () => void = () => {},
     private readonly onRecovered: () => void = () => {},
   ) {
-    this.video.className = "pet-media";
-    // 桌宠本身是唯一交互目标，透明视频不显示浏览器的媒体浮层。
-    this.video.controls = false;
-    this.video.disablePictureInPicture = true;
-    this.video.disableRemotePlayback = true;
-    this.video.tabIndex = -1;
-    this.video.muted = true;
-    this.video.playsInline = true;
-    this.video.preload = "metadata";
     this.cache = new AssetCache<ClipSource>(
       1 + ROAM_ACTIONS.size,
       (source, signal) => {
@@ -77,6 +86,7 @@ export class PetPlayer {
     this.cancelCurrent();
     this.cancelCurrent = () => {};
     this.releaseVideo();
+    this.standby = undefined;
     this.cache.clear();
     this.container.replaceChildren();
   }
@@ -121,8 +131,11 @@ export class PetPlayer {
     this.automaticAction = undefined;
     this.musicVariation = false;
     this.cancelCurrent();
-    this.holdVideoFrame();
-    this.releaseVideo();
+    // 旧包 URL 立即失效，只允许暂停的小画面等候新包首帧。
+    if (!this.canKeepFrame()) {
+      this.holdVideoFrame();
+      this.releaseVideo();
+    }
     this.cache.clear();
     this.pack = pack;
     this.packId = packId;
@@ -382,13 +395,22 @@ export class PetPlayer {
     }
   }
 
-  private renderVideo(playback: Playback, source: ClipSource, retry: () => void): void {
-    const path = source.path;
+  private canKeepFrame(): boolean {
     const video = this.video;
-    if (this.videoPath !== path) {
+    return !!this.displayed?.compact && video.parentElement === this.container && video.readyState >= 2 &&
+      video.videoWidth > 0 && video.videoWidth <= STILL_EDGE && video.videoHeight > 0 && video.videoHeight <= STILL_EDGE;
+  }
+
+  private renderVideo(playback: Playback, source: ClipSource, retry: () => void): void {
+    const bytes = this.manifest?.files.find(file => file.path === source.path)?.bytes;
+    if (!bytes) { retry(); return; }
+    const compact = bytes <= HANDOFF_FILE_BYTES;
+    // 上一段已暂停。小片段直接保留原画面，避免每次切换都把视频复制到画布。
+    const handoff = compact && this.canKeepFrame();
+    const video = handoff ? (this.standby ??= createVideo()) : this.video;
+    if (!handoff && this.displayed?.source !== source) {
       this.holdVideoFrame();
       this.releaseVideo();
-      this.videoPath = path;
     }
     let settled = false;
     let startTimer: number | undefined;
@@ -400,8 +422,8 @@ export class PetPlayer {
     const fail = () => {
       if (settled) return;
       settled = true;
-      this.holdVideoFrame();
-      this.releaseVideo();
+      if (video === this.video) this.holdVideoFrame();
+      this.releaseVideo(video);
       this.cache.clear();
       retry();
     };
@@ -412,13 +434,13 @@ export class PetPlayer {
       video.onerror = null;
       video.onloadedmetadata = null;
       video.loop = false;
-      video.pause();
+      if (video.parentElement === this.container) video.pause();
+      else this.releaseVideo(video);
     };
-    // 自动行走会反复回到待机。仅保留已校验的小视频，不预取，也不另开解码器。
+    // 自动行走会反复回到待机。只缓存已校验的小视频，不预取。
     const reusable = playback.state === "idle" && (!playback.actionId ||
       (this.automaticAction === "idle" && ROAM_ACTIONS.has(playback.actionId)));
-    const bytes = reusable ? this.manifest?.files.find(file => file.path === path)?.bytes : undefined;
-    void this.cache.get(source, bytes || undefined).then(
+    void this.cache.get(source, reusable ? bytes : undefined).then(
       (url) => {
         if (settled) return;
         // 媒体读取有独立超时。这里限制从交给解码器到开始播放的等待。
@@ -429,7 +451,8 @@ export class PetPlayer {
           if (settled || video.currentSrc !== url || video.readyState < 1) return;
           if (!withinPixelBudget(video.videoWidth, video.videoHeight) ||
               !Number.isFinite(video.duration) || video.duration <= 0) { fail(); return; }
-          video.currentTime = 0;
+          video.onloadedmetadata = null;
+          if (video.currentTime !== 0) video.currentTime = 0;
           video.loop = !!this.stride;
           void video.play().then(() => {
             if (settled) return;
@@ -438,12 +461,18 @@ export class PetPlayer {
             if (this.reducedMotion && !playback.actionId) video.pause();
             video.className = this.stride?.left ? "pet-media facing-left" : "pet-media";
             if (video.parentElement !== this.container) this.container.replaceChildren(video);
+            if (handoff) {
+              this.releaseVideo();
+              this.standby = this.video;
+              this.video = video;
+            }
+            this.displayed = { source, compact };
             if (this.stride) this.stride.ready = true;
             this.onRecovered();
           }).catch(fail);
         };
         video.onloadedmetadata = start;
-        // 同源重播只重置播放位置，避免每轮重建 WebView 的媒体解码管线。
+        // 较大的同源视频仍复用当前元素和解码管线。
         if (video.getAttribute("src") === url) start();
         else video.src = url;
       },
@@ -522,19 +551,19 @@ export class PetPlayer {
     this.onFallback();
   }
 
-  private releaseVideo(): void {
-    if (!this.videoPath) return;
-    this.videoPath = "";
-    this.video.pause();
-    this.video.removeAttribute("src");
-    this.video.load();
+  private releaseVideo(video = this.video): void {
+    if (video === this.video) this.displayed = undefined;
+    if (!video.src) return;
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
   }
 
   private holdVideoFrame(): void {
     const video = this.video;
     if (video.parentElement !== this.container || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
-    // 只在切换片段时复制当前显示尺寸的一帧，继续复用唯一的视频解码器。
-    const scale = Math.min(1, 384 / Math.max(video.videoWidth, video.videoHeight));
+    // 大素材和精灵条切换不能再保留旧解码器，只复制一帧。
+    const scale = Math.min(1, STILL_EDGE / Math.max(video.videoWidth, video.videoHeight));
     const still = document.createElement("canvas");
     still.className = video.className;
     still.width = Math.max(1, Math.round(video.videoWidth * scale));

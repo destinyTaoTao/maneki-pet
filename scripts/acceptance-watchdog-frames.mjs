@@ -161,27 +161,30 @@ function installFrameProbe() {
     return await digest(blob) === expectedHash && blobs.get(url) === blob && visible();
   };
   window.armFrame = (expectedHash) => {
-    const video = document.querySelector(".player-root video");
-    if (!video?.currentSrc || document.visibilityState !== "visible") throw new Error("Visible baseline video required");
-    const previous = video.currentSrc;
+    const root = document.querySelector(".player-root");
+    const previous = root?.querySelector("video")?.currentSrc;
+    if (!previous || document.visibilityState !== "visible") throw new Error("Visible baseline video required");
     window.frameResult = new Promise((done) => {
-      let handle;
+      let watched, handle;
+      const observer = new MutationObserver(loaded);
       function stop() {
-        video.removeEventListener("loadeddata", loaded);
-        if (handle !== undefined) video.cancelVideoFrameCallback(handle);
+        observer.disconnect();
+        root.removeEventListener("loadeddata", loaded, true);
+        if (handle !== undefined) watched.cancelVideoFrameCallback(handle);
       }
       const timer = setTimeout(() => {
         stop();
         done({ error: "No visible first frame of expected clip within 4 s" });
       }, 4000);
       function loaded() {
-        const url = video.currentSrc;
+        const video = root.querySelector("video");
+        const url = video?.currentSrc;
         const blob = blobs.get(url);
-        if (url === previous || !blob) return;
-        if (handle !== undefined) video.cancelVideoFrameCallback(handle);
-        // 上个源的回调即使延迟到换源后送达，也不属于这个 loadeddata 注册的新回调。
+        if (!video || url === previous || !blob) return;
+        if (handle !== undefined) watched.cancelVideoFrameCallback(handle);
+        watched = video;
         handle = video.requestVideoFrameCallback(function frame(now, metadata) {
-          if (video.currentSrc !== url) return;
+          if (video !== watched || video.currentSrc !== url || !root.contains(video)) return;
           if (!video.isConnected || !video.checkVisibility() || document.visibilityState !== "visible" || video.readyState < 2) {
             handle = video.requestVideoFrameCallback(frame);
             return;
@@ -201,7 +204,9 @@ function installFrameProbe() {
           });
         });
       }
-      video.addEventListener("loadeddata", loaded);
+      // 原位换源依赖 loadeddata。小视频可能已在挂入前就绪，必须跟随实际展示的节点。
+      root.addEventListener("loadeddata", loaded, true);
+      observer.observe(root, { childList: true });
     });
   };
 }
