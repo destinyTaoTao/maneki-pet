@@ -31,7 +31,8 @@ jobs:
       - run: corepack pnpm install --frozen-lockfile
       - run: corepack pnpm -r build
       - run: corepack pnpm -r typecheck
-      - run: corepack pnpm -r test
+      # 桌面 FFmpeg 编码与 Runtime 真实进程测试分开运行，保留各包内部并行度和原始超时。
+      - run: corepack pnpm -r --workspace-concurrency=1 test
       - run: corepack pnpm --filter @maneki-pet/desktop generate:icons
       - run: node packages/runtime/scripts/build-runtime-bundle.mjs
       - run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
