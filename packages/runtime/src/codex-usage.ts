@@ -10,7 +10,14 @@ const REFRESH_INTERVAL_MS = 30_000;
 const READ_TIMEOUT_MS = 7_000;
 const STDOUT_LIMIT_BYTES = 128 * 1024;
 
-export type ReadCodexUsage = (signal: AbortSignal) => Promise<CodexUsageWindow[]>;
+interface CodexReport {
+  windows: CodexUsageWindow[];
+  plan?: string;
+  reason?: "not_installed";
+}
+
+// 保留 Runtime 宿主原有的纯窗口注入方式。
+export type ReadCodexUsage = (signal: AbortSignal) => Promise<CodexReport | CodexUsageWindow[]>;
 
 export class CodexUsage {
   private view: CodexUsageView = { status: "idle", snapshot: null };
@@ -42,9 +49,16 @@ export class CodexUsage {
 
   private async update(): Promise<CodexUsageView> {
     try {
-      const windows = await this.read(this.lifetime.signal);
-      if (windows.length === 0) this.view = { status: "unavailable", snapshot: this.view.snapshot };
-      else this.view = { status: "ready", snapshot: { observedAt: Date.now(), windows } };
+      const report = await this.read(this.lifetime.signal);
+      const { windows, plan, reason }: CodexReport = Array.isArray(report) ? { windows: report } : report;
+      if (windows.length) {
+        this.view = { status: "ready", ...(plan && { plan }), snapshot: { observedAt: Date.now(), windows } };
+      } else if (plan) {
+        // 本次只报告了套餐，不能把历史窗口挂到可能不同的账号上。
+        this.view = { status: "unavailable", plan, snapshot: null };
+      } else {
+        this.view = { status: "unavailable", ...(reason && { reason }), snapshot: this.view.snapshot };
+      }
     } catch {
       this.view = { status: "unavailable", snapshot: this.view.snapshot };
     }
@@ -62,7 +76,17 @@ function positiveInteger(value: unknown, max = Number.MAX_SAFE_INTEGER): number 
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= max ? value : null;
 }
 
-export function parseCodexUsage(value: unknown): CodexUsageWindow[] {
+// 仅接收 App Server 的已知 planType。额外字段和未知类型不得进入页面或缓存。
+const plans = new Map([
+  ["free", "Free"], ["go", "Go"], ["plus", "Plus"], ["pro", "Pro"], ["prolite", "Pro Lite"],
+  ["promax", "Pro Max"], ["team", "Team"], ["business", "Business"], ["enterprise", "Enterprise"],
+  ["edu", "Edu"], ["edu_plus", "Edu Plus"], ["edu_pro", "Edu Pro"], ["sci", "Sci"], ["sci_plus", "Sci Plus"],
+  ["self_serve_business_prolite", "Business Pro Lite"], ["self_serve_business_usage_based", "Business"],
+  ["enterprise_cbp_automation", "Enterprise"], ["enterprise_cbp_usage_based", "Enterprise"],
+  ["ent26", "Ent26"], ["hc_consumption", "HC Consumption"], ["law", "Law"], ["finserv", "FinServ"],
+]);
+
+export function parseCodexUsage(value: unknown): CodexReport {
   const response = record(value);
   const legacy = record(response?.rateLimits);
   const bucket = record(record(response?.rateLimitsByLimitId)?.codex)
@@ -79,7 +103,8 @@ export function parseCodexUsage(value: unknown): CodexUsageWindow[] {
       resetsAt: resetSeconds === null ? null : resetSeconds * 1000,
     });
   }
-  return windows;
+  const plan = typeof bucket?.planType === "string" ? plans.get(bucket.planType) : undefined;
+  return { windows, ...(plan && { plan }) };
 }
 
 function executable(path: string): boolean {
@@ -118,9 +143,9 @@ function resolveCodex(): string | undefined {
   return undefined;
 }
 
-async function readLocalCodexUsage(signal: AbortSignal): Promise<CodexUsageWindow[]> {
+async function readLocalCodexUsage(signal: AbortSignal): Promise<CodexReport> {
   const binary = resolveCodex();
-  return binary ? readCodexUsageFromProcess(binary, ["app-server", "--listen", "stdio://"], signal) : [];
+  return binary ? readCodexUsageFromProcess(binary, ["app-server", "--listen", "stdio://"], signal) : { windows: [], reason: "not_installed" };
 }
 
 export async function readCodexUsageFromProcess(
@@ -128,8 +153,8 @@ export async function readCodexUsageFromProcess(
   args: string[],
   signal: AbortSignal,
   timeoutMs = READ_TIMEOUT_MS,
-): Promise<CodexUsageWindow[]> {
-  if (signal.aborted) return [];
+): Promise<CodexReport> {
+  if (signal.aborted) return { windows: [] };
   return new Promise((resolve) => {
     const child = spawn(binary, args, { cwd: homedir(), windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
     let pending = "";
@@ -138,7 +163,7 @@ export async function readCodexUsageFromProcess(
     let finished = false;
     const timer = setTimeout(stop, timeoutMs);
 
-    function finish(windows: CodexUsageWindow[]): void {
+    function finish(report: CodexReport): void {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
@@ -146,10 +171,10 @@ export async function readCodexUsageFromProcess(
       child.stdin.destroy();
       child.stdout.destroy();
       child.kill();
-      resolve(windows);
+      resolve(report);
     }
 
-    function stop(): void { finish([]); }
+    function stop(): void { finish({ windows: [] }); }
 
     function send(value: object): void {
       child.stdin.write(`${JSON.stringify(value)}\n`);

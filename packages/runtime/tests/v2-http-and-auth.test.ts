@@ -179,7 +179,7 @@ it("只有桌面权限可查订阅额度，GET 不启动采集且刷新结果不
   const windows = [{ durationMinutes: 300, usedPercent: 50, resetsAt: null }];
   const { rt, base } = await makeRuntime(async () => {
     reads++;
-    return windows;
+    return { plan: "Plus", windows };
   });
   const pair = async (name: string, scopes: string) => {
     const response = await fetch(base + "/v1/pair", {
@@ -206,7 +206,7 @@ it("只有桌面权限可查订阅额度，GET 不启动采集且刷新结果不
   const refreshed = await refresh(desktop);
   expect(refreshed.headers.get("cache-control")).toBe("no-store");
   const ready = await refreshed.json();
-  expect(ready).toEqual({ status: "ready", snapshot: { observedAt: expect.any(Number), windows } });
+  expect(ready).toEqual({ status: "ready", plan: "Plus", snapshot: { observedAt: expect.any(Number), windows } });
   expect(await (await get(desktop)).json()).toEqual(ready);
   expect(reads).toBe(1);
 });

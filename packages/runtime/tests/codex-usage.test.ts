@@ -13,10 +13,35 @@ describe("Codex 额度的读取和缓存", () => {
         other: { primary: { usedPercent: 90 } },
         codex: { primary: payload, secondary: { usedPercent: 0, windowDurationMins: -1, resetsAt: 1e12 * 10 } },
       },
-    })).toEqual([window, { durationMinutes: null, usedPercent: 0, resetsAt: null }]);
-    expect(parseCodexUsage({ rateLimits: { primary: payload } })).toEqual([window]);
-    expect(parseCodexUsage({ rateLimits: { limitId: "other", primary: payload } })).toEqual([]);
-    expect(parseCodexUsage({ rateLimits: { primary: { usedPercent: 101 }, secondary: { usedPercent: "5" } } })).toEqual([]);
+    })).toEqual({ windows: [window, { durationMinutes: null, usedPercent: 0, resetsAt: null }] });
+    expect(parseCodexUsage({ rateLimits: { primary: payload } })).toEqual({ windows: [window] });
+    expect(parseCodexUsage({ rateLimits: { limitId: "other", primary: payload } })).toEqual({ windows: [] });
+    expect(parseCodexUsage({ rateLimits: { primary: { usedPercent: 101 }, secondary: { usedPercent: "5" } } })).toEqual({ windows: [] });
+  });
+
+  it("只使用当前 Codex 主池的公开套餐名，丢弃其他池、未知值和身份字段", () => {
+    const rateLimits = { primary: payload, planType: "plus", email: "example@invalid.test" };
+    const current = { primary: payload, planType: "pro", accountId: "must-not-leak" };
+    expect(parseCodexUsage({ rateLimits, rateLimitsByLimitId: { codex: current } }))
+      .toEqual({ windows: [window], plan: "Pro" });
+    for (const planType of [undefined, null, "unknown", "a@b.test", "toString", "plus\n", ["free"]]) {
+      expect(parseCodexUsage({ rateLimits, rateLimitsByLimitId: { codex: { ...current, planType } } }))
+        .toEqual({ windows: [window] });
+    }
+    expect(parseCodexUsage({ rateLimits: { ...rateLimits, limitId: "other" } })).toEqual({ windows: [] });
+    expect(parseCodexUsage({ rateLimits: { planType: "team" } })).toEqual({ plan: "Team", windows: [] });
+  });
+
+  it("套餐和读数同时更新，新账号没有额度时不展示上个账号的快照", async () => {
+    let time = 0;
+    const read = vi.fn().mockResolvedValueOnce({ plan: "Pro", windows: [window] })
+      .mockResolvedValueOnce({ plan: "Free", windows: [] }).mockResolvedValueOnce({ windows: [window] });
+    const usage = new CodexUsage(read, () => time);
+    expect(await usage.refresh()).toMatchObject({ status: "ready", plan: "Pro", snapshot: { windows: [window] } });
+    time += 30_000;
+    expect(await usage.refresh()).toEqual({ status: "unavailable", plan: "Free", snapshot: null });
+    time += 30_000;
+    expect(await usage.refresh()).not.toHaveProperty("plan");
   });
 
   it("合并并发刷新、限制查询频率，暂时失败时保留旧结果", async () => {
@@ -48,7 +73,7 @@ describe("Codex 额度的读取和缓存", () => {
         } else if (stage === 1 && request.method === 'initialized' && !('id' in request)) {
           process.stdout.write(JSON.stringify({ method: 'irrelevant/notification' }) + '\\n');
         } else if (stage === 2 && request.method === 'account/rateLimits/read') {
-          const response = JSON.stringify({ id: request.id, result: { rateLimits: { primary: ${JSON.stringify(payload)} } } });
+          const response = JSON.stringify({ id: request.id, result: { rateLimits: { planType: "plus", primary: ${JSON.stringify(payload)} } } });
           process.stdout.write(response.slice(0, 13));
           setTimeout(() => process.stdout.write(response.slice(13) + '\\n'), 10);
         } else {
@@ -57,18 +82,18 @@ describe("Codex 额度的读取和缓存", () => {
         stage++;
       });`;
     await expect(readCodexUsageFromProcess(process.execPath, ["-e", fakeCodex], new AbortController().signal))
-      .resolves.toEqual([window]);
+      .resolves.toEqual({ plan: "Plus", windows: [window] });
   });
 
   it("拒绝超限输出并中止不响应的子进程", async () => {
     const signal = new AbortController().signal;
     const oversized = "process.stdout.write('x'.repeat(150000)); setInterval(() => {}, 1000);";
-    await expect(readCodexUsageFromProcess(process.execPath, ["-e", oversized], signal)).resolves.toEqual([]);
+    await expect(readCodexUsageFromProcess(process.execPath, ["-e", oversized], signal)).resolves.toEqual({ windows: [] });
     const hangs = "setInterval(() => {}, 1000);";
-    await expect(readCodexUsageFromProcess(process.execPath, ["-e", hangs], signal, 100)).resolves.toEqual([]);
+    await expect(readCodexUsageFromProcess(process.execPath, ["-e", hangs], signal, 100)).resolves.toEqual({ windows: [] });
     const abort = new AbortController();
     const pending = readCodexUsageFromProcess(process.execPath, ["-e", hangs], abort.signal);
     abort.abort();
-    await expect(pending).resolves.toEqual([]);
+    await expect(pending).resolves.toEqual({ windows: [] });
   });
 });
