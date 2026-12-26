@@ -1,6 +1,6 @@
 import type { DesktopScene } from "./desktop-scene.js";
-import { destination, home, isMotionMode, limits, travel, type MotionMode, type Travel } from "./desktop-physics.js";
-import type { Point } from "./fling.js";
+import { destination, isMotionMode, limits, travel, type MotionMode, type Travel } from "./desktop-physics.js";
+import { clampToMonitors, type Point } from "./fling.js";
 import { planRoam, stride, type Gait, type RoamLeg, type StridePlayback } from "./roam.js";
 
 interface MotionEnvironment {
@@ -82,15 +82,7 @@ export class DesktopMotion implements MotionPreference {
     this.held = false;
     if (this.mode === "off") return false;
     if (velocity) this.peeked = false;
-    if (!this.enabled || !velocity) {
-      if (this.peeked || velocity) void this.recover();
-    } else if (this.mode === "peek" || this.mode === "roam") {
-      this.next = this.env.now() + 8000;
-      void this.recover(false);
-    } else {
-      this.next = 0;
-      void this.tick(velocity);
-    }
+    if (this.peeked || velocity) void this.recover(velocity);
     return true;
   }
 
@@ -108,23 +100,26 @@ export class DesktopMotion implements MotionPreference {
     finally { if (this.writing === request) this.writing = undefined; }
   }
 
-  async recover(wait = true) {
+  async recover(velocity?: Point) {
     if (this.disposed || this.held) return;
     this.pause();
     const epoch = this.epoch;
     this.running = true;
-    if (wait) this.next = this.env.now() + 8000;
+    const resume = velocity && this.enabled && this.mode !== "peek" && this.mode !== "roam";
+    this.next = resume ? 0 : this.env.now() + 8000;
     try {
       await this.writing;
       if (epoch !== this.epoch) return;
       const scene = await this.env.scene();
       if (epoch !== this.epoch) return;
-      const target = home(scene);
-      if (same(scene.window, target) || await this.write(target, "recover")) {
-        if (epoch === this.epoch) this.peeked = false;
-      }
-    } catch { /* 原生窗口暂不可用或已隐藏。 */ }
+      // 手动落点与菜单恢复须容纳整个主窗。自动运动恢复后再沿用角色脚底的碰撞边界。
+      const target = clampToMonitors(scene.window, scene.window, [scene.workArea], "full");
+      if (!same(scene.window, target) && !await this.write(target, "recover")) return;
+      if (epoch !== this.epoch) return;
+      this.peeked = false;
+    } catch { /* 原生窗口暂不可用或已隐藏。 */ return; }
     finally { if (epoch === this.epoch) this.running = false; }
+    if (resume) await this.tick(velocity);
   }
 
   /** 每两秒跟随已有可见性检查；巡逻两段之间休息，扒边时等到靠近再回来。 */

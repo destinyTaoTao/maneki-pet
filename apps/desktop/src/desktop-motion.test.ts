@@ -208,6 +208,23 @@ it("只有选中的模式才会读取窗口，暂停、全屏、被抓取和销�
   }
 });
 
+it.each(["roam", "peek", "bounce", "patrol", "perch"] as const)("启用 %s 仍先回收手动拖动落点，全屏时保留完整菜单", async mode => {
+  const f = setup(mode);
+  f.scene.fullscreen = true;
+  f.scene.workArea.y = 40;
+  f.scene.workArea.height = 992;
+  for (const [y, expected] of [[-50, 40], [535, 492]] as const) {
+    f.motion.hold();
+    f.scene.window.y = y;
+    expect(f.motion.release({ x: 0, y: 0 })).toBe(true);
+    await settle();
+    expect(f.scene.window.y).toBe(expected);
+    expect(f.move.mock.calls.at(-1)?.[1]).toBe("recover");
+    expect(f.frames.size).toBe(0);
+  }
+  f.motion.dispose();
+});
+
 it("在途场景不能覆盖新的拖动，慢 IPC 一次只提交一帧", async () => {
   const f = setup("bounce");
   let finish!: (scene: DesktopScene) => void;
