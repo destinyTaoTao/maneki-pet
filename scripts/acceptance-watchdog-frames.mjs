@@ -93,7 +93,7 @@ async function connect(label) {
         const { kind, payload } = frame.event;
         if (kind === "expression.state") events.push({ kind, state: payload.state });
         if (kind === "observations.waiting") events.push({ kind, sessionId: payload.sessionId,
-          eventId: frame.event.eventId, connection: msg.params.requestId });
+          eventId: frame.event.eventId, selectionId: payload.selectionId, connection: msg.params.requestId });
         if (kind === "dnd.changed") events.push({ kind, enabled: payload.enabled });
       }
     }

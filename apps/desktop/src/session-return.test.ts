@@ -7,11 +7,21 @@ import {
   focusOrReturnSession,
   isCodexSession,
   returnToCodex,
+  waitingTarget,
 } from "./session-return.js";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 beforeEach(() => { vi.mocked(invoke).mockReset(); });
 const id = "019deabc-0000-7000-abcd-000000000000";
+
+it("气泡只接受有效选择标识，旧版缺少该字段时保留首次快照定位", () => {
+  const target = { host: "dsh", clientId: "owner", sourceId: "source", sessionId: "dev" };
+  expect(waitingTarget(target)).toEqual(target);
+  expect(waitingTarget({ ...target, selectionId: id })).toEqual({ ...target, selectionId: id });
+  for (const selectionId of ["", "bad", id + "\n", null, 2]) {
+    expect(waitingTarget({ ...target, selectionId })).toBeUndefined();
+  }
+});
 
 it("opens only a Codex thread through the dedicated native command", async () => {
   expect(isCodexSession("codex", id)).toBe(true);

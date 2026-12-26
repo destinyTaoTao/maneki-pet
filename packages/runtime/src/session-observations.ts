@@ -51,6 +51,8 @@ type WaitingIdentity = {
   sessionId: string;
 };
 
+type WaitingNotice = WaitingIdentity & { selectionId: string; projectName: string; summary?: string };
+
 interface LocalDisposition {
   phase: SessionPhase;
   action: "dismiss" | "ack";
@@ -142,7 +144,7 @@ export class SessionObservations {
       onAggregateState?: (state: PetState | null) => void;
       onCompleted?: (host: ObservationHost, count: number) => void;
       onFailed?: (host: ObservationHost, count: number) => void;
-      onWaitingInput?: (notice: WaitingIdentity & { projectName: string; summary?: string; waitingCount: number }) => void;
+      onWaitingInput?: (notice: WaitingNotice & { waitingCount: number }) => void;
       onWaitingCleared?: (notice: WaitingIdentity & { waitingCount: number }) => void;
       now?: () => number;
     },
@@ -664,14 +666,16 @@ export class SessionObservations {
     for (const [key, observation] of view.rows) this.selectionId(key, observation);
     this.deps.onAggregateState?.(this.aggregate(view));
     const next = new Map<string, { identity: WaitingIdentity; acknowledged: boolean }>();
-    const newNotices: Array<WaitingIdentity & { projectName: string; summary?: string }> = [];
-    for (const [waitingId, { row, source, online, host, waitChange }] of view.rows) {
+    const newNotices: WaitingNotice[] = [];
+    for (const [waitingId, observation] of view.rows) {
+      const { row, source, online, host, waitChange } = observation;
       if (!online || row.phase !== "waiting_input" || this.hidden(waitingId, row)) continue;
       const acknowledged = this.dispositions.get(waitingId)?.action === "ack";
       const identity = { waitingId, clientId: source.clientId, sourceId: source.sourceId, host, sessionId: row.sessionId };
       next.set(waitingId, { identity, acknowledged });
       if (!acknowledged && (waitChange === "replace" || (!waitChange && !this.waiting.has(waitingId)))) {
-        newNotices.push({ ...identity, projectName: row.projectName, ...(row.summary ? { summary: row.summary } : {}) });
+        newNotices.push({ ...identity, selectionId: this.selectionId(waitingId, observation),
+          projectName: row.projectName, ...(row.summary ? { summary: row.summary } : {}) });
       }
     }
     const previous = this.waiting;

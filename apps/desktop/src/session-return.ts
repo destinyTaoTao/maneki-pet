@@ -2,10 +2,10 @@ import type { SessionFocusHint, SessionObservationSource, SessionPhase } from "@
 import { sessionBoard, type SessionRow } from "./session-board.js";
 import { invoke } from "@tauri-apps/api/core";
 
-const threadId = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export function isCodexSession(host: string, id: string): boolean {
-  return host === "codex" && id.length === 36 && threadId.test(id);
+  return host === "codex" && id.length === 36 && uuid.test(id);
 }
 
 export async function canReturnToCodex(): Promise<boolean> {
@@ -77,10 +77,11 @@ export interface SessionTarget {
 }
 
 export function waitingTarget(payload: Record<string, unknown>): SessionTarget | undefined {
-  const { clientId, sourceId, host, sessionId } = payload;
+  const { clientId, sourceId, host, sessionId, selectionId } = payload;
+  if (selectionId !== undefined && (typeof selectionId !== "string" || selectionId.length !== 36 || !uuid.test(selectionId))) return;
   if (typeof clientId === "string" && clientId && typeof sourceId === "string" && sourceId &&
       typeof host === "string" && host && typeof sessionId === "string" && sessionId) {
-    return { clientId, sourceId, host, sessionId };
+    return { clientId, sourceId, host, sessionId, ...(selectionId && { selectionId }) };
   }
   return undefined;
 }

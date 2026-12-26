@@ -106,6 +106,8 @@ describe("WS 一次性票据鉴权", () => {
       connect(url, JSON.stringify({ type: "auth", ticket: await issueTicket(base, token) }))));
     await expect.poll(() => clients.every(client => client.messages.some(m => m.type === "ready"))).toBe(true);
     runtime.observations.reportEvent(clientId, { host: "codex", sessionId: "local", projectName: "demo", phase: "waiting_input" });
+    const selectionId = runtime.observations.snapshot()[0]?.sessions[0]?.selectionId;
+    expect(selectionId).toBeTruthy();
     expect((await post("/v1/dnd", { enabled: true })).status).toBe(200);
     runtime.observations.acknowledge({ clientId, sourceId: "hook-codex", host: "codex", sessionId: "local", sequence: 1,
       selectionId: runtime.observations.snapshot()[0]?.sessions[0]?.selectionId });
@@ -116,6 +118,10 @@ describe("WS 一次性票据鉴权", () => {
       ["observations.waiting", "observations.waiting_cleared"],
       ["observations.waiting", "observations.waiting_cleared"], [],
     ]);
+    for (const client of clients.slice(0, 2)) {
+      const notice = client.messages.find(m => (m.event as { kind?: string })?.kind === "observations.waiting");
+      expect(notice?.event).toMatchObject({ payload: { selectionId } });
+    }
     for (const client of clients) socketOf(client).close();
   });
 

@@ -131,6 +131,10 @@ it("时钟回拨仍按同一 dsh 来源的事件序号判断换轮和解除等�
 it("dsh 同轮断续不重复招手，直接切换等待先清旧提示并替换选择标识", () => {
   const { feed, advance, onWaitingInput, onWaitingCleared } = setup();
   feed.report("owner", report(1, marked(0, 0)));
+  const initial = feed.snapshot()[0]!.sessions[0]!.selectionId;
+  expect(initial).toBeTruthy();
+  expect(onWaitingInput.mock.calls[0]![0].selectionId).toBe(initial);
+  expect(feed.briefing().waiting[0]).not.toHaveProperty("selectionId");
   advance(16_000);
   feed.report("owner", report(2, marked(2, 0)));
   expect(onWaitingInput).toHaveBeenCalledOnce();
@@ -139,6 +143,8 @@ it("dsh 同轮断续不重复招手，直接切换等待先清旧提示并替换
   expect(feed.snapshot()[0]!.sessions[0]!.selectionId).not.toBe(selection);
   expect(onWaitingCleared).toHaveBeenCalledTimes(2);
   expect(onWaitingInput).toHaveBeenCalledTimes(2);
+  expect(onWaitingInput.mock.calls[1]![0].selectionId).toBe(feed.snapshot()[0]!.sessions[0]!.selectionId);
+  expect(onWaitingInput.mock.calls[1]![0].selectionId).not.toBe(initial);
   expect(onWaitingCleared.mock.invocationCallOrder[1]).toBeLessThan(onWaitingInput.mock.invocationCallOrder[1]!);
 });
 

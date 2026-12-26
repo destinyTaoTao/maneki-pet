@@ -167,6 +167,7 @@ export const assistantText = {
   settingsBack: "返回常用设置",
   otherSessions: (count: number) => `其他会话（${count}）`,
   waitingGone: "当前列表中已无这条待答，可查看其他会话。",
+  waitingUpdated: "同一会话的待答已更新，请查看当前卡片。",
   sessionChanged: "这条会话的状态已更新，请查看当前进度。",
   sessionsUnavailable: "会话更新已中断。连接恢复后会自动更新，也可重新读取。",
   moreActions: "更多操作",

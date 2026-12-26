@@ -8,6 +8,7 @@ import { createPetWardrobe, preferredPackOrder, petPortrait } from "./pet-wardro
 import { AssistantClientError } from "./assistant-client.js";
 import { createUsageSummary, usageSummary } from "./usage-summary.js";
 import { createSessionOverview } from "./session-overview.js";
+import { waitingTarget } from "./session-return.js";
 import { RuntimeEventHub } from "./runtime-events.js";
 import { connectEvents, getDnd } from "./runtime-client.js";
 
@@ -1843,7 +1844,25 @@ it("待答结束后撤下切窗提示，不跟随旧卡片滚动，也不把旧�
     pushChange();
     await vi.waitFor(() => expect(cards()[1]?.dataset.phase).toBe("waiting_input"));
     expect(cards().some(node => node.dataset.selected)).toBe(false);
+    expect(host.all().some(node => node.textContent === t.waitingUpdated)).toBe(true);
+    expect(host.all().some(node => node.textContent === t.waitingGone)).toBe(false);
     expect(target).not.toHaveProperty("selectionId");
+  } finally { panel.dispose(); }
+});
+
+it("旧气泡在第一次读取快照前已换轮，不切窗、不定位新问题，仍提供新卡片", async () => {
+  const event = { ...codexTarget, selectionId: "30d24245-9bde-43fb-9899-638c6a2674ec" };
+  const { host, panel } = setup();
+  try {
+    call.mockResolvedValue(sessionData("waiting_input"));
+    const target = waitingTarget(event)!;
+    expect(await panel.returnIfCurrent(target)).toBe(false);
+    expect(invokeNative.mock.calls.some(([command]) => command === "return_to_codex")).toBe(false);
+    await panel.open("sessions", target, t.errors.session_return_failed);
+    expect(host.all().some(node => node.dataset.selected === "true")).toBe(false);
+    expect(host.all().some(node => node.textContent === t.errors.session_return_failed)).toBe(false);
+    expect(host.all().some(node => node.textContent === t.waitingUpdated)).toBe(true);
+    expect(host.all().some(node => node.textContent === t.acknowledgeWait)).toBe(true);
   } finally { panel.dispose(); }
 });
 
@@ -1884,6 +1903,8 @@ it.each([false, true])("看板的其他会话更新不中断待答操作，换�
     pushChange();
     await vi.waitFor(() => expect(project()).toBe("项目"));
     expect(ack()).toBe(held);
+    const menu = () => cards()[0]!.all().find(n => n.firstElementChild?.textContent === t.moreActions)!;
+    Object.assign(menu(), { open: true });
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal("navigator", { clipboard: { writeText } });
     cards()[0]!.all().find(n => n.textContent === "复制定位信息")!.dispatchEvent(new Event("click"));
@@ -1892,6 +1913,8 @@ it.each([false, true])("看板的其他会话更新不中断待答操作，换�
     pushChange();
     await vi.waitFor(() => expect(ack()).not.toBe(held));
     expect(cards()[0]!.dataset.selected).toBeUndefined();
+    expect(menu()).toHaveProperty("open", false);
+    expect(document.activeElement).toBe(host.all().find(n => n.textContent === t.sessionCounts(1, 0, 1)));
     ack().dispatchEvent(new Event("click"));
     await vi.waitFor(() => expect(local).toHaveBeenCalledWith("local-token", "/observations/ack",
       expect.objectContaining({ sessionId: target.sessionId, selectionId: "round-2", sequence: 2 })));

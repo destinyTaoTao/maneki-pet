@@ -51,6 +51,7 @@ function usageTargetProvider(target: AssistantTarget): UsageProvider | "overview
 interface SessionControls {
   card: HTMLElement;
   signature: string;
+  selectionId: string | undefined;
   updateLocation(location: ReturnType<typeof sessionLocation>): void;
   primary: HTMLButtonElement;
   returnHint: HTMLElement;
@@ -411,7 +412,13 @@ export function createAssistantPanel(
       return;
     }
     if (selectedWait && !selected && snapshot) {
-      items.push(el("p", selectedWait.phase && selectedWait.phase !== "waiting_input" ? t.sessionChanged : t.waitingGone));
+      const { phase, clientId, sourceId, host, sessionId } = selectedWait;
+      if (phase && phase !== "waiting_input") items.push(el("p", t.sessionChanged));
+      else {
+        // 仅用于解释旧定位为何结束。不能把当前卡片当作旧气泡的操作目标。
+        const sameSession = findCurrentSession(sources, { clientId, sourceId, host, sessionId });
+        items.push(el("p", sameSession ? t.waitingUpdated : t.waitingGone));
+      }
     }
     if (!rows.length) {
       if (focusRequested && snapshot) {
@@ -542,7 +549,7 @@ export function createAssistantPanel(
       if (ack) actions.append(ack);
       if (session.acknowledged && card.dataset.phase === "waiting_input") actions.append(el("small", t.acknowledgedWait));
       const more = el("details");
-      more.open = old?.card.dataset.phase === card.dataset.phase && old?.more.open === true;
+      more.open = old?.card.dataset.phase === card.dataset.phase && old?.selectionId === session.selectionId && old?.more.open === true;
       more.append(el("summary", t.moreActions));
       if (canReturn || canFocus) more.append(copy);
       const dismiss = observationButton(t.dismissObservation, "dismiss");
@@ -550,7 +557,7 @@ export function createAssistantPanel(
       actions.append(more);
       context.append(meta);
       card.append(context, returnHint, actions);
-      sessionControls.set(key, { card, signature, updateLocation, primary, ack, more, copy, dismiss, returnHint });
+      sessionControls.set(key, { card, signature, selectionId: session.selectionId, updateLocation, primary, ack, more, copy, dismiss, returnHint });
       dest.push(card);
       if (selected === session) card.dataset.selected = "true";
     }
@@ -572,7 +579,8 @@ export function createAssistantPanel(
         const [key, old] = previous;
         const current = sessionControls.get(key);
         // 定位轮次结束时，焦点回到概览，避免跟着旧卡片滚到末尾或直接落在另一条会话的操作上。
-        if (old.card.dataset.selected === "true" && !selected && rows.length) {
+        const waitChanged = old.card.dataset.phase === "waiting_input" && current && old.selectionId !== current.selectionId;
+        if (rows.length && (waitChanged || (old.card.dataset.selected === "true" && !selected))) {
           counts.focus();
           content.scrollTop = 0;
         } else if (!current) close.focus();

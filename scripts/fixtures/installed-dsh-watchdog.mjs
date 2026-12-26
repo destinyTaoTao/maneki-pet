@@ -103,6 +103,11 @@ export async function verifyInstalledDsh({ meta, lab, appdata, evidence, cdp, op
           case "next-question": {
             assert.equal(id, proof.waiting.sessionId);
             proof.nextQuestion = await visibleCard(id, "waiting_input", "dsh", "available");
+            assert.equal(proof.nextQuestion.selected, false);
+            assert.equal(proof.nextQuestion.moreOpen, false);
+            assert.equal(proof.nextQuestion.focused, false);
+            const updated = await board.evaluate('document.querySelector("#watchdog-panel").innerText.includes("同一会话的待答已更新")');
+            assert.equal(updated, !quiet, "only the old bubble selection needs a changed-wait hint");
             const { waiting } = await briefing();
             assert.equal(waiting.filter(row => row.sessionId === id).length, 1);
             if (!quiet) assert.ok(waiting.some(row => row.sessionId === codex.sessionId));
@@ -125,6 +130,9 @@ export async function verifyInstalledDsh({ meta, lab, appdata, evidence, cdp, op
             proof.subscriberFrames = frames.length;
             assert.equal(new Set(frames.map(e => e.connection + "/" + e.eventId)).size, frames.length, "duplicate on one WebSocket");
             assert.equal(proof.waitingEvents, quiet ? 0 : 2);
+            proof.selections = new Set(frames.map(e => e.selectionId)).size;
+            assert.equal(proof.selections, proof.waitingEvents, "one distinct selection per waiting round");
+            assert.ok(frames.every(e => typeof e.selectionId === "string" && e.selectionId.length === 36));
             await board.capture(join(evidence, quiet ? "quiet-board-completed.png" : "board-completed.png"));
             host.send("finish");
             break;
@@ -195,6 +203,7 @@ export async function verifyInstalledDsh({ meta, lab, appdata, evidence, cdp, op
       }
       return { phase: card.dataset.phase, project: card.querySelector('strong').textContent,
         host: ${JSON.stringify(host)}, sessionId: ${JSON.stringify(id)}, selected: card.dataset.selected === 'true',
+        moreOpen: card.querySelector('.session-actions > details').open, focused: card.contains(document.activeElement),
         primaryAction: card.querySelector('.session-primary')?.textContent };
     })()`), `visible ${host} watchdog card: ${phase} ${acknowledgement ?? ""}`);
   }
