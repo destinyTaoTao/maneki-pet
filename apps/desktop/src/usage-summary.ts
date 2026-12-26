@@ -235,7 +235,9 @@ export function createUsageSummary(deps: SummaryDeps) {
     const stamp = el("small");
     const foot = el("span");
     foot.className = "usage-foot";
-    foot.append(track, stamp);
+    const position = el("span");
+    position.className = "usage-position";
+    foot.append(track, stamp, position);
     cycle.append(headline, primary, foot);
     action.append(cycle, options, sortWrap);
 
@@ -268,7 +270,9 @@ export function createUsageSummary(deps: SummaryDeps) {
     const isApi = (apiUsageProviders as readonly string[]).includes(provider);
     if (isApi) action.hidden = true;
     let expiry: ReturnType<typeof setTimeout> | undefined;
-    function render(title: string, detail = "", state = "", percent?: number) {
+    function render(title: string, detail = "", state = "", percent?: number, counter = "") {
+      position.textContent = counter;
+      position.hidden = !counter;
       primary.textContent = title;
       stamp.textContent = detail;
       stamp.hidden = !detail;
@@ -288,9 +292,9 @@ export function createUsageSummary(deps: SummaryDeps) {
       next = value?.next;
       if (!value) return render(t.briefNone);
       const counter = next ? `${value.position}/${value.count} ⇄` : "";
-      const detail = [value.note, value.reset, counter].filter(Boolean).join(" · ");
+      const detail = [value.note, value.reset].filter(Boolean).join(" · ");
       render((value.state === "old" ? t.briefOld : "") + [value.period, value.value].filter(Boolean).join("  "),
-        detail, value.state, value.remainingPercent);
+        detail, value.state, value.note ? undefined : value.remainingPercent, counter);
       cycle.setAttribute("aria-label", [name, data.plan && t.briefPlan(data.plan), value.amount, value.when,
         next ? t.briefSwitch(value.position, value.count) : t.briefCard(name)].filter(Boolean).join(" · "));
       if (value.expires) expiry = setTimeout(() => show(data, chosen), Math.max(1, value.expires - now));

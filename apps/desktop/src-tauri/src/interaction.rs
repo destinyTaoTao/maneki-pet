@@ -372,7 +372,7 @@ mod tests {
     fn opening_panel_outside_window_restores_pass_through_without_cursor_motion() {
         let state = InteractionState::default();
         let mut ignored = true;
-        let mut actual = false; // assistant_view 已直接恢复点击，光标仍在空白处。
+        let mut actual = false; // 托盘已直接恢复点击，光标仍在空白处。
         state.invalidate_cursor();
         assert!(state.sync_cursor(&mut ignored, true, |value| {
             actual = value;

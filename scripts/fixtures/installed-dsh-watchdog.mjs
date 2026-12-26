@@ -7,9 +7,10 @@ import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { acceptanceProfile } from "./windows-profile.mjs";
 import { promisify } from "node:util";
+import { verifyMenuPage, closeInstalledMenu } from "./installed-panel.mjs";
 
 // 由已校验安装身份和隔离目录的 Windows 首帧验收入口调用。
-export async function verifyInstalledDsh({ meta, lab, appdata, evidence, cdp, openBoard, until, wave, briefing, quiet, codexObserver }) {
+export async function verifyInstalledDsh({ meta, lab, appdata, evidence, cdp, until, wave, briefing, quiet, codexObserver }) {
   const config = join(appdata, "com.manekipet.desktop/runtime");
   const env = acceptanceProfile(appdata, evidence);
   const cwd = join(evidence, quiet ? "watchdog-quiet" : "watchdog-demo");
@@ -67,7 +68,9 @@ export async function verifyInstalledDsh({ meta, lab, appdata, evidence, cdp, op
               await cdp.capture(join(evidence, "pet-waiting.png"));
               await cdp.evaluate(bubble + ".click()");
             }
-            board = await openBoard();
+            await verifyMenuPage(cdp, until, "sessions");
+            board = cdp;
+            const startIndex = cdp.events.length;
             proof.waiting = await visibleCard(id, "waiting_input");
             await codexObserver.reportSession({ ...codex, phase: "waiting_input" });
             codexReported = true;
@@ -104,8 +107,8 @@ export async function verifyInstalledDsh({ meta, lab, appdata, evidence, cdp, op
               await visibleCard(codex.sessionId, "waiting_input", "Codex", "seen");
               const after = await order();
               assert.deepEqual(after, ["dsh", "Codex"]);
-              const sessionReads = board.events.filter(event => event.kind === "session-snapshot").length;
-              assert.ok(sessionReads > 0, "independent panel read the session-only snapshot");
+              const sessionReads = board.events.slice(startIndex).filter(event => event.kind === "session-snapshot").length;
+              assert.ok(sessionReads > 0, "inline progress menu read the session-only snapshot");
               proof.priority = { before, after, sessionReads };
               await board.capture(join(evidence, "quiet-priority.png"));
             }
@@ -165,21 +168,11 @@ export async function verifyInstalledDsh({ meta, lab, appdata, evidence, cdp, op
     }
   } finally {
     try {
-      if (board) await closeBoard();
+      if (board) await closeInstalledMenu(board, until);
       if (quiet) await setDnd(false);
       if (codexReported) await codexObserver.reportSession({ ...codex, phase: "cancelled" });
     }
     finally { await cli("revoke", client); }
-  }
-
-  async function closeBoard() {
-    const { socket } = board;
-    try {
-      // 点击后原生窗口可能先于 CDP 回应销毁，最终以独立页面断开为准。
-      await board.evaluate(`setTimeout(() => [...document.querySelectorAll("#watchdog-panel button")]
-        .find(b => b.textContent === "回到桌宠").click(), 0); true`);
-      await until(() => socket.readyState === WebSocket.CLOSED, "secondary WebView destroyed");
-    } finally { socket.close(); }
   }
 
   async function setDnd(enabled) {

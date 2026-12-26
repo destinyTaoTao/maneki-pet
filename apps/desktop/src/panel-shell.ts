@@ -29,13 +29,8 @@ export function createPanelElements() {
   return { panel, assistantHost, runtimeInfo, runtimeStateLine, runtimeLimitsLine, runtimeDndLine };
 }
 
-/** 只登记可见的实体控件。头像之间、开关与桌宠之间都保留穿透。 */
+/** 同一时刻只存在一个二级菜单命中区，透明圆角外继续穿透。 */
 export function assistantRegions(host: HTMLElement): HTMLElement[] {
   if (host.hidden) return [];
-  const selector = host.dataset.compact === "true"
-    ? ".assistant-drawer > nav, .panel-close, .panel-reload, .assistant-notice:not(:empty), " +
-      ".wardrobe-choices button, .preference-row, .murmur-snooze, .murmur-preference p:not(:empty), " +
-      ".motion-tabs, .motion-choices:not([hidden]) button"
-    : ".assistant-drawer > nav, .assistant-paper";
-  return Array.from(host.querySelectorAll<HTMLElement>(selector)).filter(el => el.getClientRects().length > 0);
+  return Array.from(host.querySelectorAll<HTMLElement>(".assistant-paper")).filter(el => el.getClientRects().length > 0);
 }

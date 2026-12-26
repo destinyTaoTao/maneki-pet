@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir, release, cpus } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -49,10 +49,9 @@ async function until(check, label, timeoutMs = 15000) {
   throw new Error(label + " timed out", { cause: last });
 }
 
-// 桌宠和看板各有自己的 WebView2 用户目录。只从本轮临时目录读取系统分配的回环端口，
-// 并核对同一浏览器实例的随机路径。看板销毁重建时要重新发现端口，不能复用旧页面。
-async function connect(label) {
-  const file = join(evidence, "webview", label, "EBWebView", "DevToolsActivePort");
+// 只从本轮隔离主窗读取系统分配的回环端口，并核对同一浏览器的随机路径。
+async function connect() {
+  const file = join(evidence, "webview", "main", "EBWebView", "DevToolsActivePort");
   const endpoint = await until(async () => {
     const [rawPort, identity] = readFileSync(file, "utf8").trim().split(/\r?\n/);
     assert.match(rawPort, /^\d{1,5}$/);
@@ -71,7 +70,7 @@ async function connect(label) {
       if (item.type !== "page") return false;
       const { origin, pathname } = new URL(item.url);
       return origin === "http://tauri.localhost" &&
-        (label === "main" ? pathname === "/" || pathname === "/index.html" : pathname === "/assistant.html");
+        (pathname === "/" || pathname === "/index.html");
     });
     if (!page) return;
     const url = new URL(page.webSocketDebuggerUrl);
@@ -79,7 +78,7 @@ async function connect(label) {
     assert.equal(url.host, host);
     assert.match(url.pathname, /^\/devtools\/page\/[a-z\d-]+$/i);
     return url;
-  }, "installed WebView " + label);
+  }, "installed pet WebView");
   const socket = new WebSocket(endpoint);
   await once(socket, "open", { signal: AbortSignal.timeout(3000) });
   const requests = new Map();
@@ -87,7 +86,7 @@ async function connect(label) {
   let nextId = 0;
   socket.addEventListener("message", ({ data }) => {
     const msg = JSON.parse(data);
-    if (dshMode && label === "assistant" && msg.method === "Network.responseReceived" &&
+    if (dshMode && msg.method === "Network.responseReceived" &&
         msg.params.type === "Fetch" && msg.params.response.status === 200 &&
         msg.params.response.url === "http://127.0.0.1:18100/v1/assistant/snapshot?view=sessions") {
       events.push({ kind: "session-snapshot" });
@@ -288,13 +287,12 @@ async function verifyFrames(cdp, env) {
   if (panelMode) {
     await observer.reportSession({ ...session, phase: "cancelled" });
     result.panel = await verifyInstalledPanel({
-      cdp, evidence, appdata, until, openBoard: () => connect("assistant"),
+      cdp, evidence, appdata, until,
       testToast: process.env.MANEKI_TOAST_ACCEPTANCE === "1",
     });
     console.log("PASS installed panel", JSON.stringify(result.panel));
   } else if (dshMode) {
     const options = { meta, lab, appdata, evidence, cdp, until, wave: clips.wave, codexObserver: observer,
-      openBoard: () => connect("assistant"),
       briefing: () => clientFor("acceptance-installed-bot").getBriefing() };
     result.normal = await verifyInstalledDsh({ ...options, quiet: false });
     result.quiet = await verifyInstalledDsh({ ...options, quiet: true });
@@ -344,7 +342,7 @@ async function verifyMenu(cdp, desktopId, env) {
     rows.every((r, i) => Math.floor(r.ElapsedSeconds / 5) === i), "incomplete 5-second sampling windows");
   assert.ok(rows.every(r => r.RuntimeProcesses === 1 && r.DesktopMiB > 0 && r.RuntimeMiB > 0 &&
     r.WebView2RendererMiB > 0 && r.TotalMiB > 0), "missing desktop, Runtime or WebView2 renderer");
-  const after = await connect("main");
+  const after = await connect();
   try {
     assert.equal(await playing(after), pageOrigin, "main WebView reloaded during measurement");
   } finally { after.socket.close(); }
@@ -370,10 +368,11 @@ try {
   };
   app = spawn(executable, [], { stdio: "ignore", windowsHide: true, env });
   await once(app, "spawn");
-  cdp = await connect("main");
+  cdp = await connect();
   await until(() => cdp.evaluate('!!document.querySelector(".player-root")'), "desktop player");
   if (menuMode) await verifyMenu(cdp, app.pid, env);
   else await verifyFrames(cdp, env);
+  assert.deepEqual(readdirSync(join(evidence, "webview")), ["main"], "no second WebView user data directory");
   result.passed = true;
 } catch (error) {
   result.passed = false;

@@ -2,7 +2,6 @@ import type { PetState } from "@maneki-pet/core";
 
 export const uiText = {
   loading: "正在唤醒小招…",
-  openingPanel: "正在打开面板…",
   petMenuHint: "右键或按 Shift+F10 打开快捷操作",
   quickSettings: "小招快捷操作",
   quickAll: "设置",
@@ -13,7 +12,7 @@ export const uiText = {
   viewWaiting: "查看这条待答",
   focusHost: (host: string) => `切回 ${host}`,
   answerInCodex: "去 Codex 回应",
-  openWatchdog: "打开守夜看板",
+  openWatchdog: "打开任务进度",
   overview: "会话概览",
   closeOverview: "收起会话概览",
   overviewWaiting: "有待答",
@@ -27,10 +26,10 @@ export const uiText = {
       ? `待答 ${waiting} · 进行中 ${active}`
       : [waiting && `${waiting} 项待答`, active && `${active} 项进行中`].filter(Boolean).join(" · "),
   overviewMore: (more: number, truncated: boolean) => more
-    ? `另 ${more}${truncated ? "+" : ""} 项` : truncated ? "更多" : "守夜",
+    ? `另 ${more}${truncated ? "+" : ""} 项` : truncated ? "更多" : "进度",
   overviewPhases: { waiting_input: "待答", thinking: "思考中", working: "工作中" },
   overviewSeen: "已看",
-  viewSession: "在守夜看板中定位",
+  viewSession: "在进度中定位",
   notEnabled: "未启用",
   interactionUnavailable: "轮廓交互暂不可用，可从托盘显示小招并打开设置",
   packLabel: "形象",
@@ -92,7 +91,7 @@ export const uiText = {
     "nose-boop": "蹭蹭鼻尖",
     "star-gaze": "抬头看星星",
   } as Record<string, string>,
-  petAction: "摸摸小招，工作或待答时打开守夜",
+  petAction: "摸摸小招，工作或待答时打开进度",
   invalidPack: "动作包未通过校验",
   integrityFailure: "动作包素材哈希或大小不匹配",
   mediaFailure: "动作包素材格式不正确",

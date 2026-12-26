@@ -1,6 +1,5 @@
 import { CompanionPowerGuard } from "./companion-power.js";
 import {
-  isUsageProvider,
   observationHostLabel,
   observationHosts,
   type ObservationHost,
@@ -15,10 +14,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { createAssistantPanel, AssistantTarget } from "./assistant-panel.js";
 import { createAssistantSession } from "./assistant-session.js";
-import type { PanelRequest } from "./panel-protocol.js";
-import { bindPopupDismiss, createLayoutController, createSessionNavigation } from "./assistant-layout.js";
+import { createPetMenu, listenForMenu } from "./pet-menu.js";
+import { bindPopupDismiss, createSessionNavigation } from "./assistant-layout.js";
 import { assistantRegions, createPanelElements } from "./panel-shell.js";
-import { createPanelWindow } from "./panel-window.js";
 import { createMotionPicker } from "./pet-motion.js";
 import { createPetWardrobe, petPortrait, petVariantForPack, preferredPackOrder } from "./pet-wardrobe.js";
 import { assistantText } from "./assistant-text.js";
@@ -72,17 +70,9 @@ const status = document.createElement("div");
 status.className = "status-bubble";
 status.setAttribute("role", "status");
 status.textContent = uiText.loading;
-const progress = document.createElement("span");
-progress.className = "panel-progress";
-progress.setAttribute("role", "status");
-progress.hidden = true;
-progress.textContent = uiText.openingPanel;
-let progressTimer: ReturnType<typeof setTimeout> | undefined;
-
 const { panel, assistantHost, runtimeInfo, runtimeStateLine, runtimeLimitsLine, runtimeDndLine } = createPanelElements();
 let selectedPack: string | undefined;
 const packs = new Map<string, ValidatedPetPack>();
-const failedPacks: string[] = [];
 function choosePack(id: string): void {
   if (!packs.has(id)) return;
   if (id !== selectedPack) applyPack(id);
@@ -95,7 +85,7 @@ const motion = createMotionPicker(
   () => player.setState(latestExpression),
   id => player.playAction(id),
 );
-app.append(status, progress, petButton);
+app.append(status, petButton);
 const quickMenu=document.createElement("aside");
 quickMenu.id = "pet-quick-menu";
 petButton.setAttribute("aria-controls", quickMenu.id);
@@ -140,14 +130,6 @@ quickDndText.textContent = uiText.dndLabel;
 quickDndLabel.append(quickDnd, quickDndDisc, quickDndText);
 const quickAll = orbitItem("settings", assistantText.settings, "quick-all");
 quickMenu.append(quickWatch, quickUsage, quickDndLabel, quickAll);
-function closeUsageSummary() {
-  usageSummary.close();
-  delete quickMenu.dataset.usage;
-}
-function backToQuickMenu() {
-  closeUsageSummary();
-  quickUsage.focus();
-}
 let usageOrderState = loadUsageOrder(typeof localStorage === "undefined" ? undefined : localStorage);
 const usageOrder: UsageOrderPreference = {
   current: () => usageOrderState,
@@ -155,7 +137,6 @@ const usageOrder: UsageOrderPreference = {
     usageOrderState = saveUsageOrder(order, typeof localStorage === "undefined" ? undefined : localStorage);
     usageSummary.syncOrder();
     inline?.syncUsageOrder();
-    panelWindow.sync();
   },
 };
 const usageSummary = createUsageSummary({
@@ -166,15 +147,15 @@ const usageSummary = createUsageSummary({
   read: (token, provider, signal) => localCall(token, `/usage/${provider}`, undefined, "GET", { signal, timeoutMs: 3000 }),
   refresh: (token, provider, signal) => readUsage(token, provider, true, signal),
   recover: (key, at) => usageAlerts?.openrouter.recover(key, at),
-  close() { setQuickOpen(false); petButton.focus(); },
+  close: () => menu.close(),
   clients: async (token, signal) =>
     (await localCall<{ clients: PairedClient[] }>(token, "/clients", undefined, "GET", { signal, timeoutMs: 3000 })).clients,
   providers: (token, signal) => listUsageProviders(token, signal),
   order: usageOrder,
-  back: backToQuickMenu,
+  back: () => menu.parent(),
   details(provider) {
     const view: AssistantTarget = !provider ? "usage" : provider === "claude-code" ? "claude-usage" : `${provider}-usage`;
-    void openAssistant(view).catch(() => showBubble(uiText.runtimeUnavailable));
+    void openAssistant(view);
   },
 });
 quickMenu.append(usageSummary.root);
@@ -202,8 +183,9 @@ function createUsageAlerts(provider: UsageProvider): UsageAlerts {
       const id = crypto.randomUUID();
       return companionBubble?.showUsage(id, notice, target => {
         companionBubble?.dismiss(id);
-        const view: AssistantTarget = target === "overview" ? "usage" : target === "claude-code" ? "claude-usage" : `${target}-usage`;
-        void openAssistant(view).catch(() => showBubble(uiText.runtimeUnavailable));
+        if (target === "overview") return menu.summary();
+        const view: AssistantTarget = target === "claude-code" ? "claude-usage" : `${target}-usage`;
+        void openAssistant(view);
       }) ?? false;
     },
     hide: () => companionBubble?.dropUsage(provider),
@@ -287,6 +269,7 @@ async function refreshCompanionVisibility():Promise<boolean> {
   windowShown = windowVisible !== false;
   player.setVisible(!document.hidden && windowShown);
   interaction?.setWindowVisible(windowShown);
+  if (!windowShown) menu.close();
   if (!visible && nativeVisible) clearTransientSessions();
   if (visible && !nativeVisible) resyncRuntime?.();
   nativeVisible = visible;
@@ -294,42 +277,34 @@ async function refreshCompanionVisibility():Promise<boolean> {
   return visible;
 }
 let inline: ReturnType<typeof createAssistantPanel> | undefined;
-let inlineRevision = 0;
-let openingPanels = 0;
-const isPanelHidden = () => assistantHost.hidden && !panelWindow.active;
-function syncPanelBusy(): void {
-  companionPresence?.setBusy("panel", openingPanels > 0 || !quickMenu.hidden || !isPanelHidden() || !overview.root.hidden);
-  syncOverviewEntry();
-}
-const setQuickOpen = (open: boolean): void => {
-  if (!usageSummary.root.hidden) closeUsageSummary();
-  quickMenu.hidden = !open;
-  quickWatch.dataset.waiting = String(latestExpression === "waiting_input");
-  if (open) overview.close();
-  syncPanelBusy();
-  petButton.setAttribute("aria-expanded", String(open));
-  if (open) quickWatch.focus();
-};
 const navigation = createSessionNavigation();
-const layout = createLayoutController(
-  async target => {
-    if (isTauriRuntime()) await invoke("assistant_view", { open: target !== "closed", compact: target === "compact" });
-  },
-  target => {
-    if (target !== "closed") closeAssistant();
-    showBubble(uiText.interactionUnavailable);
-  },
-);
-function closeAssistant(): void {
+const menu = createPetMenu(loadMenu, (page, focus) => {
   navigation.cancel();
-  inlineRevision++;
-  inline?.close();
-  setQuickOpen(false);
-  app!.dataset.assistantOpen="false";
-  delete app!.dataset.panelCompact;
-  for(const node of [status,petButton,panel])node.inert=false;
-  if (document.hasFocus()) petButton.focus();
-  if (inline) layout.request("closed");
+  if (page !== "closed") overview.close();
+  if (!usageSummary.root.hidden) usageSummary.close();
+  if (page === "usage") quickMenu.dataset.usage = "true";
+  else delete quickMenu.dataset.usage;
+  quickMenu.hidden = page !== "quick" && page !== "usage";
+  quickWatch.dataset.waiting = String(latestExpression === "waiting_input");
+  app!.dataset.menu = page;
+  petButton.setAttribute("aria-expanded", String(page !== "closed"));
+  status.inert = page !== "closed" && status.dataset.interactive !== "true";
+  syncPanelBusy();
+  if (page === "quick") {
+    const entry = focus === "settings" ? quickAll : focus === "usage" ? quickUsage : quickWatch;
+    entry.focus({ preventScroll: true });
+  } else if (page === "usage") {
+    void usageSummary.open();
+  } else if (page === "closed" && document.hasFocus()) {
+    petButton.focus({ preventScroll: true });
+  }
+  interaction?.refresh();
+}, () => showBubble(uiText.runtimeUnavailable));
+
+const isPanelHidden = () => menu.page === "closed";
+function syncPanelBusy(): void {
+  companionPresence?.setBusy("panel", !isPanelHidden() || !overview.root.hidden);
+  syncOverviewEntry();
 }
 const daily = new DailyCompanion({
   now: Date.now, storage: localStorage,
@@ -371,113 +346,38 @@ const assistantSession = createAssistantSession(runtimeEvents, {
   },
 }, showBubble, change => {
   if (change === "routine.changed") void loadRoutine();
-  panelWindow.notify(change);
   inline?.notify(change);
 });
 
-// 副窗不可用才加载单窗看板。它和副窗一样仅复用主窗的凭证和变化通知。
-async function openInline({ target, waiting, message }: PanelRequest) {
-  const request = ++inlineRevision;
-  openingPanels++;
-  syncPanelBusy();
-  try {
-    if (!inline) {
-      const { createAssistantPanel } = await import("./assistant-panel.js");
-      if (inlineRevision !== request) return;
-      panel.append(motion.root);
-      app!.append(panel, assistantHost);
-      inline = createAssistantPanel(assistantHost, closeAssistant, showBubble, panel, {
-        onEvent() {}, onReady() {}, onDisconnected() {}, say: sayCompanion,
-      }, runtimeInfo, usageAlerts, music, {
-        wardrobe: wardrobe.root, stopPreview: motion.stop, ...(roaming && { travel: roaming }), usageOrder,
-        onLayout: compact => layout.request(compact ? "compact" : "panel"),
-      }, { requestAccess: assistantSession.ensureConnected });
-      inline.setCompanionAvailability(companionAvailability);
-      if (selectedPack) inline.setPetAppearance(selectedPack);
-    }
-    app!.dataset.assistantOpen = "true";
-    await inline.open(target, waiting, message);
-  } catch (error) {
-    if (inlineRevision === request) closeAssistant();
-    throw error;
-  } finally {
-    openingPanels--;
-    syncPanelBusy();
-  }
+// 首次进入进度、设置或来源管理时才加载。事件、凭证和播放器始终由本窗持有。
+async function loadMenu() {
+  const { createAssistantPanel } = await import("./assistant-panel.js");
+  panel.append(motion.root);
+  app!.append(assistantHost);
+  inline = createAssistantPanel(assistantHost, menu.close, showBubble, panel, {
+    onEvent() {}, onReady() {}, onDisconnected() {}, say: sayCompanion,
+  }, runtimeInfo, usageAlerts, music, {
+    wardrobe: wardrobe.root, stopPreview: motion.stop, ...(roaming && { travel: roaming }), usageOrder,
+    parent: menu.parent,
+  }, { requestAccess: assistantSession.ensureConnected });
+  inline.setCompanionAvailability(companionAvailability);
+  return inline;
 }
 
 let companionAvailability: string | null = null;
 function setCompanionAvailability(reason: string | null) {
   companionAvailability = reason;
   inline?.setCompanionAvailability(reason);
-  panelWindow.sync();
 }
 function stopPreview(restore = true) {
   if (!motion.active) return;
   motion.stop(restore);
-  panelWindow.stopPreview();
 }
-const panelWindow = createPanelWindow({
-  settings: () => ({
-    selected: selectedPack ?? null,
-    packs: Array.from(packs, ([id, { pack }]) => ({ id, name: pack.name, actions: pack.actions.map(a => a.id) })),
-    failed: failedPacks,
-    enabled: {
-      ...(Object.fromEntries(
-        usageProviders.map(provider => [provider, usageAlerts?.[provider].isEnabled() ?? false]),
-      ) as Record<UsageProvider, boolean>),
-      music: music?.isEnabled() ?? false,
-    },
-    musicUnavailable: music?.unavailable ?? false,
-    usageOrder: usageOrder.current(),
-    ...(roaming && { motion: roaming.current() }),
-    companion: companionAvailability,
-    runtime: { state: runtimeStateLine.textContent, limits: runtimeLimitsLine.textContent, dnd: runtimeDndLine.textContent },
-  }),
-  access: assistantSession.ensureConnected,
-  say: sayCompanion,
-  choose: choosePack,
-  preview: (pack, preview) => {
-    if (pack === selectedPack) motion.start(preview.type, preview.value);
-  },
-  restore: () => motion.stop(),
-  preparing(pending) {
-    clearTimeout(progressTimer);
-    petButton.setAttribute("aria-busy", String(pending));
-    if (pending) progressTimer = setTimeout(() => { progress.hidden = false; }, 120);
-    else progress.hidden = true;
-  },
-  motion(mode) {
-    roaming?.setMode(mode);
-    panelWindow.sync();
-  },
-  usageRecovered(key, observedAt) {
-    usageAlerts?.openrouter.recover(key, observedAt);
-  },
-  usageOrder(order) {
-    usageOrder.setOrder(order);
-  },
-  setting(name, enabled) {
-    if (typeof enabled !== "boolean") return;
-    if (name === "music") music?.setEnabled(enabled);
-    else if (isUsageProvider(name)) usageAlerts?.[name].setEnabled(enabled);
-    panelWindow.sync();
-  },
-  shown: compact => { app.dataset.panelCompact = String(compact); },
-  closed: closeAssistant,
-  fallback(request) {
-    void openInline(request).catch(() => showBubble(uiText.runtimeUnavailable));
-  },
-  unavailable: () => showBubble(uiText.interactionUnavailable),
-});
-const runtimeDetails = new MutationObserver(() => panelWindow.sync());
-runtimeDetails.observe(runtimeInfo, { childList: true, subtree: true, characterData: true });
-window.addEventListener("pagehide", () => runtimeDetails.disconnect(), { once: true });
 const overview = createSessionOverview({
   read: assistantSession.readSessions,
   canReturn: () => codexLinksAvailable,
   canFocusHost: () => hostFocusAvailable,
-  openBoard: () => void openAssistant().catch(() => showBubble(uiText.runtimeUnavailable)),
+  openBoard: () => void openAssistant(),
   locate: target => void locateSession(target),
   presented: targets => waitingNotices.presented(targets),
   onToggle: () => { navigation.cancel(); syncPanelBusy(); },
@@ -489,7 +389,7 @@ app.append(overview.entry, overview.root);
 
 function syncOverviewEntry(): void {
   const state = usageExpressionReady && nativeVisible ? latestExpression : undefined;
-  const free = !openingPanels && quickMenu.hidden && isPanelHidden() && status.dataset.visible !== "true";
+  const free = isPanelHidden() && status.dataset.visible !== "true";
   overview.setEntry(state, free);
 }
 function clearTransientSessions(): void {
@@ -500,22 +400,10 @@ function clearTransientSessions(): void {
 }
 
 async function openAssistant(target: AssistantTarget = "sessions", waiting?: SessionTarget, message?: string): Promise<void> {
-  // 切换窗口期间维持占用，否则会在菜单收起与面板出现之间消耗待答通知。
-  navigation.cancel();
-  openingPanels++;
-  overview.close();
-  setQuickOpen(false);
-  try {
-    // 面板会抑制主动气泡，用户点播的手动气泡仍可关闭。
-    status.inert = status.dataset.interactive !== "true";
-    if (runtimeToken) void refreshRuntimePanel(runtimeToken);
-    if (isTauriRuntime() && panelWindow.open({ target, waiting, message })) return;
-    return openInline({ target, waiting, message });
-  } finally {
-    openingPanels--;
-    syncPanelBusy();
-  }
+  if (runtimeToken && target === "settings") void refreshRuntimePanel(runtimeToken);
+  await menu.open(target, waiting, message);
 }
+
 quickDnd.addEventListener("change",()=>{
   const enabled=quickDnd.checked;
   if(!runtimeToken){quickDnd.checked=!enabled;return;}
@@ -538,32 +426,29 @@ quickDnd.addEventListener("change",()=>{
     }
   })();
 });
-quickWatch.addEventListener("click",()=>void openAssistant().catch(()=>showBubble(uiText.runtimeUnavailable)));
-quickUsage.addEventListener("click", () => {
-  quickMenu.dataset.usage = "true";
-  void usageSummary.open();
-});
-quickAll.addEventListener("click",()=>void openAssistant("settings").catch(()=>showBubble(uiText.runtimeUnavailable)));
-document.addEventListener("pointerdown",(event)=>{
-  if(quickMenu.hidden||!(event.target instanceof Node))return;
-  if(!quickMenu.contains(event.target)&&!petButton.contains(event.target))setQuickOpen(false);
+quickWatch.addEventListener("click", () => void openAssistant());
+quickUsage.addEventListener("click", menu.summary);
+quickAll.addEventListener("click", () => void openAssistant("settings"));
+document.addEventListener("pointerdown", event => {
+  if (isPanelHidden() || !(event.target instanceof Node)) return;
+  const target = event.target;
+  if (![quickMenu, assistantHost, petButton, status].some(el => el.contains(target))) menu.close();
 });
 window.addEventListener("pagehide", () => {
-  inlineRevision++;
-  inline?.dispose();
-  usageSummary.close();
+  menu.dispose();
   assistantSession.dispose();
 }, { once: true });
 if (isTauriRuntime()) {
-  const unavailable = () => showBubble(uiText.runtimeUnavailable);
-  const openBoard = () => void openAssistant().catch(unavailable);
-  // 先等原生监听注册完成，再取启动期间积压的打开请求，避免两条路径之间漏收。
   void listen("maneki://focus-latest-waiting", () => void focusLatestWaiting());
-  void listen("maneki://assistant-open", openBoard)
-    .catch(unavailable)
-    .then(() => invoke<boolean>("assistant_entry"))
-    .then(open => { if (open) openBoard(); })
-    .catch(unavailable);
+  void listenForMenu(
+    receive => listen("maneki://assistant-open", event => receive(event.payload)),
+    () => invoke("assistant_entry"),
+    target => {
+      revealPet();
+      if (target === "usage") menu.summary();
+      else void openAssistant(target);
+    },
+  ).catch(() => showBubble(uiText.runtimeUnavailable));
 }
 
 const bubbleView = createBubbleView({
@@ -630,6 +515,7 @@ document.addEventListener("visibilitychange", () => {
     visibilityGeneration++;
     nativeVisible = false;
     player.setVisible(false);
+    menu.close();
     clearTransientSessions();
     companionPresence?.setVisible(false);
   }
@@ -642,7 +528,6 @@ window.addEventListener("focus", () => {
 });
 window.addEventListener("pagehide", () => {
   visibilityGeneration++;
-  layout.dispose();
   clearInterval(visibilityTimer);
   routineGeneration++;
   daily.apply();
@@ -669,22 +554,25 @@ async function sayCompanion(): Promise<void> {
 }
 const companionSay = orbitItem("say", assistantText.companionSay);
 companionSay.addEventListener("click", () => {
-  setQuickOpen(false);
+  menu.close();
   petButton.focus();
   void sayCompanion().catch(() => showFeedback(assistantText.companionUnavailable));
 });
 quickMenu.insertBefore(companionSay, quickDndLabel);
-const dragHandle = isTauriRuntime() ? attachWindowDrag(petButton, panelWindow.close, roaming) : undefined;
+const dragHandle = isTauriRuntime() ? attachWindowDrag(petButton, menu.close, roaming) : undefined;
 
-const showQuickMenu = (): void => {
+function revealPet() {
   if (!windowShown) void refreshCompanionVisibility();
   if (roaming?.current() === "peek") void roaming.recover();
-  if (isPanelHidden() && !openingPanels) setQuickOpen(true);
+}
+const showQuickMenu = (): void => {
+  revealPet();
+  menu.quick();
 };
 window.addEventListener("blur", navigation.blur);
 const stopPopupDismiss = bindPopupDismiss(window, () => {
   overview.close();
-  if (!quickMenu.hidden) setQuickOpen(false);
+  menu.close();
 }, () => overview.initialFocusAt);
 window.addEventListener("pagehide", stopPopupDismiss, { once: true });
 petButton.addEventListener("keydown", (event) => {
@@ -695,15 +583,8 @@ petButton.addEventListener("keydown", (event) => {
 });
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing && !event.repeat) {
-    if (panelWindow.active) { panelWindow.back(); return; }
-    if (!assistantHost.hidden) {
-      if (!(event.target instanceof Node) || !assistantHost.contains(event.target)) inline?.backOrClose();
-      return;
-    }
-    if (!quickMenu.hidden) {
-      if (!usageSummary.root.hidden) return backToQuickMenu();
-      setQuickOpen(false);
-      petButton.focus();
+    if (!isPanelHidden()) {
+      if (!(event.target instanceof Node) || !assistantHost.contains(event.target)) menu.back();
       return;
     }
     if (!overview.root.hidden) {
@@ -753,20 +634,15 @@ if (isTauriRuntime()) {
 
 petButton.addEventListener("contextmenu", (event) => {
   event.preventDefault();
-  if (isPanelHidden()) setQuickOpen(quickMenu.hidden);
-  else if (panelWindow.active && panelWindow.compact) panelWindow.back();
-  else if (assistantHost.dataset.compact === "true") inline?.backOrClose();
-  else void openAssistant("settings").catch(() => showBubble(uiText.runtimeUnavailable));
+  if (isPanelHidden()) showQuickMenu();
+  else menu.back();
 });
 petButton.addEventListener("click", () => {
   if (dragHandle?.consumeRecentDrag()) return;
-  setQuickOpen(false);
+  if (!isPanelHidden()) { menu.close(); return; }
   stopPreview();
-  if (["thinking", "working", "waiting_input"].includes(latestExpression)) {
-    void openAssistant().catch(() => showBubble(uiText.runtimeUnavailable));
-  } else {
-    player.respondToTap();
-  }
+  if (["thinking", "working", "waiting_input"].includes(latestExpression)) void openAssistant();
+  else player.respondToTap();
 });
 function applyPack(id: string): void {
   const pack = packs.get(id);
@@ -776,10 +652,8 @@ function applyPack(id: string): void {
   if (companionPresence) syncCompanionDisplay(companionPresence.snapshot());
   document.documentElement.dataset.petTheme = petVariantForPack(id);
   player.loadPack(pack.pack, id, pack.manifest);
-  inline?.setPetAppearance(id);
   wardrobe.select(id, pack.pack.name);
   motion.update(pack.pack);
-  panelWindow.sync();
 }
 
 async function start(): Promise<void> {
@@ -788,10 +662,9 @@ async function start(): Promise<void> {
     for (const id of packOrder) {
       let pack: ValidatedPetPack;
       try { pack = await loadPack(id); }
-      catch (error) { wardrobe.showError(id); failedPacks.push(id); panelWindow.sync(); errors.push(error); continue; }
+      catch (error) { wardrobe.showError(id); errors.push(error); continue; }
       packs.set(id, pack);
       wardrobe.add(id, pack.pack.name);
-      if (packs.size > 1) panelWindow.sync();
       if (packs.size === 1) {
         applyPack(id);
         if (status.textContent === uiText.loading) {
@@ -845,7 +718,7 @@ async function locateSession(target?: SessionTarget): Promise<void> {
       message = assistantText.errors.runtime_unavailable;
     }
   }
-  if (request.canOpenBoard()) await openAssistant("sessions", fallback, message).catch(() => showBubble(uiText.runtimeUnavailable));
+  if (request.canOpenBoard()) await openAssistant("sessions", fallback, message);
 }
 
 async function focusLatestWaiting(): Promise<void> {
@@ -855,7 +728,7 @@ async function focusLatestWaiting(): Promise<void> {
     if (result.focused) { overview.close(); return; }
     if (request.canOpenBoard()) await openAssistant("sessions", result.target, result.target ? assistantText.errors.host_focus_failed : undefined);
   } catch {
-    if (request.canOpenBoard()) await openAssistant().catch(() => showBubble(uiText.runtimeUnavailable));
+    if (request.canOpenBoard()) await openAssistant();
   }
 }
 

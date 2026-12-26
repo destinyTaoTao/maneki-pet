@@ -19,8 +19,6 @@ export function createMotionPicker(
 
   let selected: HTMLButtonElement | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const actions = new Map<string, () => void>();
-  const states = new Map<string, () => void>();
   function stop(restoreDisplay = true) {
     if (!selected) return;
     clearTimeout(timer);
@@ -38,8 +36,6 @@ export function createMotionPicker(
 
   function update<T extends Pick<PetPack["actions"][number], "id">>(pack: { id?: string; actions: readonly T[] }) {
     stop();
-    actions.clear();
-    states.clear();
     const pages: { tab: HTMLButtonElement; options: HTMLElement }[] = [];
     tabs.replaceChildren();
     root.replaceChildren(tabs);
@@ -75,7 +71,6 @@ export function createMotionPicker(
           preview(choice, () => play(id));
         };
         const choice = button(label, start);
-        actions.set(id, start);
         choice.setAttribute("aria-pressed", "false");
         group.append(choice);
       }
@@ -89,7 +84,6 @@ export function createMotionPicker(
         preview(choice, () => display(state));
       };
       const choice = button(uiText.states[state], start);
-      states.set(state, start);
       choice.setAttribute("aria-pressed", "false");
       stateList.append(choice);
     }
@@ -98,11 +92,5 @@ export function createMotionPicker(
     stateList.append(hint);
     show(0);
   }
-  return {
-    root, update, stop, get active() { return !!selected; },
-    // 副窗点播复用已验证动作和同一个还原计时器。
-    start(type: "state" | "action", value: string) {
-      (type === "state" ? states : actions).get(value)?.();
-    },
-  };
+  return { root, update, stop, get active() { return !!selected; } };
 }

@@ -5,7 +5,6 @@ import {
   type AssistantSettingsView, type AssistantSnapshot, type PairedClient,
 } from "./assistant-client.js";
 import { assistantText as t } from "./assistant-text.js";
-import { petVariantForPack } from "./pet-wardrobe.js";
 import type { MusicDance } from "./music-dance.js";
 import { groupSessions, sessionBoard, sessionLocation, type SessionGrouping } from "./session-board.js";
 import * as runtime from "./runtime-client.js";
@@ -14,7 +13,7 @@ import {
   canFocusHostWindow, canReturnToCodex, findCurrentSession,
   isCodexSession, sessionTarget, type SessionTarget,
 } from "./session-return.js";
-import { observationHostLabel, sessionPhaseText, usageProviders } from "@maneki-pet/core";
+import { observationHostLabel, sessionPhaseText, usageProviderLabel, usageProviders } from "@maneki-pet/core";
 import { button, el, syncChildren } from "./panel-elements.js";
 import type { MotionPreference } from "./desktop-motion.js";
 import { hasDesktopScene } from "./desktop-scene.js";
@@ -91,14 +90,12 @@ export function createAssistantPanel(
   pet?: {
     wardrobe: HTMLElement;
     stopPreview(): void;
-    onLayout?(compact: boolean): void;
-    standalone?: boolean;
+    parent?(): void;
     travel?: MotionPreference;
     usageOrder?: UsageOrderPreference;
   },
   events?: AssistantFeed,
 ) {
-  const standalone = pet?.standalone === true;
   let snapshot: AssistantSnapshot | undefined;
   const running = new Set<Promise<unknown>>();
   let tab: View = "sessions";
@@ -123,7 +120,7 @@ export function createAssistantPanel(
       focusRequested = undefined;
       return;
     }
-    if (host.hidden) return;
+    if (host.hidden || tab === "usage") return;
     if (change === "routine.changed") void routine.refresh();
     else if (change === "connected") void refreshVisible().catch(showError);
     else if (change === "dnd.changed") {
@@ -152,14 +149,9 @@ export function createAssistantPanel(
   reload.className = "panel-reload";
   close.className = "panel-close";
   close.setAttribute("aria-label", t.close);
-  close.title = t.close;
-  header.append(heading, reload, close);
-  const tabs = el("nav");
-  tabs.setAttribute("aria-label", t.title);
-  const railMark = el("div", t.railMark);
-  railMark.className = "assistant-rail-mark";
-  railMark.setAttribute("aria-hidden", "true");
-  tabs.append(railMark);
+  const back = button(t.shortcutLabels.back, backOrClose);
+  back.className = "settings-back";
+  header.append(back, heading, reload, close);
   const notice = el("p");
   notice.className = "assistant-notice";
   notice.setAttribute("role", "status");
@@ -169,33 +161,11 @@ export function createAssistantPanel(
   }
   const content = el("main");
   const views = new Map<View, HTMLElement>();
-  const tabButtons = new Map<View, HTMLButtonElement>();
-  const openUsage = button(t.viewUsage, () => void showUsage());
-  const watchBadge = el("span");
-  watchBadge.className = "nav-waiting-badge";
-  watchBadge.hidden = true;
   for (const name of ["sessions", "settings"] as const) {
     const view = el("section");
     view.className = `assistant-${name}`;
     views.set(name, view);
     content.append(view);
-    const tabButton = button(t[name], () => {
-      if (name === "settings") selectCategory("home");
-      selectTab(name);
-      if (name === "settings") {
-        close.focus();
-        if (connection.token) void perform(refreshSettings);
-      }
-    });
-    tabButton.dataset.view = name;
-    if (name === "sessions") tabButton.append(watchBadge);
-    tabs.append(tabButton);
-    tabButtons.set(name, tabButton);
-    if (name === "sessions") {
-      openUsage.dataset.view = "usage";
-      tabs.append(openUsage);
-      tabButtons.set("usage", openUsage);
-    }
   }
 
   const usage = createUsagePanel({
@@ -221,9 +191,11 @@ export function createAssistantPanel(
       return deleteUsageProviderConfig(connection.token, provider);
     }),
     ...(pet?.usageOrder && { order: pet.usageOrder }),
-    returnToBoard: () => {
-      selectTab("sessions");
-      openUsage.focus();
+    onView(provider) {
+      heading.textContent = provider === "overview" ? t.usageTitle : usageProviderLabel[provider];
+      host.setAttribute("aria-label", heading.textContent);
+      back.textContent = provider === "overview" ? t.backToQuotas : t.shortcutLabels.back;
+      back.setAttribute("aria-label", back.textContent);
     },
     resetScroll: () => { content.scrollTop = 0; },
   }, usageAlerts);
@@ -255,7 +227,9 @@ export function createAssistantPanel(
   const shortcut = el("small");
   shortcut.className = "session-hotkey";
   shortcut.hidden = true;
-  groupSwitch.append(shortcut);
+  const sessionFooter = el("div");
+  sessionFooter.className = "session-footer";
+  sessionFooter.append(addHost, shortcut);
   function updateShortcut(): void {
     void invoke<unknown>("session_hotkey").catch(() => undefined).then(key => {
       if (disposed) return;
@@ -271,24 +245,18 @@ export function createAssistantPanel(
     byHost.setAttribute("aria-pressed", String(grouping === "host"));
   }
   updateGroupSwitch();
-  sessionToolbar.append(counts, addHost, groupSwitch);
+  sessionToolbar.append(counts, groupSwitch);
   sessionToolbar.hidden = true;
   const emptyBoard = el("div");
   emptyBoard.className = "session-empty";
   emptyBoard.hidden = true;
   const firstHost = button(t.openConnections, showConnections);
   firstHost.hidden = !isTauriRuntime();
-  const hostPills = el("div");
-  hostPills.className = "session-empty-hosts";
-  hostPills.setAttribute("aria-label", t.watchSources);
-  for (const label of ["Codex", "Claude Code", "Gemini CLI", "Cursor", "Copilot CLI", "OpenCode 2", "dsh", "ZCode"]) {
-    hostPills.append(el("span", label));
-  }
-  emptyBoard.append(el("h2", t.noSessions), el("p", t.startWatching), firstHost, hostPills);
+  emptyBoard.append(el("h2", t.noSessions), el("p", t.startWatching), firstHost);
   const sessionList = el("div");
   const reminderHistory = createReminderHistory((id, version) =>
     perform(() => mutate({ action: "reminder.retry", id, version })));
-  views.get("sessions")!.append(sessionToolbar, reminderHistory.root, sessionList, emptyBoard);
+  views.get("sessions")!.append(sessionToolbar, sessionList, emptyBoard, sessionFooter, reminderHistory.root);
 
   function showConnections(): void {
     selectTab("settings");
@@ -303,16 +271,6 @@ export function createAssistantPanel(
     return usage.select(provider);
   }
 
-  function syncLayout(): void {
-    const compact = !standalone && tab === "settings" &&
-      host.dataset.settingsPage !== "connections" && host.dataset.settingsPage !== "routine";
-    host.dataset.compact = String(compact);
-    const usageControl = tabButtons.get("usage")!;
-    usageControl.textContent = compact ? t.shortcutLabels.usage : t.viewUsage;
-    usageControl.setAttribute("aria-label", t.viewUsage);
-    if (!host.hidden) pet?.onLayout?.(compact);
-  }
-
   function selectTab(name: View): void {
     if (tab !== name) setNotice("");
     if (name !== "sessions") focusRequested = undefined;
@@ -321,37 +279,20 @@ export function createAssistantPanel(
     tab = name;
     host.dataset.tab = name;
     heading.textContent = name === "usage" ? t.usageTitle : name === "settings" ? t.settingsHome : t.title;
+    back.textContent = t.backToMenu;
+    back.setAttribute("aria-label", back.textContent);
+    host.setAttribute("aria-label", heading.textContent);
     reload.textContent = name === "usage" ? t.usageRefresh : t.reload;
-    reload.title = reload.textContent;
+    reload.setAttribute("aria-label", reload.textContent);
     content.scrollTop = 0;
     for (const [key, view] of views) view.hidden = key !== name;
-    for (const [key, tabButton] of tabButtons) tabButton.setAttribute("aria-pressed", String(key === name));
-    syncLayout();
   }
 
-  const drawer = el("div");
-  drawer.className = "assistant-drawer";
   const paper = el("div");
   paper.className = "assistant-paper";
   paper.append(header, notice, content);
-  drawer.append(tabs, paper);
-  host.append(drawer);
+  host.append(paper);
 
-  const setPetAppearance = (packId: string): void => {
-    const variant = petVariantForPack(packId);
-    heading.dataset.themeName = variant === "custom" ? "" : t.themeNames[variant];
-    if (variant === "custom") {
-      railMark.textContent = t.railMark;
-      return;
-    }
-    const avatar = el("img");
-    avatar.className = "assistant-rail-avatar";
-    avatar.alt = "";
-    avatar.draggable = false;
-    avatar.src = `/variants/${variant}.png`;
-    avatar.onerror = () => { if (railMark.contains(avatar)) railMark.textContent = t.railMark; };
-    railMark.replaceChildren(avatar);
-  };
   function showError(error: unknown): void {
     const code = error instanceof AssistantClientError ? error.code : "runtime_unavailable";
     setNotice(t.errors[code] ?? `${t.unknown}（${code}）`, "error");
@@ -388,21 +329,18 @@ export function createAssistantPanel(
     const items: HTMLElement[] = [];
     const others: HTMLElement[] = [];
     const last = !unavailable && snapshot?.observationReport;
-    if (last && !selectedWait) items.push(el("small", `${t.lastObservation} ${observationHostLabel[last.host]} · ${new Date(last.receivedAt).toLocaleString("zh-CN")}`));
     const sources = unavailable ? [] : snapshot?.observations ?? [];
     const selected = !selectionEnded && selectedWait ? findCurrentSession(sources, selectedWait) : undefined;
     const { rows, visible, waiting, active: running, partial } = sessionBoard(sources, selected);
-    sessionToolbar.hidden = !rows.length;
+    sessionToolbar.hidden = sessionFooter.hidden = !rows.length;
     if (!rows.length && (active === byPhase || active === byHost)) {
       if (unavailable || !snapshot) close.focus();
       else firstHost.focus();
     }
     emptyBoard.hidden = unavailable || !snapshot || rows.length > 0;
     counts.textContent = t.sessionCounts(waiting, running, rows.length);
-    watchBadge.hidden = waiting === 0;
-    watchBadge.textContent = waiting > 99 ? "99+" : String(waiting);
     if (tab === "sessions" && !host.hidden) {
-      if (active === firstHost && rows.length) addHost.focus();
+      if (active === firstHost && rows.length) counts.focus();
       if (active === addHost && !emptyBoard.hidden) firstHost.focus();
     }
     if (unavailable) {
@@ -550,13 +488,15 @@ export function createAssistantPanel(
       if (session.acknowledged && card.dataset.phase === "waiting_input") actions.append(el("small", t.acknowledgedWait));
       const more = el("details");
       more.open = old?.card.dataset.phase === card.dataset.phase && old?.selectionId === session.selectionId && old?.more.open === true;
-      more.append(el("summary", t.moreActions));
+      const disclosure = el("summary", t.moreActions);
+      disclosure.setAttribute("aria-label", t.moreActions);
+      more.append(disclosure);
       if (canReturn || canFocus) more.append(copy);
       const dismiss = observationButton(t.dismissObservation, "dismiss");
       more.append(dismiss);
       actions.append(more);
       context.append(meta);
-      card.append(context, returnHint, actions);
+      card.append(actions, returnHint, context);
       sessionControls.set(key, { card, signature, selectionId: session.selectionId, updateLocation, primary, ack, more, copy, dismiss, returnHint });
       dest.push(card);
       if (selected === session) card.dataset.selected = "true";
@@ -565,6 +505,7 @@ export function createAssistantPanel(
       syncChildren(otherSessions, others);
       items.push(otherSessions);
     }
+    if (last && !selectedWait) items.push(el("small", `${t.lastObservation} ${observationHostLabel[last.host]} · ${new Date(last.receivedAt).toLocaleString("zh-CN")}`));
     if (partial) items.push(el("p", t.partialSessions));
     syncChildren(view, items);
     if (tab === "sessions" && !host.hidden) {
@@ -688,7 +629,7 @@ export function createAssistantPanel(
     perform,
     windows: hasDesktopScene(),
     travel: pet?.travel,
-    ...(standalone && { preview: appearanceBlock }),
+    preview: appearanceBlock,
   });
   function goBack(): void {
     if (fromBoard) {
@@ -701,8 +642,6 @@ export function createAssistantPanel(
     if (connection.token) void perform(refreshSettings);
     categoryButtons[origin]!.focus();
   }
-  const back = button(t.settingsBack, goBack);
-  back.className = "settings-back";
   const categories = el("div");
   categories.className = "settings-categories";
   categories.setAttribute("role", "group");
@@ -712,35 +651,27 @@ export function createAssistantPanel(
     { section: routine.root, label: routineText.title, id: "routine" },
     { section: connections, label: t.connections, id: "connections" },
   ] as const;
-  const homeButton = button(t.settingsAppearanceTab, () => {
-    selectCategory("home");
-    if (connection.token) void perform(refreshSettings);
-    homeButton.focus();
-  });
-  homeButton.setAttribute("aria-controls", preferences.id);
   let fromBoard = false;
   function selectCategory(id: "home" | typeof sections[number]["id"], direct = false): void {
     if (id !== "wardrobe") pet?.stopPreview();
     const home = id === "home";
     fromBoard = direct;
-    back.textContent = direct ? t.usageBack : t.settingsBack;
+    back.textContent = direct ? t.backToProgress : home ? t.backToMenu : t.settingsBack;
+    back.setAttribute("aria-label", back.textContent);
+    categories.hidden = !home;
     hosts.heading.hidden = true;
     preferences.hidden = !home;
     host.dataset.settingsPage = id;
-    // 独立副窗顶部常驻单层分段导航，仅在从守夜空态直达接入页时显示返回守夜。
-    back.hidden = standalone ? !direct : id !== "connections" && id !== "routine";
-    if (tab === "settings") heading.textContent = id === "connections" ? t.integrations : id === "routine" ? routineText.heading :
-      standalone && id === "wardrobe" ? t.appearanceTitle : t.settingsHome;
-    homeButton.setAttribute("aria-pressed", String(home));
-    const actions = categoryButtons[0]!;
-    actions.textContent = !standalone && id === "wardrobe" ? t.shortcutLabels.back : t.wardrobe;
-    actions.setAttribute("aria-label", !standalone && id === "wardrobe" ? t.settingsBack : t.wardrobe);
+    if (tab === "settings") {
+      heading.textContent = id === "connections" ? t.integrations : id === "routine" ? routineText.heading :
+        id === "wardrobe" ? t.appearanceTitle : t.settingsHome;
+      host.setAttribute("aria-label", heading.textContent);
+    }
     sections.forEach((item, index) => {
       item.section.hidden = item.id !== id;
       categoryButtons[index]!.setAttribute("aria-pressed", String(item.id === id));
     });
     content.scrollTop = 0;
-    syncLayout();
     if (tab === "settings" && id === "routine") routine.show();
     else routine.hide();
     if (tab === "settings" && id === "connections") {
@@ -750,10 +681,8 @@ export function createAssistantPanel(
   }
   const categoryButtons = sections.map(({ section, label, id }) => {
     const choice = button(label, () => {
-      if (!standalone && id === "wardrobe" && !appearanceBlock.hidden) return goBack();
       selectCategory(id);
-      if (!back.hidden) back.focus();
-      else choice.focus();
+      back.focus();
     });
     section.id = "pet-settings-" + id;
     section.setAttribute("aria-label", label);
@@ -761,8 +690,9 @@ export function createAssistantPanel(
     return choice;
   });
   function backOrClose(): void {
-    if (tab === "settings" && (fromBoard || (!standalone && preferences.hidden))) goBack();
-    else onClose();
+    if (tab === "settings" && preferences.hidden) return goBack();
+    if (tab === "usage" && usage.back()) return;
+    (pet?.parent ?? onClose)();
   }
   host.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat) return;
@@ -775,14 +705,8 @@ export function createAssistantPanel(
       details.querySelector("summary")?.focus();
     } else backOrClose();
   });
-  if (standalone) {
-    categories.append(homeButton, ...categoryButtons);
-    settings.append(categories, back, preferences, ...sections.map(({ section }) => section));
-  } else {
-    categories.append(...categoryButtons);
-    tabs.append(categories);
-    settings.append(preferences, back, ...sections.map(({ section }) => section));
-  }
+  categories.append(...categoryButtons);
+  settings.append(preferences, categories, ...sections.map(({ section }) => section));
   selectCategory("home");
   dnd.input.disabled = true;
   murmur.input.disabled = true;
@@ -994,10 +918,9 @@ export function createAssistantPanel(
   selectTab("sessions");
   return {
     async waitIdle(): Promise<void> {
-      // 每个操作在原入口处理错误。单项失败不能让副窗提前销毁，打断其他写入。
+      // 每个操作在原入口处理错误。收起时也让已经提交的写入正常完成。
       await Promise.allSettled(running);
     },
-    setPetAppearance,
     backOrClose,
     snoozeCompanion,
     setCompanionEnabled,
@@ -1039,16 +962,7 @@ export function createAssistantPanel(
       });
       appearance.hidden = false;
       const usageTarget = usageTargetProvider(target);
-      if (usageTarget) {
-        // 快捷菜单可能是首次打开助手，接上会话实时更新。
-        const reading = showUsage(usageTarget);
-        void perform(async () => {
-          await connect(true);
-          await refresh();
-        });
-        await reading;
-        return;
-      }
+      if (usageTarget) return showUsage(usageTarget);
       selectTab(target as View);
       if (target === "settings") selectCategory("home");
       close.focus();

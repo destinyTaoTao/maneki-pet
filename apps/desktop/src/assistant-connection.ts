@@ -6,7 +6,7 @@ import { isTauriRuntime } from "./window-drag.js";
 export type PanelChange = "routine.changed" | "connected" | "disconnected" | "assistant.changed" | "assistant.observations_changed" | "dnd.changed";
 export type AssistantFeed = RuntimeEventHub | { requestAccess(): Promise<void> };
 
-/** 主窗负责配对与事件流。独立看板只读取已有凭证，用主窗转来的变化通知刷新自己的快照。 */
+/** 主窗负责配对与事件流。二级菜单只复用已有凭证和变化通知。 */
 export function createAssistantConnection(feed: AssistantFeed | undefined, listener: RuntimeEventSubscriber) {
   let token: string | undefined;
   let startup: Promise<boolean> | undefined;

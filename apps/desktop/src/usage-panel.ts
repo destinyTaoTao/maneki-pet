@@ -28,7 +28,7 @@ interface UsagePanelOptions {
   saveConfig?(provider: ApiUsageProvider, patch: { apiKey?: string; region?: UsageRegion; targetBalance?: number | null }): Promise<UsageProviderConfigSummary>;
   deleteConfig?(provider: ApiUsageProvider): Promise<UsageProviderConfigSummary>;
   order?: UsageOrderPreference;
-  returnToBoard(): void;
+  onView(provider: UsageProvider | "overview"): void;
   resetScroll(): void;
 }
 
@@ -51,6 +51,7 @@ export function createUsagePanel(
 
   let currentView: UsageProvider | "overview" = "overview";
   let active = false;
+  let fromOverview = false;
   let configsLoaded = false;
   let pendingConfigs: Promise<void> | undefined;
   let selection = 0;
@@ -59,14 +60,26 @@ export function createUsagePanel(
   let draggingProvider: UsageProvider | undefined;
   let localOrder: UsageProvider[] = normalizeUsageOrder(options.order?.current());
 
+  const usageButtons = {
+    overview: button(t.usageOverview, () => void selectUsage("overview")),
+    ...Object.fromEntries(
+      usageProviders.map(provider => [provider, button(usageProviderLabel[provider], () => {
+        if (sorting) return;
+        void selectUsage(provider);
+        usageButtons.overview.focus();
+      })]),
+    ),
+  } as Record<UsageProvider | "overview", HTMLButtonElement>;
+
   const newUsageCard = (provider: UsageProvider) => createUsageCard(
     provider,
     refresh => options.read(provider, refresh),
+    usageButtons[provider],
     alerts?.[provider],
     options.listClients,
     () => {
       void selectUsage(provider);
-      usageButtons[provider].focus();
+      usageButtons.overview.focus();
     },
     isApiUsageProvider(provider) && options.saveConfig && options.deleteConfig ? {
       getSummary: () => configSummaries.get(provider),
@@ -87,13 +100,6 @@ export function createUsagePanel(
     usageProviders.map(provider => [provider, newUsageCard(provider)]),
   ) as Record<UsageProvider, ReturnType<typeof createUsageCard>>;
 
-  const usageButtons = {
-    overview: button(t.usageOverview, () => void selectUsage("overview")),
-    ...Object.fromEntries(
-      usageProviders.map(provider => [provider, button(usageProviderLabel[provider], () => void selectUsage(provider))]),
-    ),
-  } as Record<UsageProvider | "overview", HTMLButtonElement>;
-
   const sortToggle = button(t.usageSort, () => {
     sorting = !sorting;
     syncOrderControls();
@@ -101,6 +107,9 @@ export function createUsagePanel(
   sortToggle.className = "usage-sort-toggle";
   sortToggle.setAttribute("aria-label", t.usageSortLabel);
   sortToggle.setAttribute("aria-pressed", "false");
+
+  const heading = el("strong", t.usageManageAlerts);
+  usageOptions.append(usageButtons.overview, heading, sortToggle);
 
   // 为每张总览卡片挂载轻巧的上移/下移排序条，仅在开启「排序」时出现。
   const cardOrderControls = new Map<UsageProvider, { wrap: HTMLElement; up: HTMLButtonElement; down: HTMLButtonElement }>();
@@ -169,11 +178,9 @@ export function createUsagePanel(
   cardsWrap.className = "usage-cards-stack";
   const usageHint = el("small", t.usageAlertsHint);
   usageHint.className = "usage-overview-hint";
-  const backButton = button(t.usageBack, options.returnToBoard);
 
   usageRoot.append(usageOptions, cardsWrap, moreSection);
   if (alerts) usageRoot.append(usageHint);
-  usageRoot.append(backButton);
 
   function currentOrder(): UsageProvider[] {
     localOrder = normalizeUsageOrder(options.order ? options.order.current() : localOrder);
@@ -192,16 +199,6 @@ export function createUsagePanel(
     const normalized = normalizeUsageOrder(next);
     localOrder = normalized;
     if (persist) options.order?.setOrder(normalized);
-
-    const desiredButtons: HTMLElement[] = [
-      usageButtons.overview,
-      ...normalized.map(provider => usageButtons[provider]),
-      sortToggle,
-    ];
-    const currentButtons = Array.from(usageOptions.children);
-    if (currentButtons.length !== desiredButtons.length || currentButtons.some((node, i) => node !== desiredButtons[i])) {
-      usageOptions.replaceChildren(...desiredButtons);
-    }
 
     const desiredCards = normalized.map(provider => usageCards[provider].root);
     const currentCards = Array.from(cardsWrap.children);
@@ -223,6 +220,7 @@ export function createUsagePanel(
     for (const provider of usageProviders) {
       const ctrl = cardOrderControls.get(provider)!;
       const idx = visible.indexOf(provider);
+      usageButtons[provider].disabled = sorting;
       ctrl.wrap.hidden = !sorting || idx < 0;
       ctrl.up.disabled = idx <= 0;
       ctrl.down.disabled = idx < 0 || idx >= visible.length - 1;
@@ -233,13 +231,15 @@ export function createUsagePanel(
   function move(provider: UsageProvider, direction: "up" | "down"): void {
     const next = moveUsageProvider(currentOrder(), provider, direction, overviewProviders());
     applyOrder(next, true);
+    const controls = cardOrderControls.get(provider)!;
+    const hold = controls[direction];
+    (hold.disabled ? controls[direction === "up" ? "down" : "up"] : hold).focus();
   }
 
   function syncProviderChips(): void {
     let hasUnconfigured = false;
     for (const provider of apiUsageProviders) {
       const configured = Boolean(configSummaries.get(provider)?.configured);
-      usageButtons[provider].hidden = !configured && currentView !== provider;
       moreButtons.get(provider)!.hidden = configured;
       if (!configured) hasUnconfigured = true;
     }
@@ -280,12 +280,16 @@ export function createUsagePanel(
 
   async function selectUsage(provider: UsageProvider | "overview"): Promise<void> {
     const current = ++selection;
+    if (!active || currentView === "overview") fromOverview = active && currentView === "overview";
     active = true;
+    options.onView(provider);
     options.resetScroll();
     currentView = provider;
     if (provider !== "overview") sorting = false;
     usageRoot.dataset.usageView = provider;
     usageHint.hidden = provider !== "overview";
+    heading.hidden = provider !== "overview" || !alerts;
+    usageButtons.overview.hidden = provider === "overview";
     for (const [source, control] of Object.entries(usageButtons)) {
       control.setAttribute("aria-pressed", String(source === provider));
     }
@@ -316,6 +320,14 @@ export function createUsagePanel(
   return {
     root: usageRoot,
     select: selectUsage,
+    back() {
+      if (!active || currentView === "overview" || !fromOverview) return false;
+      const previous = currentView;
+      void selectUsage("overview");
+      const target = usageButtons[previous];
+      (isApiUsageProvider(previous) && !configSummaries.get(previous)?.configured ? moreButtons.get(previous) : target)?.focus();
+      return true;
+    },
     syncOrder() {
       applyOrder(currentOrder());
     },

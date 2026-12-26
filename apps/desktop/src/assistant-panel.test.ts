@@ -74,11 +74,12 @@ function pendingResult() {
 }
 function setup(alerts?: Parameters<typeof createAssistantPanel>[6]) {
   const host = new PanelNode();
+  const close = vi.fn();
   const panel = createAssistantPanel(
-    host as unknown as HTMLElement, () => undefined, () => undefined,
+    host as unknown as HTMLElement, close, () => undefined,
     new PanelNode() as unknown as HTMLElement, companion, undefined, alerts,
   );
-  return { host, panel };
+  return { host, panel, close };
 }
 
 beforeEach(() => {
@@ -288,7 +289,7 @@ it("用量速览与总览看板支持自定义排序并同步持久化", async (
   root.children[1]!.all().find(n => n.className === "usage-cycle")!.dispatchEvent(new Event("click"));
   expect(details).toHaveBeenCalledWith("antigravity");
 
-  // 独立看板总览读取同一自定义顺序，调整后同步回速览。
+  // 用量管理读取同一自定义顺序，调整后同步回速览。
   local.mockResolvedValue({ status: "idle", snapshot: null });
   const host = new PanelNode();
   const panel = createAssistantPanel(
@@ -411,7 +412,7 @@ it("旧 Runtime 无日常接口时禁用联网按钮，不影响原有设置和�
     host.all().find(n => n.textContent === "日常")!.dispatchEvent(new Event("click"));
     await vi.waitFor(() => expect(host.all().some(n => n.textContent.includes("请更新小招后台"))).toBe(true));
     expect(host.all().find(n => n.className === "routine-query")).toHaveProperty("disabled", true);
-    host.all().find(n => n.textContent === "守夜")!.dispatchEvent(new Event("click"));
+    await panel.open("sessions");
     expect(host.dataset.tab).toBe("sessions");
     expect(call.mock.calls.some(([, path]) => path.startsWith("/weather/"))).toBe(false);
   } finally { panel.dispose(); }
@@ -457,7 +458,7 @@ it("Windows 的动作页可直接启用自由漫游，日常页与它同步，�
   const current = vi.fn<() => "off" | "roam">(() => "off");
   const setMode = vi.fn(() => current.mockReturnValue("roam"));
   const panel = createAssistantPanel(host as unknown as HTMLElement, vi.fn(), vi.fn(), picker.root,
-    companion, undefined, undefined, undefined, { standalone: true, travel: { current, setMode },
+    companion, undefined, undefined, undefined, { travel: { current, setMode },
       wardrobe: new PanelNode() as unknown as HTMLElement, stopPreview: picker.stop });
   try {
     await panel.open("settings");
@@ -478,13 +479,15 @@ it("Windows 的动作页可直接启用自由漫游，日常页与它同步，�
     panel.syncMotionPreference();
     expect(choices.map(g => g.children.find(n => n.attributes["aria-pressed"] === "true")?.dataset.value)).toEqual(["off", "off"]);
 
-    // 独立副窗采用单层分段导航，直接切换形象/动作/日常/连接，无需“返回常用设置”。
-    expect(host.all().find(n => n.className === "settings-back")!.hidden).toBe(true);
-    click("形象");
+    const back = host.all().find(n => n.className === "settings-back")!;
+    expect(back.textContent).toBe(t.settingsBack);
+    click(t.settingsBack);
     expect(host.dataset.settingsPage).toBe("home");
     click("连接");
     expect(host.dataset.settingsPage).toBe("connections");
-    expect(host.all().find(n => n.className === "settings-back")!.hidden).toBe(true);
+    expect(back.hidden).toBe(false);
+    panel.backOrClose();
+    expect(host.dataset.settingsPage).toBe("home");
   } finally { picker.stop(); panel.dispose(); }
 });
 
@@ -501,22 +504,22 @@ it("同一动作在两位新信使下使用匹配画面的名称，保留原动�
   }
 });
 
-it("副窗不能点播当前角色之外的动作，真实会话打断后预览不会再改写状态", () => {
+it("动作菜单只提供当前角色的动作，真实会话打断后预览不会再改写状态", () => {
   vi.useFakeTimers();
   try {
     const display = vi.fn(), restore = vi.fn(), play = vi.fn();
     const picker = createMotionPicker(display, restore, play);
     picker.update({ actions: [{ id: "wave" }] });
-    picker.start("action", "invalid");
-    picker.start("state", "invalid");
+    const choice = (label: string) => (picker.root as unknown as PanelNode).all().find(n => n.textContent === label);
+    expect(choice("invalid")).toBeUndefined();
     expect(picker.active).toBe(false);
-    picker.start("action", "wave");
+    choice("招手")!.dispatchEvent(new Event("click"));
     expect(play).toHaveBeenCalledWith("wave");
     picker.stop(false);
     picker.update({ actions: [{ id: "finger-heart" }] });
-    picker.start("action", "wave");
+    expect(choice("招手")).toBeUndefined();
     expect(play).toHaveBeenCalledOnce();
-    picker.start("state", "thinking");
+    choice("思考")!.dispatchEvent(new Event("click"));
     expect(display).toHaveBeenCalledWith("thinking");
     picker.stop(false);
     vi.advanceTimersByTime(3100);
@@ -579,7 +582,7 @@ it("本地设置立即展开，后台配对完成时不重新打开已收起窗�
   try {
     const opening = panel.open("settings");
     expect(host.hidden).toBe(false);
-    expect(host.dataset.compact).toBe("true");
+    expect(host.dataset.settingsPage).toBe("home");
     panel.close();
     pending.resolve("local-token");
     await opening;
@@ -627,7 +630,7 @@ it("未设目标余额时明细与速览展示金额，不把默认刻度当成�
   } finally { panel.dispose(); }
 });
 
-it("主动打开用量后才查询，刷新失败保留上次读数并可返回守夜", async () => {
+it("主动打开用量后才查询，刷新失败保留上次读数，返回时交给快捷菜单恢复速览", async () => {
   const observedAt = Date.now();
   const data = { observedAt, windows: [
     { durationMinutes: 300, usedPercent: 82.5, resetsAt: observedAt + 60_000 },
@@ -642,13 +645,13 @@ it("主动打开用量后才查询，刷新失败保留上次读数并可返回�
     if (path === "/usage/codex/refresh" && method === "POST") throw new Error("disconnected");
     throw new Error(`unexpected request ${path}`);
   });
-  const { host, panel } = setup();
+  const { host, panel, close } = setup();
   const find = (label: string) => host.all().find((node) => node.textContent === label);
   try {
     await panel.open();
     expect(local).not.toHaveBeenCalled();
 
-    find("查看用量")!.dispatchEvent(new Event("click"));
+    await panel.open("usage");
     await vi.waitFor(() => expect(host.all().some((node) => node.textContent.includes("显示上次读取的额度"))).toBe(true));
     expect(host.dataset.tab).toBe("usage");
     expect(find("5 小时窗口")).toBeDefined();
@@ -657,9 +660,9 @@ it("主动打开用量后才查询，刷新失败保留上次读数并可返回�
     expect(find("剩余 0%")).toBeDefined();
     expect(find("已到重置时间，刷新查看最新额度。")).toBeDefined();
 
-    find("返回守夜")!.dispatchEvent(new Event("click"));
-    expect(host.dataset.tab).toBe("sessions");
-    expect(document.activeElement).toBe(find("查看用量"));
+    find(t.backToQuotas)!.dispatchEvent(new Event("click"));
+    expect(close).toHaveBeenCalledOnce();
+    panel.close();
 
     await panel.open("usage");
     expect(local.mock.calls.map(([, path]) => path)).toEqual([
@@ -696,6 +699,7 @@ it("额度总览分开渲染三个本机来源，切换明细复用读数，手�
     const opening = panel.open("usage");
     await vi.waitFor(() => expect(find("剩余 8%")).toBeDefined());
     expect(find("总览").attributes["aria-pressed"]).toBe("true");
+    expect(find("总览").hidden).toBe(true);
     expect(sections().map(node => node.attributes["aria-label"])).toEqual(["Codex", "Claude Code", "Antigravity"]);
     expect(find("正在读取 Codex 额度…")).toBeDefined();
     expect(sections()[1]?.contains(find("额度告急"))).toBe(true);
@@ -734,7 +738,7 @@ it("总览仅提供接入引导，在 Claude 明细中显示命令，离开后�
     details.dispatchEvent(new Event("click"));
     expect(details.hidden).toBe(true);
     expect(setupPanel.hidden).toBe(false);
-    expect(document.activeElement).toHaveProperty("textContent", "Claude Code");
+    expect(document.activeElement).toHaveProperty("textContent", t.usageOverview);
     codex.resolve({ status: "idle", snapshot: null });
     await opening;
     expect(local.mock.calls.map(([, path]) => path)).not.toContain("/usage/codex/refresh");
@@ -1185,7 +1189,7 @@ it("大量已完成和离线记录不会挤走活跃会话，统计按截断前�
       .toEqual(["待回应 · 1", "进行中 · 2", "其余在线 · 17"]);
     expect(phases.slice(0, 4)).toEqual(["waiting_input", "thinking", "working", "completed"]);
     expect(host.all().some(node => node.textContent === "1 个待回应 · 2 个进行中 · 共 24 个会话")).toBe(true);
-    host.all().find(node => node.textContent === "接入 Agent")!.dispatchEvent(new Event("click"));
+    host.all().find(node => node.textContent === "管理连接")!.dispatchEvent(new Event("click"));
     expect(host.dataset.tab).toBe("settings");
     expect(invokeNative).not.toHaveBeenCalledWith("setup_watchdog", expect.anything());
   } finally { panel.dispose(); }
@@ -1372,11 +1376,11 @@ it.each([{ observations: [] }, { observations: [{ sessions: [] }] }])("空看板
   const { host, panel } = setup();
   try {
     await panel.open();
-    host.all().find((node) => node.textContent === "前往接入宿主")!.dispatchEvent(new Event("click"));
+    host.all().find((node) => node.textContent === "查看连接")!.dispatchEvent(new Event("click"));
     expect(host.dataset.tab).toBe("settings");
     expect(host.all().find((node) => node.className === "pet-connections")?.hidden).toBe(false);
     expect(host.all().find((node) => node.textContent === "连接")?.attributes["aria-pressed"]).toBe("true");
-    expect(host.dataset.compact).toBe("false");
+    expect(host.dataset.settingsPage).toBe("connections");
     panel.backOrClose();
     expect(host.dataset.tab).toBe("sessions");
     expect(invokeNative).not.toHaveBeenCalledWith("setup_watchdog", expect.anything());
@@ -1395,7 +1399,7 @@ it("设置页只显示外部授权并可撤销对应客户端", async () => {
   try {
     await panel.open("settings");
     expect(local).not.toHaveBeenCalledWith("local-token", "/clients");
-    expect(host.dataset.compact).toBe("true");
+    expect(host.dataset.settingsPage).toBe("home");
     host.all().find(node => node.textContent === "连接")!.dispatchEvent(new Event("click"));
     await vi.waitFor(() => expect(host.all().some(node => node.attributes["aria-label"] === "撤销授权 orca")).toBe(true));
     expect(host.all().some((node) => ["desktop-assistant", "desktop-shell"].includes(node.textContent))).toBe(false);
@@ -1439,14 +1443,14 @@ it("设置页按用户点击配置指定宿主并复制命名 Bot 的 MCP 配置
     expect(invokeNative).not.toHaveBeenCalledWith("watchdog_status", expect.anything());
     click("动作");
     expect(host.dataset.settingsPage).toBe("wardrobe");
-    expect(host.dataset.compact).toBe("true");
+    expect(section("settings-categories").hidden).toBe(true);
     expect(section("assistant-appearance").hidden).toBe(false);
     expect(section("pet-preferences").hidden).toBe(true);
     click("返回常用设置");
     expect(section("pet-preferences").hidden).toBe(false);
-    expect(host.dataset.compact).toBe("true");
+    expect(host.dataset.settingsPage).toBe("home");
     click("连接");
-    expect(host.dataset.compact).toBe("false");
+    expect(host.dataset.settingsPage).toBe("connections");
     expect(section("pet-connections").hidden).toBe(false);
     await vi.waitFor(() => expect(find("接入 Codex")).toHaveProperty("disabled", false));
     click("接入 Codex");
@@ -1517,7 +1521,7 @@ it("dsh 入口以实际快照区分连接和失联，展开指引不会修改宿
   const find = (label: string) => host.all().find(node => node.textContent === label)!;
   try {
     await panel.open();
-    find("前往接入宿主").dispatchEvent(new Event("click"));
+    find("查看连接").dispatchEvent(new Event("click"));
     const guide = find("接入说明");
     expect(guide.attributes["aria-label"]).toBe("dsh 接入说明");
     expect(find("已收到上报").dataset.state).toBe("connected");
@@ -1546,14 +1550,14 @@ function holdFirstHostChecks() {
   return { gate, calls };
 }
 
-it.each(["收起", "返回守夜", "返回常用设置"])("离开连接页（%s）后不再启动排队的 CLI，重进时重新检查", async exit => {
+it.each(["收起", "返回进度", "返回常用设置"])("离开连接页（%s）后不再启动排队的 CLI，重进时重新检查", async exit => {
   const { gate, calls } = holdFirstHostChecks();
   const { host, panel } = setup();
   const click = (text: string) => host.all().find(node => node.textContent === text)!.dispatchEvent(new Event("click"));
   try {
-    const fromBoard = exit === "返回守夜";
+    const fromBoard = exit === "返回进度";
     await panel.open(fromBoard ? "sessions" : "settings");
-    click(fromBoard ? "前往接入宿主" : "连接");
+    click(fromBoard ? "查看连接" : "连接");
     await vi.waitFor(() => expect(calls).toHaveLength(2));
     if (exit === "收起") panel.close();
     else panel.backOrClose();
@@ -1562,7 +1566,7 @@ it.each(["收起", "返回守夜", "返回常用设置"])("离开连接页（%s�
     expect(calls).toEqual(["codex", "claude-code"]);
     expect(host.all().some(node => node.textContent.includes("已配置 7/7"))).toBe(false);
     if (exit === "收起") await panel.open("settings");
-    click(fromBoard ? "前往接入宿主" : "连接");
+    click(fromBoard ? "查看连接" : "连接");
     await vi.waitFor(() => expect(calls).toHaveLength(8));
     expect(calls.slice(2)).toEqual(["codex", "claude-code", "gemini-cli", "copilot-cli", "cursor", "opencode"]);
   } finally { panel.dispose(); }
@@ -1613,7 +1617,7 @@ it("重复刷新接入页时最多并行检查两个宿主，旧结果不覆盖�
   const click = (text: string) => host.all().find(node => node.textContent === text)!.dispatchEvent(new Event("click"));
   try {
     await panel.open();
-    click("前往接入宿主");
+    click("查看连接");
     await vi.waitFor(() => expect(calls).toHaveLength(2));
     click("重新读取");
     click("重新读取");
@@ -1643,7 +1647,7 @@ it("从看板按需识别宿主，探测失败不影响手动接入，旧结果�
   try {
     await panel.open();
     expect(reads).toBe(0);
-    find("前往接入宿主").dispatchEvent(new Event("click"));
+    find("查看连接").dispatchEvent(new Event("click"));
     expect(invokeNative).toHaveBeenCalledWith("detect_watchdog_hosts");
     await vi.waitFor(() => expect(find("接入 Codex")).toHaveProperty("disabled", false));
     find("重新读取").dispatchEvent(new Event("click"));
@@ -1655,9 +1659,9 @@ it("从看板按需识别宿主，探测失败不影响手动接入，旧结果�
     await vi.waitFor(() => expect(hints()).toEqual(Array(6).fill("未确认安装")));
     expect(find("接入 GitHub Copilot CLI")).toHaveProperty("disabled", false);
     expect(invokeNative).not.toHaveBeenCalledWith("setup_watchdog", expect.anything());
-    host.all().find(node => node.textContent === "返回守夜" && node.className === "settings-back")!.dispatchEvent(new Event("click"));
+    host.all().find(node => node.textContent === "返回进度" && node.className === "settings-back")!.dispatchEvent(new Event("click"));
     expect(host.dataset.tab).toBe("sessions");
-    expect(document.activeElement).toBe(find("前往接入宿主"));
+    expect(document.activeElement).toBe(find("查看连接"));
   } finally { panel.dispose(); }
 });
 
@@ -1721,7 +1725,7 @@ it("独立展示宿主的读取错误、部分配置和丢弃原因", async () =
   const { host, panel } = setup();
   try {
     await panel.open();
-    host.all().find((node) => node.textContent === "前往接入宿主")!.dispatchEvent(new Event("click"));
+    host.all().find((node) => node.textContent === "查看连接")!.dispatchEvent(new Event("click"));
     const find = (text: string) => host.all().find((node) => node.textContent.includes(text) || node.attributes["aria-label"] === text);
     await vi.waitFor(() => expect(find("旧版前置 Hook")).toBeDefined());
     expect(find("部分配置 1/8")).toBeDefined();
@@ -1734,43 +1738,45 @@ it("独立展示宿主的读取错误、部分配置和丢弃原因", async () =
   } finally { panel.dispose(); }
 });
 
-it("独立设置页在配对完成前就能进入动作，首次连接完成不会切回守夜或抢焦点", async () => {
+it("设置子菜单配对前可进入动作，首次连接完成不切换页面或抢焦点", async () => {
   const host = new PanelNode();
   const gate = pendingResult();
   const requestAccess = vi.fn(async () => { await gate.promise; });
-  const layout = vi.fn();
+  const parent = vi.fn();
   const panel = createAssistantPanel(
     host as unknown as HTMLElement, vi.fn(), vi.fn(), new PanelNode() as unknown as HTMLElement,
     companion, undefined, undefined, undefined,
-    { wardrobe: new PanelNode() as unknown as HTMLElement, stopPreview: vi.fn(), onLayout: layout, standalone: true },
+    { wardrobe: new PanelNode() as unknown as HTMLElement, stopPreview: vi.fn(), parent },
     { requestAccess },
   );
   try {
     const opened = panel.open("settings");
-    expect(host.dataset.compact).toBe("false");
-    expect(layout).toHaveBeenLastCalledWith(false);
+    expect(host.dataset.settingsPage).toBe("home");
+    expect(parent).not.toHaveBeenCalled();
     const preferences = host.all().find(n => n.className === "pet-preferences")!;
     const categories = host.all().find(n => n.className === "settings-categories")!;
     const actions = categories.all().find(n => n.textContent === t.wardrobe)!;
-    const home = categories.all().find(n => n.textContent === t.settingsAppearanceTab)!;
     actions.dispatchEvent(new Event("click"));
     const back = host.all().find(n => n.className === "settings-back")!;
     expect(host.dataset.settingsPage).toBe("wardrobe");
-    expect(back.hidden).toBe(true);
-    expect(document.activeElement).toBe(actions);
+    expect(categories.hidden).toBe(true);
+    expect(document.activeElement).toBe(back);
     gate.resolve(undefined);
     await opened;
-    expect(document.activeElement).toBe(actions);
+    expect(document.activeElement).toBe(back);
     expect(host.dataset.settingsPage).toBe("wardrobe");
-    home.dispatchEvent(new Event("click"));
+    back.dispatchEvent(new Event("click"));
     expect(preferences.hidden).toBe(false);
-    expect(document.activeElement).toBe(home);
-    expect(layout).not.toHaveBeenCalledWith(true);
+    expect(categories.hidden).toBe(false);
+    expect(document.activeElement).toBe(actions);
+    expect(parent).not.toHaveBeenCalled();
+    back.dispatchEvent(new Event("click"));
+    expect(parent).toHaveBeenCalledOnce();
     expect(connectEvents).not.toHaveBeenCalled();
   } finally { panel.dispose(); }
 });
 
-it("副窗只复用授权和变化通知，不另开事件流，不重复触发气泡", async () => {
+it("子菜单只复用授权和变化通知，不另开事件流，不重复触发气泡", async () => {
   const host = new PanelNode();
   const requestAccess = vi.fn(async () => undefined);
   const gate = pendingResult();
@@ -1800,12 +1806,17 @@ it("副窗只复用授权和变化通知，不另开事件流，不重复触发�
   } finally { panel.dispose(); }
 });
 
-it("面板只提供守夜、用量与设置，不再挂载个人待办提醒表单与快捷指令输入框", async () => {
+it("进度不再嵌入分段导航和接入向导，不挂载个人待办提醒表单与快捷指令输入框", async () => {
   const { host, panel } = setup();
   try {
     await panel.open("sessions");
     const views = host.all().filter(n => n.dataset.view).map(n => n.dataset.view);
-    expect(views).toEqual(["sessions", "usage", "settings"]);
+    expect(views).toEqual([]);
+    expect(host.dataset.tab).toBe("sessions");
+    expect(host.all().some(n => n.className === "session-empty-hosts")).toBe(false);
+    expect(host.all().some(n => n.textContent === t.startWatching)).toBe(true);
+    expect(host.all().some(n => n.textContent === t.backToMenu)).toBe(true);
+    expect(invokeNative).not.toHaveBeenCalledWith("watchdog_status", expect.anything());
     expect(host.all().some(n => n.className === "assistant-command")).toBe(false);
     expect(host.all().some(n => n.className === "assistant-agenda")).toBe(false);
   } finally { panel.dispose(); }
@@ -1876,12 +1887,13 @@ it("从待答看板切到设置时，迟到的空快照不会抢回焦点或显�
   try {
     const opening = panel.open("sessions", target, "跳转失败");
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("local-token", "/snapshot", undefined, "GET", { signal: expect.any(AbortSignal) }));
-    host.all().find(node => node.dataset.view === "settings")!.dispatchEvent(new Event("click"));
+    panel.close();
+    const switching = panel.open("settings");
     const control = host.all().find(node => node.attributes["aria-label"] === "勿扰")!;
     control.focus();
     pending.resolve(snapshot);
-    await opening;
-    expect(host.dataset.compact).toBe("true");
+    await Promise.all([opening, switching]);
+    expect(host.dataset.settingsPage).toBe("home");
     expect(document.activeElement).toBe(control);
     expect(host.all().find(node => node.className === "assistant-notice")?.textContent).toBe("");
   } finally { panel.dispose(); }

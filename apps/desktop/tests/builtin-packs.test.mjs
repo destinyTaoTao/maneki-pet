@@ -37,14 +37,15 @@ it("只打包三套必需角色和对应头像，旧角色、旧 fallback 和生
   expect(readdirSync(join(dist, "packs")).sort()).toEqual([...ids].sort());
   expect(readdirSync(join(dist, "variants")).sort()).toEqual(["dragon.png", "monkey.png", "starlight.png"]);
   expect(() => verifyDesktopDistribution(dist)).not.toThrow();
-  const page = join(dist, "assistant.html");
+  expect(readdirSync(dist)).not.toContain("assistant.html");
+  const page = join(dist, "index.html");
   const before = readFileSync(page);
   unlinkSync(page);
-  try { expect(() => verifyDesktopDistribution(dist)).toThrow(/Missing desktop files: assistant\.html/); }
+  try { expect(() => verifyDesktopDistribution(dist)).toThrow(/Missing desktop files: index\.html/); }
   finally { writeFileSync(page, before); }
 });
 
-it.each(["fallback.png", "packs/xiaozhao-default/pet-pack.json", "variants/cloud-kitten.png", "variants/cat.png", "packs/mikan-cat/pet-pack.json"])(
+it.each(["assistant.html", "fallback.png", "packs/xiaozhao-default/pet-pack.json", "variants/cloud-kitten.png", "variants/cat.png", "packs/mikan-cat/pet-pack.json"])(
   "拒绝发行时混入的旧文件 %s", name => {
     const path = join(dist, name);
     mkdirSync(dirname(path), { recursive: true });

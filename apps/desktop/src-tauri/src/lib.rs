@@ -1,18 +1,17 @@
 mod assistant_control;
 mod assistant_entry;
-mod assistant_window;
 mod autostart;
-mod desktop_credential;
-mod hotkey;
-mod desktop_scene;
-mod interaction;
-mod session_return;
 mod companion_power;
+mod desktop_credential;
+mod desktop_scene;
+mod hotkey;
+mod interaction;
 mod music;
+mod session_return;
 mod ui_text;
 mod watchdog_detection;
-mod window_layout;
 
+use assistant_entry::MenuTarget;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, OnceLock};
@@ -26,7 +25,7 @@ use tauri::{
 /// 共享 Runtime 固定端口：Shell 健康发现与 sidecar 启动共用。
 const RUNTIME_PORT: u16 = 18100;
 
-// 仅隔离测试和明确指定 WebView2 数据根目录的进程使用。主窗与看板分别管理渲染资源。
+// 仅隔离测试和明确指定 WebView2 数据根目录的进程使用。
 static ISOLATED_WEBVIEW_ROOT: OnceLock<PathBuf> = OnceLock::new();
 
 /// Windows：隐藏 sidecar 控制台窗口。
@@ -193,46 +192,23 @@ fn show_desktop(app: &AppHandle, controls: bool) {
         return;
     };
     let _ = window.show();
-    if let Some(panel) = app.state::<assistant_window::AssistantWindow>().current(app) {
-        if panel.is_visible().unwrap_or(false) {
-            let _ = panel.unminimize();
-            let _ = panel.set_focus();
-            return;
-        }
-    }
+    // 托盘恢复穿透时即使光标没移动，也按最新菜单轮廓重新判断。
+    let _ = window.set_ignore_cursor_events(false);
+    app.state::<interaction::InteractionState>()
+        .invalidate_cursor();
     let _ = window.set_focus();
     if controls {
         let _ = window.emit("maneki://show-controls", ());
     }
 }
 
-#[tauri::command]
-fn assistant_view(
-    window: tauri::WebviewWindow,
-    app: AppHandle,
-    open: bool,
-    compact: Option<bool>,
-) -> Result<(), String> {
-    if window.label() != "main" {
-        return Err("not the pet window".into());
-    }
-    restore_pointer(&app);
-    if let Some(window) = app.get_webview_window("main") {
-        window
-            .set_ignore_cursor_events(false)
-            .map_err(|e| e.to_string())?;
-        // 保留窗口的即时恢复；即使光标没移动，命中线程也要按当前轮廓重新同步。
-        app.state::<interaction::InteractionState>()
-            .invalidate_cursor();
-        app.state::<window_layout::WindowLayout>()
-            .apply(&window, open, compact)?;
-    }
-    Ok(())
-}
-
-fn request_assistant(app: &AppHandle) {
-    if app.state::<assistant_entry::AssistantEntry>().request() {
-        let _ = app.emit("maneki://assistant-open", ());
+fn request_assistant(app: &AppHandle, target: MenuTarget) {
+    show_desktop(app, false);
+    if app
+        .state::<assistant_entry::AssistantEntry>()
+        .request(target)
+    {
+        let _ = app.emit("maneki://assistant-open", target);
     }
 }
 
@@ -240,9 +216,11 @@ fn request_assistant(app: &AppHandle) {
 fn assistant_entry(
     window: tauri::WebviewWindow,
     entry: tauri::State<'_, assistant_entry::AssistantEntry>,
-) -> bool {
-    window.label() == "main"
-        && (entry.listener_ready() || std::env::args().any(|arg| arg == "--assistant-view"))
+) -> Option<MenuTarget> {
+    if window.label() != "main" {
+        return None;
+    }
+    entry.listener_ready()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -259,17 +237,18 @@ pub fn run() {
         }
     }
     tauri::Builder::default()
-        .manage(assistant_entry::AssistantEntry::default())
-        .manage(assistant_window::AssistantWindow::default())
+        .manage(assistant_entry::AssistantEntry::new(
+            std::env::args().any(|arg| arg == "--assistant-view"),
+        ))
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if args.iter().any(|arg| arg == "--close-view") {
                 app.exit(0);
                 return;
             }
-            let assistant = args.iter().any(|arg| arg == "--assistant-view");
-            show_desktop(app, !assistant);
-            if assistant {
-                request_assistant(app);
+            if args.iter().any(|arg| arg == "--assistant-view") {
+                request_assistant(app, MenuTarget::Sessions);
+            } else {
+                show_desktop(app, true);
             }
         }))
         .manage(SharedSettings(Mutex::new(NativeSettings {
@@ -278,14 +257,14 @@ pub fn run() {
         })))
         .manage(RuntimeChild(Mutex::new(None)))
         .manage(interaction::InteractionState::default())
-        .manage(window_layout::WindowLayout::default())
         .setup(|app| {
             if std::env::args().any(|arg| arg == "--close-view") {
                 app.handle().exit(0);
                 return Ok(());
             }
             if let Some(main_cfg) = app.config().app.windows.first() {
-                let mut main_builder = tauri::WebviewWindowBuilder::from_config(app.handle(), main_cfg)?;
+                let mut main_builder =
+                    tauri::WebviewWindowBuilder::from_config(app.handle(), main_cfg)?;
                 if let Some(root) = ISOLATED_WEBVIEW_ROOT.get() {
                     let main_dir = root.join("main");
                     std::fs::create_dir_all(&main_dir)?;
@@ -300,6 +279,9 @@ pub fn run() {
             let show = MenuItem::with_id(app, "show", ui_text::SHOW, true, None::<&str>)?;
             let assistant =
                 MenuItem::with_id(app, "assistant", ui_text::ASSISTANT, true, None::<&str>)?;
+            let usage = MenuItem::with_id(app, "usage", ui_text::USAGE, true, None::<&str>)?;
+            let settings =
+                MenuItem::with_id(app, "settings", ui_text::SETTINGS, true, None::<&str>)?;
             let dnd = CheckMenuItem::with_id(
                 app,
                 "dnd",
@@ -331,6 +313,8 @@ pub fn run() {
                 &[
                     &show,
                     &assistant,
+                    &usage,
+                    &settings,
                     &dnd,
                     &always_on_top,
                     &click_through,
@@ -352,10 +336,9 @@ pub fn run() {
                 .tooltip(ui_text::TOOLTIP)
                 .menu(&menu)
                 .on_menu_event(move |app, event| match event.id().as_ref() {
-                    "assistant" => {
-                        show_desktop(app, false);
-                        request_assistant(app);
-                    }
+                    "assistant" => request_assistant(app, MenuTarget::Sessions),
+                    "usage" => request_assistant(app, MenuTarget::Usage),
+                    "settings" => request_assistant(app, MenuTarget::Settings),
                     "show" => show_desktop(app, true),
                     "dnd" => {
                         let enabled = with_settings(app, |settings| {
@@ -413,13 +396,7 @@ pub fn run() {
             music::music_playing,
             desktop_credential::desktop_client_token,
             desktop_credential::assistant_client_token,
-            assistant_view,
             assistant_entry,
-            assistant_window::create_panel,
-            assistant_window::attach_panel,
-            assistant_window::panel_message,
-            assistant_window::present_panel,
-            assistant_window::destroy_panel,
             spawn_runtime,
             sync_tray_dnd,
             interaction::update_hit_map

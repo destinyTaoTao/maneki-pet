@@ -57,6 +57,7 @@
 :root {
   /* 透明窗口上用实线和短投影分层，避免为大面积模糊保留额外的绘制表面。 */
   --paper-shadow: 0 3px 0 color-mix(in srgb, var(--ink) 12%, transparent);
+  --menu-shadow: 0 4px 10px color-mix(in srgb, var(--ink) 14%, transparent);
   --paper-lift: 0 0 0 1px var(--rule), var(--paper-shadow);
   font-family: "Microsoft YaHei UI", system-ui, sans-serif;
   color: var(--ink);
@@ -87,14 +88,17 @@ body,
   padding: 8px 14px 12px;
 }
 
-#app[data-assistant-open="true"] {
-  align-items: flex-start;
-  padding-left: 32px;
+#app:is([data-menu="usage"], [data-menu="sources"], [data-menu="sessions"], [data-menu="settings"]) .pet-button {
+  width: 148px;
+  height: 148px;
 }
-
-#app[data-assistant-open="true"] .status-bubble {
-  left: 144px;
+#app[data-menu]:not([data-menu="closed"]) .status-bubble {
+  z-index: 9;
+  bottom: 8px;
+  max-height: 130px;
+  overflow: hidden auto;
 }
+#app[data-menu]:not([data-menu="closed"]) .status-bubble::after { display: none; }
 
 .pet-button {
   position: relative;
@@ -153,19 +157,6 @@ body,
   pointer-events: none;
 }
 
-.panel-progress {
-  position: absolute;
-  top: 70px;
-  padding: 5px 12px;
-  font-size: 12px;
-  color: var(--ink);
-  background: var(--paper);
-  border: 1px solid var(--rule);
-  border-radius: 20px;
-  box-shadow: var(--paper-shadow);
-  pointer-events: none;
-}
-.status-bubble[data-visible="true"] + .panel-progress { display: none; }
 
 .status-bubble {
   position: absolute;
@@ -189,6 +180,7 @@ body,
   letter-spacing: 0.01em;
   text-align: left;
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
   transform: translateX(-50%) translateY(4px) scale(0.97);
   transition: opacity 170ms ease, transform 200ms cubic-bezier(.22, 1.25, .36, 1);
@@ -223,7 +215,8 @@ body,
   pointer-events: none;
 }
 
-.status-bubble[data-visible="true"] {
+.status-bubble[data-visible="true"]:not(:empty) {
+  visibility: visible;
   opacity: 1;
   transform: translateX(-50%) translateY(0) scale(1);
 }
@@ -542,7 +535,7 @@ body,
 }
 .orbit-item:active .orbit-disc { top: 1px; }
 
-/* 守夜圆章在有待回应会话时亮起琥珀光点。 */
+/* 进度圆章在有待回应会话时亮起琥珀光点。 */
 .quick-watch[data-waiting="true"] .orbit-disc::after {
   content: "";
   position: absolute;
@@ -602,10 +595,6 @@ body,
 
 /* 速览和详情共用桌宠头顶的空间，主窗尺寸与桌宠脚下的锚点始终不变。 */
 #app [hidden] { display: none !important; }
-#app:has(.pet-quick-menu[data-usage]) .pet-button {
-  width: 148px;
-  height: 148px;
-}
 .pet-quick-menu[data-usage] > :not(.usage-summary) { display: none; }
 
 .usage-summary {
@@ -621,7 +610,7 @@ body,
   border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--rule));
   border-radius: 19px;
   background: var(--field);
-  box-shadow: var(--bubble-shadow);
+  box-shadow: var(--menu-shadow);
   scrollbar-width: thin;
   scrollbar-color: var(--rule) transparent;
   overscroll-behavior: contain;
@@ -715,6 +704,8 @@ body,
 }
 .usage-summary-bar i { display: block; height: 100%; background: var(--reading); border-radius: inherit; }
 .usage-summary-row small { font-size: 11px; margin-left: auto; }
+.usage-summary-bar[hidden] + small { margin-left: 0; margin-right: auto; }
+.usage-position { flex: none; font-size: 11px; color: var(--accent-strong); }
 .usage-summary .usage-options { font-size: 12px; letter-spacing: 1px; }
 .usage-summary-order { display: flex; }
 .usage-summary .usage-order-btn { color: var(--accent-strong); font-size: 17px; }

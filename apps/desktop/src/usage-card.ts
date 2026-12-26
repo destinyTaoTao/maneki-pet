@@ -99,6 +99,7 @@ export function quotaWindows(view: AgentUsageView, now: number, provider?: Usage
 export function createUsageCard(
   provider: UsageProvider,
   read: (refresh: boolean) => Promise<AgentUsageView>,
+  title: HTMLButtonElement,
   alerts?: UsageAlertSettings,
   listClients?: () => Promise<PairedClient[]>,
   onSetup?: () => void,
@@ -123,8 +124,6 @@ export function createUsageCard(
 
   const titleGroup = document.createElement("div");
   titleGroup.className = "agent-usage-title-group";
-  const title = document.createElement("h2");
-  title.textContent = name;
   const badges = document.createElement("div");
   badges.className = "agent-usage-badges";
   titleGroup.append(title, badges);

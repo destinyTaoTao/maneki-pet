@@ -1,5 +1,3 @@
-export type AssistantLayout = "closed" | "compact" | "panel";
-
 const BLUR_DELAY_MS = 60;
 const FOCUS_TRANSFER_MS = 2_500;
 
@@ -55,45 +53,5 @@ export function bindPopupDismiss(
     cancel();
     view.removeEventListener("blur", leave);
     for (const event of resume) view.removeEventListener(event, cancel);
-  };
-}
-
-/** 同一次导航可能连续修改标签和子页。只向原生窗口串行提交最终尺寸。 */
-export function createLayoutController(
-  resize: (layout: AssistantLayout) => Promise<void>,
-  failed: (layout: AssistantLayout) => void,
-) {
-  let applied: AssistantLayout | undefined = "closed";
-  let desired: AssistantLayout = applied;
-  let pending = false;
-  let activating = false;
-  let disposed = false;
-  async function flush() {
-    while (!disposed && (applied !== desired || activating)) {
-      const target = desired;
-      activating = false;
-      try {
-        await resize(target);
-        applied = target;
-      } catch {
-        // 调整位置失败前，尺寸可能已改变。下次请求仍须重试。
-        applied = undefined;
-        if (desired !== target || activating) continue;
-        pending = false;
-        if (!disposed) failed(target);
-        return;
-      }
-    }
-    pending = false;
-  }
-  return {
-    request(layout: AssistantLayout, activate = false): void {
-      desired = layout;
-      activating ||= activate;
-      if (pending || disposed || (applied === desired && !activating)) return;
-      pending = true;
-      queueMicrotask(() => void flush());
-    },
-    dispose(): void { disposed = true; },
   };
 }
