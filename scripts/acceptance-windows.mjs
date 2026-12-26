@@ -136,6 +136,7 @@ async function main() {
     assert(!existsSync(join(meta.install, "maneki-runtime.exe")));
     assert(!existsSync(join(meta.install, "maneki.cmd")));
     assert(!existsSync(join(meta.install, "resources/maneki-cli-bundle.mjs")));
+    assert(!existsSync(join(meta.install, "resources/maneki-cli-commands.mjs")));
     assert(
       !existsSync(join(env.APPDATA, "com.manekipet.desktop/installation.json")),
     );

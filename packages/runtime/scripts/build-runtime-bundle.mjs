@@ -60,12 +60,25 @@ const runtime = await build({
   entryPoints: [join(runtimeRoot, "src", "cli.ts")],
   outfile: join(resourcesDir, "maneki-runtime-bundle.js"),
 });
+const cliSource = join(runtimeRoot, "..", "cli", "src");
 const cli = await build({
   ...buildOptions,
-  entryPoints: [join(runtimeRoot, "..", "cli", "src", "main.ts")],
-  outfile: join(resourcesDir, "maneki-cli-bundle.mjs"),
+  entryPoints: {
+    "maneki-cli-bundle": join(cliSource, "main.ts"),
+    "maneki-cli-commands": join(cliSource, "maneki-cli-commands.mts"),
+  },
+  external: [...buildOptions.external, "./maneki-cli-commands.mjs"],
+  outdir: resourcesDir,
+  outExtension: { ".js": ".mjs" },
   banner: { js: 'import { createRequire as bundleCreateRequire } from "node:module"; const require = bundleCreateRequire(import.meta.url);' },
 });
+
+// 一旦打包器把动态导入内联，Hook 每次启动又得解析设置和 MCP 的依赖。
+const entry = Object.entries(cli.metafile.outputs).find(([path]) => path.endsWith("/maneki-cli-bundle.mjs"))?.[1];
+if (!entry?.imports.some((item) => item.kind === "dynamic-import" && item.external && item.path === "./maneki-cli-commands.mjs") ||
+    Object.keys(entry.inputs).some((path) => /\/cli\/src\/(setup|mcp)\.ts$/.test(path))) {
+  throw new Error("Installed hooks must start without loading CLI setup or MCP");
+}
 
 const licenses = join(resourcesDir, "licenses");
 mkdirSync(licenses, { recursive: true });
@@ -105,5 +118,5 @@ copyFileSync(
   join(binariesDir, `maneki-runtime-${triple}.exe`),
 );
 console.log(
-  `runtime and CLI bundles ready: resources/maneki-runtime-bundle.js, resources/maneki-cli-bundle.mjs, binaries/maneki-runtime-${triple}.exe (node ${process.version})`,
+  `runtime and CLI bundles ready: resources/maneki-runtime-bundle.js, resources/maneki-cli-{bundle,commands}.mjs, binaries/maneki-runtime-${triple}.exe (node ${process.version})`,
 );
