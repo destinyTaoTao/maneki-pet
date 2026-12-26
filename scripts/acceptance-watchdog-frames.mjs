@@ -100,7 +100,7 @@ async function connect() {
       const frame = JSON.parse(msg.params.response.payloadData);
       if (frame.type === "event") {
         const { kind, payload } = frame.event;
-        if (kind === "expression.state") events.push({ kind, state: payload.state });
+        if (kind === "expression.state") events.push({ kind, state: payload.state, receivedAt: Date.now() });
         if (kind === "observations.waiting") events.push({ kind, sessionId: payload.sessionId,
           eventId: frame.event.eventId, selectionId: payload.selectionId, connection: msg.params.requestId });
         if (kind === "dnd.changed") events.push({ kind, enabled: payload.enabled });
@@ -150,12 +150,12 @@ function installFrameProbe() {
     const bytes = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
     return [...new Uint8Array(bytes)].map((value) => value.toString(16).padStart(2, "0")).join("");
   }
-  window.showingClip = async (expectedHash) => {
+  window.showingClip = async (expectedHash, paused) => {
     const video = document.querySelector(".player-root video");
     const url = video?.currentSrc;
     const blob = blobs.get(url);
     const visible = () => video?.isConnected && video.currentSrc === url && video.readyState >= 2 &&
-      video.checkVisibility() && document.visibilityState === "visible";
+      video.checkVisibility() && document.visibilityState === "visible" && (paused === undefined || video.paused === paused);
     if (!blob || !visible()) return false;
     // 散列期间可能已换源、撤销 URL 或隐藏窗口。
     return await digest(blob) === expectedHash && blobs.get(url) === blob && visible();
@@ -165,48 +165,63 @@ function installFrameProbe() {
     const previous = root?.querySelector("video")?.currentSrc;
     if (!previous || document.visibilityState !== "visible") throw new Error("Visible baseline video required");
     window.frameResult = new Promise((done) => {
-      let watched, handle;
-      const observer = new MutationObserver(loaded);
-      function stop() {
-        observer.disconnect();
-        root.removeEventListener("loadeddata", loaded, true);
+      // 小片段在挂入前就会 play。预先监听帧回调，只计入实际挂入且可见的匹配视频。
+      const play = HTMLMediaElement.prototype.play;
+      let watched, source, handle, paint;
+      HTMLMediaElement.prototype.play = function (...args) {
+        if (this instanceof HTMLVideoElement) watch(this);
+        return play.apply(this, args);
+      };
+      function cancel() {
         if (handle !== undefined) watched.cancelVideoFrameCallback(handle);
+        if (paint !== undefined) cancelAnimationFrame(paint);
+        watched = undefined;
+      }
+      function stop() {
+        HTMLMediaElement.prototype.play = play;
+        cancel();
       }
       const timer = setTimeout(() => {
         stop();
         done({ error: "No visible first frame of expected clip within 4 s" });
       }, 4000);
-      function loaded() {
-        const video = root.querySelector("video");
-        const url = video?.currentSrc;
+      function watch(video) {
+        const url = video.src;
         const blob = blobs.get(url);
-        if (!video || url === previous || !blob) return;
-        if (handle !== undefined) watched.cancelVideoFrameCallback(handle);
+        if (url === previous || !blob || (watched === video && source === url)) return;
+        cancel();
         watched = video;
-        handle = video.requestVideoFrameCallback(function frame(now, metadata) {
-          if (video !== watched || video.currentSrc !== url || !root.contains(video)) return;
-          if (!video.isConnected || !video.checkVisibility() || document.visibilityState !== "visible" || video.readyState < 2) {
-            handle = video.requestVideoFrameCallback(frame);
-            return;
+        source = url;
+        handle = video.requestVideoFrameCallback((_, { expectedDisplayTime, mediaTime, presentedFrames }) => {
+          // 可能先收到未挂载的第一帧。届时未可见，至少等到挂载后一次绘制机会。
+          const callbackAt = Date.now();
+          const displayAt = callbackAt + Math.max(0, expectedDisplayTime - performance.now());
+          const current = () => video === watched && source === url && video.currentSrc === url && blobs.get(url) === blob;
+          const visible = () => video.readyState >= 2 && root.contains(video) && video.isConnected &&
+            video.checkVisibility() && document.visibilityState === "visible";
+          function present() {
+            if (!current()) return;
+            if (!visible()) {
+              paint = requestAnimationFrame(present);
+              return;
+            }
+            const receivedAt = Date.now();
+            const expectedDisplayAt = Math.max(receivedAt, displayAt);
+            void digest(blob).then((hash) => {
+              if (hash !== expectedHash || !current() || !visible()) return;
+              clearTimeout(timer);
+              stop();
+              done({ callbackAt, receivedAt, expectedDisplayAt, mediaTime, presentedFrames, hash });
+            }).catch((error) => {
+              if (!current()) return;
+              clearTimeout(timer);
+              stop();
+              done({ error: error.message });
+            });
           }
-          const receivedAt = Date.now();
-          const expectedDisplayAt = receivedAt + Math.max(0, metadata.expectedDisplayTime - performance.now());
-          const stamp = { receivedAt, expectedDisplayAt, mediaTime: metadata.mediaTime, presentedFrames: metadata.presentedFrames };
-          void digest(blob).then((hash) => {
-            if (hash !== expectedHash) return;
-            clearTimeout(timer);
-            stop();
-            done({ ...stamp, hash });
-          }).catch((error) => {
-            clearTimeout(timer);
-            stop();
-            done({ error: error.message });
-          });
+          present();
         });
       }
-      // 原位换源依赖 loadeddata。小视频可能已在挂入前就绪，必须跟随实际展示的节点。
-      root.addEventListener("loadeddata", loaded, true);
-      observer.observe(root, { childList: true });
     });
   };
 }
@@ -270,19 +285,27 @@ async function measure(cdp, clips, path, cycles, report) {
     const cursor = cdp.events.length;
     sample.startUtcMs = Date.now();
     await report(phase);
+    sample.reportMs = Date.now() - sample.startUtcMs;
     const frame = await cdp.evaluate("window.frameResult");
     assert.ok(!frame.error, frame.error);
     sample.frame = frame;
     sample.elapsedMs = Math.ceil(frame.expectedDisplayAt - sample.startUtcMs);
     assert.ok(sample.elapsedMs >= 0 && frame.receivedAt >= sample.startUtcMs, "Frame predates observation");
     const events = cdp.events.slice(cursor);
-    assert.ok(events.some((event) => event.kind === "expression.state" && event.state === phase), "Missing WebView WS state event");
+    const state = events.find((event) => event.kind === "expression.state" && event.state === phase);
+    assert.ok(state, "Missing WebView WS state event");
+    sample.stateObservedMs = state.receivedAt - sample.startUtcMs;
     if (clip === "wave") assert.ok(events.some((event) => event.kind === "observations.waiting" && event.sessionId === session.sessionId), "Missing WebView WS waiting event");
   }
   const timing = {};
   for (const clip of ["working", "wave", "all"]) {
-    const sorted = result.samples.filter((s) => s.path === path && (clip === "all" || s.clip === clip)).map((s) => s.elapsedMs).sort((a, b) => a - b);
-    timing[clip] = { count: sorted.length, minMs: sorted[0], maxMs: sorted.at(-1), p95Ms: sorted[Math.ceil(0.95 * sorted.length) - 1] };
+    const group = result.samples.filter((s) => s.path === path && (clip === "all" || s.clip === clip));
+    const sorted = group.map((s) => s.elapsedMs).sort((a, b) => a - b);
+    timing[clip] = {
+      count: sorted.length, minMs: sorted[0], maxMs: sorted.at(-1), p95Ms: sorted[Math.ceil(0.95 * sorted.length) - 1],
+      // 浏览器可能合并回调。首次观察到第 2 帧或之后时，耗时只能作为首帧上界。
+      laterFrames: group.filter(s => s.frame.presentedFrames > 1).length,
+    };
   }
   return timing;
 }
@@ -327,6 +350,19 @@ async function verifyFrames(cdp, env) {
     result.quiet = await verifyInstalledDsh({ ...options, quiet: true });
     console.log("PASS installed dsh consecutive questions, acknowledgement reset, waiting bubble, parallel Codex wait, priority, session snapshots and DND");
   } else {
+    // 减少动态效果下没有持续的逐帧回调。先独立验证静帧，再切回动画测量。
+    const motion = (value) => cdp.send("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-reduced-motion", value }],
+    });
+    const ready = (hash, paused) => cdp.evaluate("window.showingClip(" + JSON.stringify(hash) + "," + paused + ")");
+    await motion("reduce");
+    await until(() => ready(clips.thinking, true), "paused thinking video");
+    await observer.reportSession({ ...session, phase: "working" });
+    await until(() => ready(clips.working, true), "paused working video after handoff");
+    result.reducedMotion = true;
+    await motion("no-preference");
+    await observer.reportSession({ ...session, phase: "thinking" });
+    await until(() => ready(clips.thinking, false), "resumed animation");
     result.timing = {};
     result.timing.sdk = await measure(cdp, clips, "sdk", sdkCycles, async (phase) => {
       const row = await observer.reportSession({ ...session, phase });
