@@ -26,6 +26,7 @@ interface Owner {
   restore(): void;
   motion(mode: MotionMode): void;
   usageOrder?(order: UsageProvider[]): void;
+  usageRecovered?(key: string, observedAt: number): void;
   setting(name: keyof PanelSettings["enabled"], enabled: boolean): void;
   shown(compact: boolean): void;
   preparing(pending: boolean): void;
@@ -161,6 +162,13 @@ export function createPanelWindow(owner: Owner, transport: PanelTransport = nati
         // present_panel 返回前表单可能已可操作。仅在同一次打开确认显示后应用最后一次选择。
         if (session.phase === "opening") session.pendingMotion = message.mode;
         else if (session.phase === "visible") owner.motion(message.mode);
+        break;
+      case "usageRecovered":
+        if ((session.phase === "opening" || session.phase === "visible") &&
+            typeof message.key === "string" && message.key.length <= 192 &&
+            /:period-(1440|10080|43200)$/.test(message.key) && Number.isSafeInteger(message.observedAt)) {
+          owner.usageRecovered?.(message.key, message.observedAt);
+        }
         break;
       case "usageOrder":
         if (!Array.isArray(message.order) || message.order.length !== usageProviders.length ||

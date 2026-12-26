@@ -276,11 +276,15 @@ export function createUsagePanel(
       syncProviderChips();
       syncOrderControls();
     }
+    await showCards(false);
+  }
+
+  async function showCards(forceRefresh: boolean): Promise<void> {
     const visibleSet = new Set<UsageProvider>(
-      provider === "overview" ? overviewProviders() : [provider],
+      currentView === "overview" ? overviewProviders() : [currentView],
     );
     await Promise.all(usageProviders.map(source => {
-      if (visibleSet.has(source)) return usageCards[source].show(provider === "overview");
+      if (visibleSet.has(source)) return usageCards[source].show(currentView === "overview", forceRefresh);
       usageCards[source].hide();
       return Promise.resolve();
     }));
@@ -304,10 +308,10 @@ export function createUsagePanel(
       syncOrderControls();
     },
     refresh() {
-      const current = selection;
+      const current = ++selection;
       void loadConfigs().then(() => {
         if (current !== selection) return;
-        for (const card of Object.values(usageCards)) if (!card.root.hidden) void card.refresh();
+        return showCards(true);
       });
     },
   };

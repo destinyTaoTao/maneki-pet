@@ -64,6 +64,8 @@ export async function startPanel(id: number) {
 
   function preference(name: keyof PanelSettings["enabled"]) {
     return {
+      ...(name === "openrouter" && { recover: (key: string, observedAt: number) =>
+        post({ kind: "usageRecovered", key, observedAt }) }),
       isEnabled: () => settings.enabled[name],
       setEnabled(enabled: boolean) {
         settings.enabled[name] = enabled;

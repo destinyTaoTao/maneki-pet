@@ -45,4 +45,5 @@ export type FromPanel =
   | { kind: "preview"; pack: string; preview: Preview }
   | { kind: "motion"; mode: MotionMode }
   | { kind: "usageOrder"; order: UsageProvider[] }
+  | { kind: "usageRecovered"; key: string; observedAt: number }
   | { kind: "setting"; name: "music" | UsageProvider; enabled: boolean };

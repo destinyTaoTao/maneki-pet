@@ -12,6 +12,30 @@ const displayRetryMs = 6_500;
 const balanceCooldownMs = 12 * 60 * 60_000;
 export const lowUsageThreshold = 10;
 
+export function usageLevel(view: AgentUsageView, usedPercent: number): "low" | "warn" | "current" {
+  if (view.balanceTargetConfigured === false) return "current";
+  return usedPercent >= 100 - lowUsageThreshold ? "low" : usedPercent >= 75 ? "warn" : "current";
+}
+
+function fresh(observedAt: number, now: number): boolean {
+  return Number.isSafeInteger(observedAt) && observedAt <= now && now - observedAt < freshnessMs;
+}
+
+function receiptKey(view: AgentUsageView, window: AgentUsageWindow, periodic: boolean): string {
+  const revision = view.configUpdatedAt ? view.configUpdatedAt + ":" : "";
+  const id = window.label ?? String(window.durationMinutes);
+  return revision + id + ":" + (periodic ? "period-" + window.durationMinutes : window.resetsAt ?? "balance");
+}
+
+/** 手动读取只解除已有的周期去重。主窗不接收用量正文、账户名或完整读数。 */
+export function openRouterRecovery(view: AgentUsageView) {
+  const snapshot = view.snapshot;
+  if (view.status !== "ready" || !snapshot || !fresh(snapshot.observedAt, Date.now())) return;
+  const window = snapshot.windows.find(w => w.durationMinutes !== null && w.resetsAt === null &&
+    w.usedPercent < 100 - lowUsageThreshold);
+  return window ? { key: receiptKey(view, window, true), observedAt: snapshot.observedAt } : undefined;
+}
+
 const alertConfig: Record<UsageProvider, { storageKey: string; intervalMs: number }> = {
   codex: { storageKey: "maneki.codexUsageAlerts", intervalMs: 10 * 60_000 },
   "claude-code": { storageKey: "maneki.claudeCodeUsageAlerts", intervalMs: 30_000 },
@@ -44,6 +68,7 @@ export class UsageAlerts {
   private nextPoll = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private displayRetry: ReturnType<typeof setTimeout> | undefined;
+  private lastPeriod?: { key: string; observedAt: number };
   // null 表示只有周期、无明确重置点；等读数恢复后再允许同一周期告急。
   private readonly shown: Map<string, number | null>;
   private readonly config: { storageKey: string; intervalMs: number };
@@ -56,6 +81,22 @@ export class UsageAlerts {
   }
 
   isEnabled(): boolean { return this.enabled; }
+
+  recover(key: string, observedAt: number): void {
+    const now = Date.now();
+    if (this.provider !== "openrouter" || !fresh(observedAt, now)) return;
+    if (this.lastPeriod?.key === key) {
+      if (observedAt < this.lastPeriod.observedAt && this.lastPeriod.observedAt <= now) return;
+      this.lastPeriod = { key, observedAt };
+      // 被别的气泡挡住时还没有写入去重记录，恢复也须取消延迟展示。
+      clearTimeout(this.displayRetry);
+      this.displayRetry = undefined;
+    }
+    if (this.shown.get(key) === null) {
+      this.shown.delete(key);
+      this.saveReceipts();
+    }
+  }
 
   setEnabled(enabled: boolean): void {
     if (this.enabled === enabled) return;
@@ -115,28 +156,29 @@ export class UsageAlerts {
   private tryShow(view: AgentUsageView): "blocked" | undefined {
     const now = Date.now();
     const snapshot = view.snapshot;
-    if (view.status !== "ready" || !snapshot || snapshot.observedAt > now || now - snapshot.observedAt >= freshnessMs) return;
+    if (view.status !== "ready" || !snapshot || !fresh(snapshot.observedAt, now)) return;
     if (this.provider === "deepseek" && !view.balanceTargetConfigured) return;
     for (const [key, reset] of this.shown) if (reset !== null && reset <= now) this.shown.delete(key);
 
     const candidates = new Map<string, { window: UsageAlertWindow; receiptUntil: number | null }>();
-    const revision = view.configUpdatedAt ? view.configUpdatedAt + ":" : "";
-    let recovered = false;
     for (const window of snapshot.windows) {
       const periodic = this.provider === "openrouter" && window.durationMinutes !== null && window.resetsAt === null;
       const balance = window.durationMinutes === null && window.resetsAt === null && !!window.valueText;
       if (!periodic && !balance && (window.resetsAt === null || window.resetsAt <= now)) continue;
-      const id = window.label ?? String(window.durationMinutes);
-      const key = revision + id + ":" + (periodic ? "period-" + window.durationMinutes : window.resetsAt ?? "balance");
-      if (window.usedPercent < 100 - lowUsageThreshold) {
-        if (periodic && this.shown.delete(key)) recovered = true;
+      const key = receiptKey(view, window, periodic);
+      if (periodic) {
+        if (this.lastPeriod?.key === key && this.lastPeriod.observedAt <= now &&
+            snapshot.observedAt < this.lastPeriod.observedAt) continue;
+        this.lastPeriod = { key, observedAt: snapshot.observedAt };
+      }
+      if (usageLevel(view, window.usedPercent) !== "low") {
+        if (periodic) this.recover(key, snapshot.observedAt);
         continue;
       }
       const receiptUntil = periodic ? null : window.resetsAt ?? (now + balanceCooldownMs);
       if (this.shown.has(key) || (candidates.get(key)?.window.usedPercent ?? 0) >= window.usedPercent) continue;
       candidates.set(key, { window: { ...window, resetsAt: window.resetsAt }, receiptUntil });
     }
-    if (recovered) this.saveReceipts();
     if (!candidates.size) return;
     const windows = [...candidates.values()].map(item => item.window).sort((a, b) => b.usedPercent - a.usedPercent);
     const resetBounds = windows.map(w => w.resetsAt).filter((v): v is number => v !== null);

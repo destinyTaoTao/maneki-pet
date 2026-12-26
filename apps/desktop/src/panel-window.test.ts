@@ -20,7 +20,7 @@ function fixture() {
   const owner = {
     settings: vi.fn(() => settings),
     access: vi.fn(async () => {}), say: vi.fn(async () => {}),
-    motion: vi.fn(), usageOrder: vi.fn(), choose: vi.fn(), preview: vi.fn(), restore: vi.fn(), setting: vi.fn(),
+    motion: vi.fn(), usageOrder: vi.fn(), usageRecovered: vi.fn(), choose: vi.fn(), preview: vi.fn(), restore: vi.fn(), setting: vi.fn(),
     shown: vi.fn(), preparing: vi.fn(), closed: vi.fn(), fallback: vi.fn(), unavailable: vi.fn(),
   };
   const listeners = new Map<number, (message: FromPanel) => void>();
@@ -38,6 +38,24 @@ function fixture() {
 }
 
 afterEach(() => vi.useRealTimers());
+
+it("只有正在打开或显示的独立面板能同步额度恢复，收起后不再接收", async () => {
+  const { window, emit, owner } = fixture();
+  const recovered = { kind: "usageRecovered" as const, key: "密钥剩余额度:period-1440", observedAt: Date.now() };
+  window.open({ target: "usage" });
+  await settle();
+  emit(recovered);
+  expect(owner.usageRecovered).not.toHaveBeenCalled();
+  emit({ kind: "ready" });
+  emit(recovered);
+  emit({ kind: "shown", compact: false });
+  emit(recovered);
+  emit({ ...recovered, key: null } as unknown as FromPanel);
+  window.close();
+  emit(recovered);
+  expect(owner.usageRecovered).toHaveBeenCalledTimes(2);
+  expect(owner.usageRecovered).toHaveBeenCalledWith(recovered.key, recovered.observedAt);
+});
 
 it("只接受当前已显示副窗提交的完整用量顺序，忽略未知、重复、过期和收起后的消息", async () => {
   const { window, emit, port, owner } = fixture();

@@ -102,6 +102,48 @@ it.each([1440, 10_080, 43_200])("OpenRouter %i 分钟限额没有重置时刻时
   expect(fixture.show).toHaveBeenCalledTimes(3);
 });
 
+it("手动恢复只解除对应的周期去重，忽略旧读数与无效时间，重启后再次告急", async () => {
+  const key = "2026-12-26T01:00:00.000Z:密钥剩余额度:period-1440";
+  const fixture = setup(vi.fn(async (): Promise<AgentUsageView> => ({
+    status: "ready", configUpdatedAt: "2026-12-26T01:00:00.000Z", snapshot: { observedAt: Date.now(),
+      windows: [{ durationMinutes: 1440, usedPercent: 95, resetsAt: null, label: "密钥剩余额度" }] },
+  })));
+  const alerts = new UsageAlerts("openrouter", fixture);
+  alerts.setEnabled(true);
+  alerts.setAvailable(true);
+  await vi.advanceTimersByTimeAsync(0);
+  const receipts = () => JSON.parse(fixture.storage.getItem("maneki.openrouterUsageAlerts.shown")!);
+  expect(receipts()).toEqual([[key, null]]);
+  for (const time of [now - 1, now + 1, NaN, Infinity]) alerts.recover(key, time);
+  alerts.recover("another:" + key, now);
+  expect(receipts()).toEqual([[key, null]]);
+  await vi.advanceTimersByTimeAsync(500);
+  alerts.recover(key, Date.now());
+  expect(receipts()).toEqual([]);
+  expect(fixture.show).toHaveBeenCalledOnce();
+  alerts.setAvailable(false);
+  const restarted = new UsageAlerts("openrouter", fixture);
+  restarted.setAvailable(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fixture.show).toHaveBeenCalledTimes(2);
+});
+
+it("手动刷新已恢复时撤销被其他气泡阻塞的旧告急重试", async () => {
+  const fixture = setup(vi.fn(async (): Promise<AgentUsageView> => ({
+    status: "ready", snapshot: { observedAt: now, windows: [
+      { durationMinutes: 1440, usedPercent: 95, resetsAt: null, label: "密钥剩余额度" },
+    ] },
+  })));
+  fixture.show.mockReturnValueOnce(false);
+  const alerts = new UsageAlerts("openrouter", fixture);
+  alerts.setEnabled(true);
+  alerts.setAvailable(true);
+  await vi.advanceTimersByTimeAsync(1000);
+  alerts.recover("密钥剩余额度:period-1440", Date.now());
+  await vi.advanceTimersByTimeAsync(6500);
+  expect(fixture.show).toHaveBeenCalledOnce();
+});
+
 it("DeepSeek 只有显式目标余额才参与告急，无周期余额保留十二小时冷却", async () => {
   let configured = false;
   const fixture = setup(vi.fn(async (): Promise<AgentUsageView> => ({

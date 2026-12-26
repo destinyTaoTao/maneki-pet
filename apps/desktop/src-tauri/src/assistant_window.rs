@@ -168,6 +168,7 @@ fn permitted(from_main: bool, kind: &str) -> bool {
                 | "motion"
                 | "setting"
                 | "usageOrder"
+                | "usageRecovered"
         )
     }
 }
@@ -269,6 +270,7 @@ mod tests {
             "setting",
             "motion",
             "usageOrder",
+            "usageRecovered",
         ] {
             assert!(permitted(false, kind));
             assert!(!permitted(true, kind));

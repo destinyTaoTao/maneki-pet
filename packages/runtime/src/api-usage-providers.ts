@@ -42,7 +42,7 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 }
 
 function clampPercent(value: number): number {
-  return Math.round(Math.min(100, Math.max(0, value)) * 10) / 10;
+  return Math.min(100, Math.max(0, value));
 }
 
 function num(value: unknown): number | undefined {
@@ -270,7 +270,7 @@ export function parseDeepSeekUsage(payload: unknown, targetBalance?: number): Pr
     const granted = num(info.granted_balance) ?? 0;
     const topped = num(info.topped_up_balance) ?? 0;
     const remainingRatio = available && total > 0 ? Math.min(1, total / target) : 0;
-    const usedPercent = clampPercent((1 - remainingRatio) * 100);
+    const usedPercent = clampPercent(100 - remainingRatio * 100);
     const parts = [
       topped > 0 ? `充值 ${formatMoney(currency, topped)}` : "",
       granted > 0 ? `赠金 ${formatMoney(currency, granted)}` : "",
@@ -313,7 +313,7 @@ export function parseOpenRouterUsage(payload: unknown): ProviderFetchResult {
 
   if (limit !== undefined && limit > 0) {
     const left = remaining !== undefined ? Math.max(0, remaining) : Math.max(0, limit - usage);
-    const usedPercent = clampPercent(((limit - left) / limit) * 100);
+    const usedPercent = clampPercent(100 - (left / limit) * 100);
     return {
       ...(label ? { sourceTag: label } : { sourceTag: "openrouter.ai" }),
       windows: [{
@@ -440,8 +440,9 @@ export class MultiProviderUsageManager {
   }
 
   updateConfig(provider: ApiUsageProvider, patch: UsageProviderConfigPatch): UsageProviderConfigSummary {
+    const previous = this.configStore.summary(provider);
     const summary = this.configStore.setConfig(provider, patch);
-    this.resetProviderCache(provider);
+    if (previous.updatedAt !== summary.updatedAt) this.resetProviderCache(provider);
     return summary;
   }
 

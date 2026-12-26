@@ -71,11 +71,11 @@ function pendingResult() {
   const promise = new Promise<unknown>(finish => { resolve = finish; });
   return { promise, resolve };
 }
-function setup() {
+function setup(alerts?: Parameters<typeof createAssistantPanel>[6]) {
   const host = new PanelNode();
   const panel = createAssistantPanel(
     host as unknown as HTMLElement, () => undefined, () => undefined,
-    new PanelNode() as unknown as HTMLElement, companion,
+    new PanelNode() as unknown as HTMLElement, companion, undefined, alerts,
   );
   return { host, panel };
 }
@@ -764,6 +764,53 @@ it("删除 API 配置后，迟到的上一轮读取不能恢复旧账户信息",
     await opening;
     expect(card.all().some(n => n.textContent === "old-account")).toBe(false);
     expect(card.all().some(n => n.textContent === t.usageApiNotConfigured)).toBe(true);
+  } finally { panel.dispose(); }
+});
+
+it.each(["打开", "刷新"])("总览与刷新重叠，%s先返回都只展示最新配置的卡片", async first => {
+  const openingList = pendingResult();
+  const refreshList = pendingResult();
+  const { host, panel } = setup();
+  let lists = 0;
+  local.mockImplementation(async (_token, path) => {
+    if (path === "/usage/providers") return ++lists === 1 ? openingList.promise : refreshList.promise;
+    return { status: "idle", snapshot: null };
+  });
+  const visible = (source: string) => host.all().some(n => n.dataset.provider === source && !n.hidden);
+  const reload = () => host.all().find(n => n.className === "panel-reload")!.dispatchEvent(new Event("click"));
+  const old = () => openingList.resolve({ providers: [{ provider: "glm", configured: true }] });
+  const latest = () => refreshList.resolve({ providers: [{ provider: "openrouter", configured: true }] });
+  try {
+    const opening = panel.open("usage");
+    await vi.waitFor(() => expect(lists).toBe(1));
+    reload();
+    await vi.waitFor(() => expect(lists).toBe(2));
+    if (first === "打开") { old(); await opening; latest(); }
+    else { latest(); await new Promise(resolve => setTimeout(resolve, 0)); old(); }
+    await opening;
+    await vi.waitFor(() => expect(visible("openrouter")).toBe(true));
+    expect(visible("glm")).toBe(false);
+    expect(local.mock.calls.filter(([, path]) => path === "/usage/openrouter/refresh")).toHaveLength(1);
+    expect(local.mock.calls.some(([, path]) => path === "/usage/glm")).toBe(false);
+  } finally { panel.dispose(); }
+});
+
+it("手动刷新 OpenRouter 高于告急阈值，只同步新鲜的周期去重键与时间", async () => {
+  const recover = vi.fn();
+  const { panel } = setup({ openrouter: { isEnabled: () => true, setEnabled: vi.fn(), recover } });
+  const observedAt = Date.now();
+  const configUpdatedAt = "2026-12-26T01:00:00.000Z";
+  local.mockImplementation(async (_token, path) => {
+    if (path === "/usage/providers") return { providers: [{ provider: "openrouter", configured: true }] };
+    return { status: "ready", configUpdatedAt, sourceTag: "private-label", snapshot: {
+      observedAt: path.endsWith("/refresh") ? observedAt : observedAt - 180_000, windows: [
+        { durationMinutes: 1440, resetsAt: null, usedPercent: 89.96, label: "密钥剩余额度", valueText: "private-amount" },
+      ],
+    } };
+  });
+  try {
+    await panel.open("openrouter-usage");
+    expect(recover.mock.calls).toEqual([[configUpdatedAt + ":密钥剩余额度:period-1440", observedAt]]);
   } finally { panel.dispose(); }
 });
 

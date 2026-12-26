@@ -11,7 +11,7 @@ import {
 } from "@maneki-pet/core";
 import type { PairedClient } from "./assistant-client.js";
 import { assistantText as t } from "./assistant-text.js";
-import { lowUsageThreshold, type UsageNotice } from "./usage-alerts.js";
+import { openRouterRecovery, usageLevel, type UsageNotice } from "./usage-alerts.js";
 
 export const staleAfterMs = 5 * 60_000;
 const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
@@ -60,6 +60,7 @@ export function usageAlertText(notices: UsageNotice[]): string {
 export interface UsageAlertSettings {
   isEnabled(): boolean;
   setEnabled(enabled: boolean): void;
+  recover?(key: string, observedAt: number): void;
 }
 
 export interface ApiProviderConfigHandlers {
@@ -424,9 +425,7 @@ export function createUsageCard(
     const resetPassed = top.resetsAt !== null && top.resetsAt <= now;
     const previous = outdated || resetPassed;
     const remaining = Math.max(0, Math.min(100, 100 - top.usedPercent));
-    const state = previous ? "previous" : view.balanceTargetConfigured === false ? "current"
-      : remaining <= lowUsageThreshold ? "low" : remaining <= 25 ? "warn" : "current";
-    ring.dataset.state = state;
+    ring.dataset.state = previous ? "previous" : usageLevel(view, top.usedPercent);
     ring.style?.setProperty?.("--ring-pct", String(Math.round(remaining)));
     ringValue.textContent = top.valueText && top.valueText.length <= 7
       ? top.valueText
@@ -476,13 +475,10 @@ export function createUsageCard(
       const label = displayWindowLabel(window, index);
       const row = document.createElement("article");
       const previous = outdated || resetPassed;
-      const compared = !previous && view.balanceTargetConfigured !== false;
-      const low = compared && remaining <= lowUsageThreshold;
-      const warn = compared && !low && remaining <= 25;
-      row.dataset.usage = previous ? "previous" : low ? "low" : warn ? "warn" : "current";
+      row.dataset.usage = previous ? "previous" : usageLevel(view, window.usedPercent);
       const heading = document.createElement("strong");
       heading.textContent = label;
-      if (previous || low) {
+      if (previous || row.dataset.usage === "low") {
         const note = document.createElement("span");
         note.textContent = previous ? t.usagePrevious : t.usageLow;
         heading.append(note);
@@ -523,6 +519,13 @@ export function createUsageCard(
     clearTimeout(expiry);
   }
 
+  function applyReading(next: AgentUsageView): void {
+    view = next;
+    if (provider !== "openrouter" || !alerts?.recover) return;
+    const recovery = openRouterRecovery(view);
+    if (recovery) alerts.recover(recovery.key, recovery.observedAt);
+  }
+
   function refresh(): Promise<void> {
     if (loading) return loading;
     const current = ++generation;
@@ -535,12 +538,12 @@ export function createUsageCard(
         }
         const cached = await read(false);
         if (current !== generation) return;
-        view = cached;
+        applyReading(cached);
         if (provider !== "claude-code") {
           render();
           if (isApi && cached.reason === "not_configured") return;
           const result = await read(true);
-          if (current === generation) view = result;
+          if (current === generation) applyReading(result);
         } else if (view.status === "idle" && !view.snapshot && listClients) {
           // 只为缺失的 Claude 读数查授权，配对成功不代表状态栏已经上报。
           const hint = await listClients().then(reporterHint).catch(() => t.claudeUsageUnavailable);
@@ -561,11 +564,12 @@ export function createUsageCard(
 
   return {
     root,
-    show(inOverview = false): Promise<void> {
+    show(inOverview = false, forceRefresh = false): Promise<void> {
       overview = inOverview;
       title.hidden = !overview;
       // 从总览进入明细时复用当前读数，避免重复启动本机 CLI。
       if (visible) {
+        if (forceRefresh) return refresh();
         render();
         return loading ?? Promise.resolve();
       }

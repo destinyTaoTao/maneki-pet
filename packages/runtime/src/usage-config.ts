@@ -109,6 +109,13 @@ export class UsageConfigStore {
       }
     }
 
+    if (existing && existing.apiKey === apiKey && existing.region === region &&
+        existing.targetBalance === targetBalance) {
+      // 同值提交也须确认落盘，文件被移走或目录不可写时不能误报保存成功。
+      this.save(this.configs);
+      return this.summary(provider);
+    }
+
     const updated = Math.max(Date.now(), this.lastUpdateMs + 1);
     const next: StoredUsageProviderConfig = {
       apiKey,

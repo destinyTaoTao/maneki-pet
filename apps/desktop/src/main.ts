@@ -445,6 +445,9 @@ const panelWindow = createPanelWindow({
     roaming?.setMode(mode);
     panelWindow.sync();
   },
+  usageRecovered(key, observedAt) {
+    usageAlerts?.openrouter.recover(key, observedAt);
+  },
   usageOrder(order) {
     usageOrder.setOrder(order);
   },

@@ -25,6 +25,32 @@ afterEach(() => {
 });
 
 describe("官方多平台订阅额度解析与安全配置", () => {
+  it("空补丁和等价配置保留版本、在途请求和缓存，改变目标余额才更新版本", async () => {
+    const fetchApiUsage = vi.fn(async () => ({ windows: [{ durationMinutes: null, usedPercent: 91, resetsAt: null }] }));
+    const manager = new MultiProviderUsageManager(tempDir(), { fetchApiUsage });
+    try {
+      const configured = manager.updateConfig("deepseek", { apiKey: "fixture-key", targetBalance: 50 });
+      const current = manager.refreshApi("deepseek");
+      expect(manager.updateConfig("deepseek", {})).toEqual(configured);
+      expect(manager.refreshApi("deepseek")).toBe(current);
+      const ready = await current;
+      expect(manager.updateConfig("deepseek", { apiKey: " fixture-key ", targetBalance: 50.001 })).toEqual(configured);
+      expect(manager.currentApi("deepseek")).toEqual(ready);
+      expect(fetchApiUsage).toHaveBeenCalledOnce();
+      expect(manager.updateConfig("deepseek", { targetBalance: 51 }).updatedAt).not.toBe(configured.updatedAt);
+      expect(manager.currentApi("deepseek").snapshot).toBeNull();
+    } finally { manager.close(); }
+  });
+
+  it.each([10.04, 10, 9.96])("API 余额 %f%% 在告急阈值附近保留未舍入的比例", remaining => {
+    const openrouter = parseOpenRouterUsage({ data: { limit: 100, limit_remaining: remaining, limit_reset: "weekly" } });
+    const deepseek = parseDeepSeekUsage({ is_available: true, balance_infos: [{ total_balance: remaining }] }, 100);
+    for (const result of [openrouter, deepseek]) {
+      expect(result.windows[0]?.usedPercent).toBeCloseTo(100 - remaining, 6);
+      expect(result.windows[0]!.usedPercent >= 90).toBe(remaining <= 10);
+    }
+  });
+
   it.each([401, 403, 429, 500])("官方端点 %i 取消失败正文，区域回退共享超时信号", async status => {
     const cancelled = vi.fn();
     const signals: Array<RequestInit["signal"]> = [];

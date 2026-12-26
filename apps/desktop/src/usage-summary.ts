@@ -12,7 +12,7 @@ import { AssistantClientError, type PairedClient } from "./assistant-client.js";
 import { assistantText as t } from "./assistant-text.js";
 import { button, el } from "./panel-elements.js";
 import { displayWindowLabel, reporterState, staleAfterMs } from "./usage-card.js";
-import { lowUsageThreshold } from "./usage-alerts.js";
+import { usageLevel } from "./usage-alerts.js";
 import {
   moveUsageProvider,
   normalizeUsageOrder,
@@ -56,7 +56,7 @@ export function usageSummary(view: AgentUsageView, now: number) {
     amount: (previous ? t.briefOld : "") + label + " · " + amountText,
     when: t.usageUpdated(time(data.observedAt, now)) + " · " + reset,
     remainingPercent: Math.max(0, Math.min(100, remaining)),
-    state: previous ? "old" : view.balanceTargetConfigured !== false && 100 - selected.usedPercent <= lowUsageThreshold ? "low" : "current",
+    state: previous ? "old" : usageLevel(view, selected.usedPercent) === "low" ? "low" : "current",
     expires: !previous ? expires : undefined,
   };
 }
