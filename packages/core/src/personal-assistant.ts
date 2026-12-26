@@ -49,9 +49,33 @@ export type PersonalIntent =
   | { kind: "clarify"; text: string; reminder?: { message: string } }
   | { kind: "chat" };
 
+// 同一时区在续约时会反复用于校验和本地日计算。只保留格式化器，每次仍换算传入的时间。
+const localFormatters = new Map<string, Intl.DateTimeFormat>();
+const maxLocalFormatters = 16;
+
+function localFormatter(zone: string): Intl.DateTimeFormat {
+  const cached = localFormatters.get(zone);
+  if (cached) return cached;
+  const formatter = new Intl.DateTimeFormat("en-CA", {
+    timeZone: zone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+  // 不保留隐式系统时区或超长外部输入。无效时区在构造时即抛错。
+  if (typeof zone === "string" && zone.length <= 80) {
+    if (localFormatters.size >= maxLocalFormatters) localFormatters.delete(localFormatters.keys().next().value!);
+    localFormatters.set(zone, formatter);
+  }
+  return formatter;
+}
+
 export function validTimeZone(zone: string): boolean {
   try {
-    new Intl.DateTimeFormat("en", { timeZone: zone }).format(0);
+    localFormatter(zone).format(0);
     return true;
   } catch {
     return false;
@@ -68,15 +92,7 @@ export function localParts(
   now: number,
   zone: string,
 ): { date: string; hour: number; minute: number } {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: zone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(now);
+  const parts = localFormatter(zone).formatToParts(now);
   const get = (type: string) => parts.find((p) => p.type === type)!.value;
   return {
     date: `${get("year")}-${get("month")}-${get("day")}`,

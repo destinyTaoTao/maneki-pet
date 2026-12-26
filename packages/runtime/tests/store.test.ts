@@ -3,8 +3,10 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { companionDayKey } from "@maneki-pet/core";
+import { readAssistantSettings } from "../src/assistant-settings.js";
 import { MigrationError, RuntimeStore } from "../src/index.js";
 
 const tempDirs: string[] = [];
@@ -22,6 +24,74 @@ afterEach(() => {
 });
 
 describe("RuntimeStore SQLite 单一拥有者", () => {
+  it("续约复用预编译读语句，每次仍读取当前授权、勿扰与偏好", () => {
+    const runtime = new RuntimeStore(":memory:");
+    const assistant = runtime.assistantStore();
+    const client = { clientId: "desktop", tokenHash: "test", scopes: ["assistant"], name: "test", createdAt: "2026-01-02" };
+    try {
+      runtime.createClient(client);
+      expect(runtime.findClient(client.clientId)?.revokedAt).toBeNull();
+      expect(runtime.findClientByTokenHash(client.tokenHash)?.revokedAt).toBeNull();
+      expect(runtime.kvGet("dnd")).toBeNull();
+      expect(assistant.get("theme")).toBeNull();
+      const revokedAt = "2026-01-03T00:00:00Z";
+      runtime.revokeClient(client.clientId, revokedAt);
+      runtime.kvSet("dnd", "1");
+      assistant.set("theme", "cat");
+      const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
+      try {
+        for (let i = 0; i < 8; i++) {
+          expect(runtime.findClient("unknown")).toBeNull();
+          expect(runtime.findClient(client.clientId)?.revokedAt).toBe(revokedAt);
+          expect(runtime.findClientByTokenHash("unknown")).toBeNull();
+          expect(runtime.findClientByTokenHash(client.tokenHash)?.revokedAt).toBe(revokedAt);
+          expect(runtime.kvGet("dnd")).toBe("1");
+          expect(assistant.get("theme")).toBe("cat");
+          expect(runtime.kvGet("theme")).toBeNull();
+          expect(assistant.get("dnd")).toBeNull();
+          expect(runtime.assistantStore().get("theme")).toBe("cat");
+        }
+        expect(prepare).not.toHaveBeenCalled();
+      } finally { prepare.mockRestore(); }
+    } finally { runtime.close(); }
+  });
+
+  it("读语句随连接隔离，另一实例关闭后仍读取自己的值", () => {
+    const first = new RuntimeStore(":memory:");
+    try {
+      first.kvSet("dnd", "1");
+      first.assistantStore().set("theme", "first");
+      expect(first.kvGet("dnd")).toBe("1");
+      const second = new RuntimeStore(":memory:");
+      try {
+        second.kvSet("dnd", "0");
+        second.assistantStore().set("theme", "second");
+        expect(second.kvGet("dnd")).toBe("0");
+        expect(second.assistantStore().get("theme")).toBe("second");
+        expect(first.assistantStore().get("theme")).toBe("first");
+      } finally { second.close(); }
+      expect(first.kvGet("dnd")).toBe("1");
+      expect(first.assistantStore().get("theme")).toBe("first");
+    } finally { first.close(); }
+  });
+
+  it("未设置偏好时，系统切换时区立即改变续约使用的本地日期", () => {
+    const runtime = new RuntimeStore(":memory:");
+    const assistant = runtime.assistantStore();
+    const at = Date.parse("2026-01-01T18:00:00Z");
+    const options = Intl.DateTimeFormat().resolvedOptions();
+    const resolved = vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions");
+    try {
+      resolved.mockReturnValue({ ...options, timeZone: "Asia/Shanghai" });
+      expect(companionDayKey(at, readAssistantSettings(assistant).timeZone)).toBe("2026-01-02");
+      resolved.mockReturnValue({ ...options, timeZone: "America/New_York" });
+      expect(companionDayKey(at, readAssistantSettings(assistant).timeZone)).toBe("2026-01-01");
+    } finally {
+      resolved.mockRestore();
+      runtime.close();
+    }
+  });
+
   it.each([1, 2, 6])("首次建库写入版本 %i 失败时不留半套表，排除故障后可重试", (version) => {
     const path = join(makeTempDir(), "runtime.db");
     const seed = new DatabaseSync(path);

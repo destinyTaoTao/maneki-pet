@@ -1,5 +1,6 @@
 import { companionLimits, type CompanionPreferences, type CompanionBudget, type CompanionStatus } from "./companion-types.js";
 import { routineFrequencyHours, type RoutineFrequency } from "./daily-routine.js";
+import { localParts } from "./personal-assistant.js";
 export interface CompanionPolicyInput {
   frequency?: RoutineFrequency | undefined;
   nowMs: number;
@@ -13,8 +14,7 @@ export interface CompanionPolicyInput {
   contentAvailable: boolean;
 }
 export function companionDayKey(at: number, timeZone: string): string {
-  const parts = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(at);
-  return ["year", "month", "day"].map(key => parts.find(p => p.type === key)!.value).join("-");
+  return localParts(at, timeZone).date;
 }
 /** 搜索下一个本地日期边界，不假设一天永远为24小时（夏令时）。 */
 function nextDay(now: number, zone: string): number {

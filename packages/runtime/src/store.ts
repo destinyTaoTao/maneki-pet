@@ -1,6 +1,6 @@
 import { copyFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync, StatementSync } from "node:sqlite";
 import type { QuotaLedger } from "@maneki-pet/core";
 import { AssistantStore, ASSISTANT_SCHEMA } from "./assistant-store.js";
 
@@ -21,12 +21,17 @@ export class MigrationError extends Error {
 }
 
 const KNOWN_SCHEMA_VERSION = 6;
+const SELECT_CLIENT = "SELECT client_id, name, token_hash, scopes, created_at, revoked_at FROM clients";
 
 /**
  * Runtime 单一 SQLite 拥有者：保持 v6 数据库兼容，迁移先备份，失败停止写入。
  */
 export class RuntimeStore {
   private readonly db: DatabaseSync;
+  // 只复用本连接的预编译语句。每次绑定参数后重新查询，撤销和勿扰立即可见。
+  private readValue?: StatementSync;
+  private readClientById?: StatementSync;
+  private readClientByHash?: StatementSync;
 
   constructor(readonly dbPath: string) {
     // ESM 合包会提升静态内置模块导入，只有实际打开数据库的服务进程才需要 SQLite。
@@ -130,11 +135,12 @@ export class RuntimeStore {
   }
 
   assistantStore(): AssistantStore {
-    return new AssistantStore(this.db);
+    return new AssistantStore(this.db, key => this.kvGet(key));
   }
 
   kvGet(key: string): string | null {
-    const row = this.db.prepare("SELECT value FROM runtime_kv WHERE key = ?").get(key) as { value: string } | undefined;
+    this.readValue ??= this.db.prepare("SELECT value FROM runtime_kv WHERE key = ?");
+    const row = this.readValue.get(key) as { value: string } | undefined;
     return row?.value ?? null;
   }
 
@@ -153,31 +159,23 @@ export class RuntimeStore {
   }
 
   findClientByTokenHash(tokenHash: string): ClientRecord | null {
-    const row = this.db
-      .prepare("SELECT client_id, name, token_hash, scopes, created_at, revoked_at FROM clients WHERE token_hash = ?")
-      .get(tokenHash) as Record<string, string | null> | undefined;
-    return row ? toClient(row) : null;
+    this.readClientByHash ??= this.db.prepare(`${SELECT_CLIENT} WHERE token_hash = ?`);
+    return readClient(this.readClientByHash, tokenHash);
   }
 
   findClient(clientId: string): ClientRecord | null {
-    const row = this.db
-      .prepare("SELECT client_id, name, token_hash, scopes, created_at, revoked_at FROM clients WHERE client_id = ?")
-      .get(clientId) as Record<string, string | null> | undefined;
-    return row ? toClient(row) : null;
+    this.readClientById ??= this.db.prepare(`${SELECT_CLIENT} WHERE client_id = ?`);
+    return readClient(this.readClientById, clientId);
   }
 
   findActiveClientByName(name: string): ClientRecord | null {
-    const row = this.db
-      .prepare("SELECT client_id, name, token_hash, scopes, created_at, revoked_at FROM clients WHERE name = ? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1")
-      .get(name) as Record<string, string | null> | undefined;
-    return row ? toClient(row) : null;
+    const query = this.db.prepare(`${SELECT_CLIENT} WHERE name = ? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1`);
+    return readClient(query, name);
   }
 
   findLatestClientByName(name: string): ClientRecord | null {
-    const row = this.db
-      .prepare("SELECT client_id, name, token_hash, scopes, created_at, revoked_at FROM clients WHERE name = ? ORDER BY created_at DESC LIMIT 1")
-      .get(name) as Record<string, string | null> | undefined;
-    return row ? toClient(row) : null;
+    const query = this.db.prepare(`${SELECT_CLIENT} WHERE name = ? ORDER BY created_at DESC LIMIT 1`);
+    return readClient(query, name);
   }
 
   revokeClient(clientId: string, revokedAt: string): void {
@@ -186,7 +184,7 @@ export class RuntimeStore {
 
   listClients(): ClientRecord[] {
     const rows = this.db
-      .prepare("SELECT client_id, name, token_hash, scopes, created_at, revoked_at FROM clients ORDER BY created_at")
+      .prepare(`${SELECT_CLIENT} ORDER BY created_at`)
       .all() as Array<Record<string, string | null>>;
     return rows.map(toClient);
   }
@@ -231,6 +229,11 @@ export class RuntimeStore {
   close(): void {
     this.db.close();
   }
+}
+
+function readClient(query: StatementSync, value: string): ClientRecord | null {
+  const row = query.get(value) as Record<string, string | null> | undefined;
+  return row ? toClient(row) : null;
 }
 
 function toClient(row: Record<string, string | null>): ClientRecord {

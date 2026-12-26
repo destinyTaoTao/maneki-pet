@@ -70,7 +70,10 @@ export interface ChatRequest {
 
 /** 与 RuntimeStore 复用同一个 SQLite 连接；不创建第二个数据库拥有者。 */
 export class AssistantStore {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(
+    private readonly db: DatabaseSync,
+    private readonly readValue: (key: string) => string | null,
+  ) {}
   transaction<T>(body: () => T): T {
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -83,13 +86,7 @@ export class AssistantStore {
     }
   }
   get(key: string): string | null {
-    return (
-      (
-        this.db
-          .prepare("SELECT value FROM runtime_kv WHERE key=?")
-          .get(`assistant.${key}`) as { value: string } | undefined
-      )?.value ?? null
-    );
+    return this.readValue(`assistant.${key}`);
   }
   set(key: string, value: string): void {
     this.db

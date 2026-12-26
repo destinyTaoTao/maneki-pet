@@ -1,4 +1,4 @@
-import type { CompanionBudget, CompanionPreferences } from "@maneki-pet/core";
+import { validTimeZone, type CompanionBudget, type CompanionPreferences } from "@maneki-pet/core";
 import { AssistantError } from "./assistant-settings.js";
 import type { AssistantStore } from "./assistant-store.js";
 const PREF = "companion.preferences", BUDGET = "companion.budget";
@@ -30,7 +30,7 @@ function budget(raw: string | null): CompanionBudget {
     for (const a of b.attempts) {
       if (!object(a, ["utteranceId", "at", "dayKey", "timeZone", "templateId", "contentHash"]) || typeof a.utteranceId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(a.utteranceId) || !timestamp(a.at) || typeof a.dayKey !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(a.dayKey) || typeof a.timeZone !== "string" || a.timeZone.length > 80 || !id(a.templateId) || !hash(a.contentHash))
         return unavailable();
-      new Intl.DateTimeFormat("en", { timeZone: a.timeZone });
+      if (!validTimeZone(a.timeZone)) return unavailable();
     }
     for (const u of b.usedTemplates) {
       if (!object(u, ["templateId", "contentHash", "lastUsedAt"]) || !id(u.templateId) || !hash(u.contentHash) || !timestamp(u.lastUsedAt))

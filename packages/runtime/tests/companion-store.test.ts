@@ -13,6 +13,26 @@ afterEach(() => {
     s.close();
 });
 function setup() { const runtime = new RuntimeStore(":memory:"); stores.push(runtime); const assistant = runtime.assistantStore(); return { runtime, assistant, store: new CompanionStore(assistant) }; }
+it("续约重读历史预算时复用时区校验，损坏的时区仍阻止使用", () => {
+  const { store, assistant } = setup();
+  store.initialize(100);
+  const budget = store.readState().budget;
+  const attempt = {
+    utteranceId: "c603f384-b40c-496b-9b87-741b83548d75", at: 200, dayKey: "1970-01-01",
+    timeZone: "Asia/Shanghai", templateId: "hello", contentHash: "0".repeat(64),
+  };
+  budget.attempts.push(attempt);
+  store.writeBudget(budget);
+  expect(store.readState().budget.attempts).toEqual([attempt]);
+  const build = vi.spyOn(Intl, "DateTimeFormat");
+  try {
+    for (let i = 0; i < 8; i++) expect(store.readState().budget.attempts).toEqual([attempt]);
+    expect(build).not.toHaveBeenCalled();
+  } finally { build.mockRestore(); }
+  attempt.timeZone = "Invalid/Zone";
+  assistant.set("companion.budget", JSON.stringify(budget));
+  expect(() => store.readState()).toThrow("companion_state_unavailable");
+});
 it("initializes two independent keys atomically and preserves warmup across reopen", () => {
   const { store, assistant } = setup();
   store.initialize(100);

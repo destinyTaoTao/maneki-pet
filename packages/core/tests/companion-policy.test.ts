@@ -1,5 +1,46 @@
-import { describe, expect, it } from "vitest";
-import { companionTemplates, companionTemplatesFor, evaluateCompanion, selectCompanionTemplate, type CompanionPolicyInput, type CompanionBudget } from "../src/index.js";
+import { describe, expect, it, vi } from "vitest";
+import { companionDayKey, localParts, validTimeZone, companionTemplates, companionTemplatesFor, evaluateCompanion, selectCompanionTemplate, type CompanionPolicyInput, type CompanionBudget } from "../src/index.js";
+
+// 保留原生实例的内部字段，避免 mock 构造器影响 formatToParts。
+function watchFormatters() {
+  const Native = Intl.DateTimeFormat;
+  return vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function (...args: Parameters<typeof Native>) {
+    return new Native(...args);
+  });
+}
+
+it("同一显式时区复用格式化器，按当前时刻重新计算日期和夏令时", () => {
+  const zone = "Europe/Berlin";
+  const spring = Date.UTC(2026, 2, 29, 1);
+  expect(localParts(spring - 60_000, zone)).toEqual({ date: "2026-03-29", hour: 1, minute: 59 });
+  const build = watchFormatters();
+  try {
+    for (let i = 0; i < 5; i++) {
+      expect(validTimeZone(zone)).toBe(true);
+      expect(localParts(spring, zone)).toEqual({ date: "2026-03-29", hour: 3, minute: 0 });
+      expect(companionDayKey(spring - 3 * 3_600_000, zone)).toBe("2026-03-28");
+    }
+    expect(build).not.toHaveBeenCalled();
+  } finally { build.mockRestore(); }
+});
+
+it("显式时区缓存有上限，非法时区不挤出有效项", () => {
+  const first = "Etc/GMT+9";
+  expect(validTimeZone(first)).toBe(true);
+  for (let n = 0; n < 20; n++) expect(validTimeZone("Invalid/" + n)).toBe(false);
+  const build = watchFormatters();
+  try {
+    expect(companionDayKey(0, first)).toBe("1969-12-31");
+    expect(build).not.toHaveBeenCalled();
+    for (const zone of Intl.supportedValuesOf("timeZone").slice(0, 16)) {
+      expect(validTimeZone(zone)).toBe(true);
+    }
+    build.mockClear();
+    expect(companionDayKey(0, first)).toBe("1969-12-31");
+    expect(build).toHaveBeenCalledOnce();
+    expect(() => companionDayKey(0, "Invalid/0")).toThrow(RangeError);
+  } finally { build.mockRestore(); }
+});
 
 it("四套台词独立去重，主题、动作和时段与原目录一致", () => {
   expect(companionTemplatesFor()).toBe(companionTemplates);
