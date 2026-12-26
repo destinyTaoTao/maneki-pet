@@ -2,10 +2,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { MASK_SIZE, containRect, packAlphaMask, type InteractionRect } from "./interaction-mask.js";
 
-interface RegionStatus { unavailable: boolean; overPet: boolean; overControls: boolean }
+interface RegionStatus { nearPet?: boolean; unavailable: boolean; overPet: boolean; overControls: boolean }
 
 // 当前内置空闲片段共 108 帧。长片段达到上限后仍按原方式采样。
 const MAX_VIDEO_MASKS = 128;
+// 原生每秒重发状态。未再收到远离确认时，恢复主动取样。
+const FAR_TIMEOUT_MS = 1_500;
+const emptyMask = new Array<number>(MASK_SIZE * MASK_SIZE / 8).fill(0);
 
 function frameTimestamp(video: HTMLVideoElement): number | undefined {
   if (typeof VideoFrame !== "function" || video.seeking || video.readyState < 2) return;
@@ -66,6 +69,14 @@ export async function attachPetInteraction(
   let videoSource: string | undefined;
   let facingLeft = false;
   const videoMasks = new Map<number, number[]>();
+  let farUntil = 0;
+  let sampling = true;
+  const shouldSample = () => pressedPointer !== undefined || performance.now() >= farUntil;
+  const clearMasks = () => {
+    cached = undefined;
+    videoMasks.clear();
+    videoSource = undefined;
+  };
   let reported = false;
   const unavailable = (): void => { if (!reported) { reported = true; onUnavailable(); } };
   const send = (payload: string): void => {
@@ -144,17 +155,19 @@ export async function attachPetInteraction(
       return sampleMask();
     } catch {
       // 无法读取 alpha 时清除旧轮廓，控件仍可由托盘“显示”恢复。
-      cached = undefined;
-      videoMasks.clear();
+      clearMasks();
       canvas.width = MASK_SIZE;
       unavailable();
-      return new Array<number>(MASK_SIZE * MASK_SIZE / 8).fill(0);
+      return emptyMask;
     }
   };
   const update = (): void => {
     if (!visible()) return;
+    const next = shouldSample();
+    if (!next && sampling) clearMasks();
+    sampling = next;
     const regions = { controls: controls().flatMap(controlRects), pressed: pressedPointer !== undefined };
-    const payload = JSON.stringify({ pet: { ...rectOf(pet), radius: 0 }, mask: readMask(), ...regions });
+    const payload = JSON.stringify({ pet: { ...rectOf(pet), radius: 0 }, mask: sampling ? readMask() : emptyMask, ...regions });
     if (pending) queued = payload;
     else if (payload !== last || performance.now() - lastSent >= 1_000) send(payload);
   };
@@ -173,6 +186,9 @@ export async function attachPetInteraction(
   const stopHover = await listen<RegionStatus>("maneki://pointer-region", (event) => {
     if (!visible()) return;
     if (event.payload.unavailable) unavailable();
+    farUntil = event.payload.nearPet === false && !event.payload.unavailable && !event.payload.overPet
+      ? performance.now() + FAR_TIMEOUT_MS : 0;
+    if (sampling !== shouldSample()) update();
     onNearby?.(event.payload.overPet && !event.payload.overControls && !event.payload.unavailable && pressedPointer === undefined);
   });
   let stopShow: (() => void) | undefined;
@@ -184,8 +200,8 @@ export async function attachPetInteraction(
     timer = undefined;
     pressedPointer = undefined;
     queued = undefined;
-    cached = undefined;
-    videoMasks.clear();
+    farUntil = 0;
+    clearMasks();
     last = "";
     if (visible()) {
       update();
@@ -202,8 +218,7 @@ export async function attachPetInteraction(
   function dispose() {
     closed = true;
     clearInterval(timer);
-    cached = undefined;
-    videoMasks.clear();
+    clearMasks();
     stopHover?.(); stopShow?.();
     document.removeEventListener("visibilitychange", visibility);
     document.removeEventListener("pointerdown", down, true);

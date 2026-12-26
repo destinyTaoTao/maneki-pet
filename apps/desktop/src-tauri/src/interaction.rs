@@ -7,6 +7,8 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WindowEvent};
 const GRID: usize = 128;
 const MASK_BYTES: usize = GRID * GRID / 8;
 const MAX_CONTROLS: usize = 20;
+// 预读留出一次原生命中检查和 WebView 回传轮廓的时间，不扩大可点击区域。
+const PRELOAD_MARGIN: f64 = 192.0;
 const LEASE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Default, Deserialize)]
@@ -24,6 +26,13 @@ impl Rect {
         [self.left, self.top, self.width, self.height, self.radius]
             .iter()
             .all(|v| v.is_finite() && *v >= 0.0 && *v <= 4096.0)
+    }
+
+    fn nearby(&self, x: f64, y: f64) -> bool {
+        x >= self.left - PRELOAD_MARGIN
+            && x <= self.left + self.width + PRELOAD_MARGIN
+            && y >= self.top - PRELOAD_MARGIN
+            && y <= self.top + self.height + PRELOAD_MARGIN
     }
 
     fn contains(&self, x: f64, y: f64) -> bool {
@@ -127,6 +136,7 @@ struct Snapshot {
 #[derive(Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Hover {
+    near_pet: bool,
     over_pet: bool,
     over_controls: bool,
     unavailable: bool,
@@ -145,6 +155,7 @@ impl Snapshot {
         (
             manual || !(over_pet || over_controls || pressed),
             Hover {
+                near_pet: !fresh || self.map.as_ref().map_or(true, |m| m.pet.nearby(x, y)),
                 over_pet,
                 over_controls,
                 unavailable: self.updated.is_some() && !fresh,
@@ -248,6 +259,7 @@ fn track_window(window: &tauri::WebviewWindow, state: InteractionState) {
             let unavailable = (
                 true,
                 Hover {
+                    near_pet: true,
                     over_pet: false,
                     over_controls: false,
                     unavailable: true,
@@ -423,6 +435,41 @@ mod tests {
         assert!(!map.pet_contains(11.0, 21.0));
         assert!(!map.pet_contains(138.0, 148.0));
         assert!(!map.pet_contains(-10.0, -20.0));
+    }
+
+    #[test]
+    fn proximity_only_requests_pixels_and_never_claims_clicks() {
+        let now = Instant::now();
+        let mut snapshot = Snapshot::default();
+        assert!(snapshot.hit_test(-800.0, 20.0, false, now).1.near_pet);
+        snapshot.map = Some(HitMap {
+            pet: Rect {
+                left: 38.0,
+                top: 124.0,
+                width: 224.0,
+                height: 224.0,
+                radius: 0.0,
+            },
+            mask: vec![0; MASK_BYTES],
+            controls: vec![],
+            pressed: false,
+        });
+        snapshot.updated = Some(now);
+        for (x, y) in [(-154.0, -68.0), (454.0, 540.0), (150.0, 236.0)] {
+            let (pass_through, hover) = snapshot.hit_test(x, y, false, now);
+            assert!(pass_through && hover.near_pet && !hover.over_pet && !hover.over_controls);
+        }
+        for (x, y) in [
+            (-154.1, 200.0),
+            (455.0, 200.0),
+            (38.0, -69.0),
+            (38.0, 541.0),
+        ] {
+            let (pass_through, hover) = snapshot.hit_test(x, y, false, now);
+            assert!(pass_through && !hover.near_pet);
+            let (expired, hover) = snapshot.hit_test(x, y, false, now + LEASE);
+            assert!(expired && hover.unavailable && hover.near_pet);
+        }
     }
 
     #[test]

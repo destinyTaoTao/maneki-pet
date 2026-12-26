@@ -54,6 +54,93 @@ describe("pet interaction native bridge", () => {
   });
   afterEach(() => { interaction?.dispose(); interaction = undefined; vi.unstubAllGlobals(); });
 
+  it("远离后清空旧轮廓、保留控件和续约，重新靠近立即使用当前帧", async () => {
+    const now = vi.spyOn(performance, "now").mockReturnValue(5);
+    try {
+      const pixels = new Uint8ClampedArray(MASK_SIZE * MASK_SIZE * 4);
+      pixels[3] = 255;
+      context.getImageData.mockReturnValue({ data: pixels });
+      const video = { paused: true, readyState: 4, currentSrc: "blob:pet", currentTime: 0, videoWidth: 320, videoHeight: 320 };
+      Object.assign(context, { drawImage: vi.fn() });
+      Object.assign(pet, { querySelector: (selector: string) => selector === "video" ? video : null });
+      interaction = await attach(); await settle();
+      expect(lastMap().mask[0]).toBe(1);
+      const hover = native.listen.mock.calls[0]![1];
+      hover({ payload: { nearPet: false } }); await settle();
+      expect(lastMap().mask).toHaveLength(MASK_SIZE ** 2 / 8);
+      expect(lastMap().mask.every(v => v === 0)).toBe(true);
+      controls = [pet as unknown as HTMLElement];
+      interaction.refresh(); await settle();
+      expect(lastMap()).toMatchObject({ controls: [expect.objectContaining({ width: 224 })] });
+      const sent = native.invoke.mock.calls.length;
+      now.mockReturnValue(1050);
+      timer(); await settle();
+      expect(native.invoke).toHaveBeenCalledTimes(sent + 1);
+      expect(context.getImageData).toHaveBeenCalledOnce();
+      pixels[7] = 255;
+      hover({ payload: { nearPet: true } }); await settle();
+      expect(lastMap().mask[0]).toBe(3);
+      expect(context.getImageData).toHaveBeenCalledTimes(2);
+      expect(unavailable).not.toHaveBeenCalled();
+    } finally { now.mockRestore(); }
+  });
+
+  it("远离时不读取播放帧，拖动、事件丢失、位置故障或旧版事件恢复检查", async () => {
+    const now = vi.spyOn(performance, "now").mockReturnValue(10);
+    try {
+      interaction = await attach(); await settle();
+      const hover = native.listen.mock.calls[0]![1];
+      const far = () => hover({ payload: { nearPet: false } });
+      far(); await settle();
+      context.getImageData.mockClear();
+      for (let i = 0; i < 10; i++) timer();
+      expect(context.getImageData).not.toHaveBeenCalled();
+      pointer("pointerdown", 2); await settle();
+      expect(lastMap().pressed).toBe(true);
+      far(); timer(); await settle();
+      expect(context.getImageData).toHaveBeenCalledTimes(2);
+      pointer("lostpointercapture", 2); await settle();
+      expect(lastMap().pressed).toBe(false);
+      context.getImageData.mockClear();
+      now.mockReturnValue(1100);
+      far();
+      now.mockReturnValue(2010);
+      timer();
+      expect(context.getImageData).not.toHaveBeenCalled();
+      now.mockReturnValue(3210);
+      timer();
+      expect(context.getImageData).toHaveBeenCalledOnce();
+      far();
+      hover({ payload: { overPet: false, overControls: false } });
+      expect(context.getImageData).toHaveBeenCalledTimes(2);
+      far();
+      hover({ payload: { unavailable: true, nearPet: false } });
+      expect(context.getImageData).toHaveBeenCalledTimes(3);
+      expect(unavailable).toHaveBeenCalledOnce();
+      far();
+      interaction.setWindowVisible(false);
+      interaction.setWindowVisible(true);
+      expect(context.getImageData).toHaveBeenCalledTimes(4);
+    } finally { now.mockRestore(); }
+  });
+
+  it("光标快速往返时慢调用之后只发送最新命中图", async () => {
+    const pixels = new Uint8ClampedArray(MASK_SIZE ** 2 * 4);
+    pixels[3] = 255;
+    context.getImageData.mockReturnValue({ data: pixels });
+    let finish!: () => void;
+    native.invoke.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    interaction = await attach();
+    const hover = native.listen.mock.calls[0]![1];
+    hover({ payload: { nearPet: false } });
+    pixels[3] = 0; pixels[7] = 255;
+    hover({ payload: { nearPet: true } });
+    expect(native.invoke).toHaveBeenCalledOnce();
+    finish(); await settle();
+    expect(native.invoke).toHaveBeenCalledTimes(2);
+    expect(lastMap().mask[0]).toBe(2);
+  });
+
   it("向左时镜像轮廓，精灵条仍裁取同一帧，换向后丢弃缓存", async () => {
     const drawImage = vi.fn();
     Object.assign(context, { drawImage });
