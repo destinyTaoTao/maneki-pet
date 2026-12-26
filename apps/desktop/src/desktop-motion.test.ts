@@ -122,6 +122,37 @@ it.each(["peek", "bounce", "patrol", "perch"] as const)("停放光标不改变 %
   expect(f.frames.size).toBe(0);
 });
 
+it.each(["roam", "patrol"] as const)("%s 高频刷新合并步态写入，按累计时间走同一路径", async mode => {
+  const a = setup(mode), b = setup(mode);
+  if (mode === "patrol") a.scene.window.y = b.scene.window.y = 537;
+  await a.motion.tick(); await b.motion.tick();
+  for (let i = 0; i < 400 && a.frames.size; i++) {
+    const writes = b.move.mock.calls.length;
+    await b.frame(8);
+    expect(b.move).toHaveBeenCalledTimes(writes);
+    await b.frame(8);
+    await a.frame(16);
+    expect(b.scene.window).toEqual(a.scene.window);
+    expect(b.frames.size).toBe(a.frames.size);
+  }
+  expect(a.frames.size).toBe(0);
+  expect(a.move).toHaveBeenCalled();
+  expect(b.move.mock.calls).toEqual(a.move.mock.calls);
+  expect(b.stop.mock.calls).toEqual(a.stop.mock.calls);
+});
+
+it("合并步态写入时仍逐帧处理被其他动作打断的播放", async () => {
+  const f = setup("roam");
+  await f.motion.tick();
+  await f.frame(32);
+  const writes = f.move.mock.calls.length;
+  f.status.mockReturnValue("stopped");
+  await f.frame(4);
+  expect(f.move).toHaveBeenCalledTimes(writes);
+  expect(f.stop).toHaveBeenCalledOnce();
+  expect(f.frames.size).toBe(0);
+});
+
 it("漫游只在首帧就绪后移动，抵达后休息，换方向和步态时重新读取场景", async () => {
   const f = setup("roam");
   f.status.mockReturnValue("loading");

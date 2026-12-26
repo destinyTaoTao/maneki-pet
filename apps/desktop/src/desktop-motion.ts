@@ -19,6 +19,8 @@ export interface MotionPreference {
   setMode(mode: MotionMode): void;
 }
 const key = "maneki.desktopMotion";
+// 120 / 144 Hz 下每两次刷新移动一次。普通刷新率仍逐帧跟进。
+const MIN_STRIDE_INTERVAL_MS = 9;
 const still = { x: 0, y: 0 };
 const same = (a: Point, b: Point) => a.x === b.x && a.y === b.y;
 
@@ -175,6 +177,11 @@ export class DesktopMotion implements MotionPreference {
         loading += now - previous;
         if (loading > 8000) { stop(); return; }
         previous = now;
+        this.frameId = this.env.frame(frame);
+        return;
+      }
+      if (leg && now - previous < MIN_STRIDE_INTERVAL_MS) {
+        // 保留 previous，下一次按完整经过时间推进，避免减慢步态。
         this.frameId = this.env.frame(frame);
         return;
       }
