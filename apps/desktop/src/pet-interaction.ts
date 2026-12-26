@@ -14,7 +14,27 @@ interface RegionStatus {
 const MAX_VIDEO_MASKS = 128;
 // 原生每秒重发状态。未再收到远离确认时，恢复主动取样。
 const FAR_TIMEOUT_MS = 1_500;
-const emptyMask = new Array<number>(MASK_SIZE * MASK_SIZE / 8).fill(0);
+const emptyMask = new Uint8Array(MASK_SIZE * MASK_SIZE / 8);
+
+interface HitMap {
+  pet: InteractionRect;
+  mask: Uint8Array;
+  controls: InteractionRect[];
+  pressed: boolean;
+}
+
+function sameRect(a: InteractionRect, b: InteractionRect) {
+  return a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height && a.radius === b.radius;
+}
+
+function sameMap(a: HitMap, b: HitMap) {
+  if (a.pressed !== b.pressed || !sameRect(a.pet, b.pet) || a.controls.length !== b.controls.length ||
+      !a.controls.every((rect, i) => sameRect(rect, b.controls[i]!))) return false;
+  if (a.mask === b.mask) return true;
+  if (a.mask.length !== b.mask.length) return false;
+  for (let i = 0; i < a.mask.length; i++) if (a.mask[i] !== b.mask[i]) return false;
+  return true;
+}
 
 function frameTimestamp(video: HTMLVideoElement): number | undefined {
   if (typeof VideoFrame !== "function" || video.seeking || video.readyState < 2) return;
@@ -68,13 +88,13 @@ export async function attachPetInteraction(
   const visible = () => !closed && windowVisible && !document.hidden;
   let pressedPointer: number | undefined;
   let pending = false;
-  let queued: string | undefined;
-  let last = "";
+  let queued: HitMap | undefined;
+  let last: HitMap | undefined;
   let lastSent = 0;
-  let cached: { media: HTMLVideoElement | HTMLImageElement; frame: string; mask: number[] } | undefined;
+  let cached: { media: HTMLVideoElement | HTMLImageElement; frame: string; mask: Uint8Array } | undefined;
   let videoSource: string | undefined;
   let facingLeft = false;
-  const videoMasks = new Map<number, number[]>();
+  const videoMasks = new Map<number, Uint8Array>();
   let farUntil = 0;
   let sampling = true;
   const shouldSample = () => pressedPointer !== undefined || performance.now() >= farUntil;
@@ -85,24 +105,27 @@ export async function attachPetInteraction(
   };
   let reported = false;
   const unavailable = (): void => { if (!reported) { reported = true; onUnavailable(); } };
-  const send = (payload: string): void => {
+  const send = (payload: HitMap): void => {
     if (closed) return;
+    // 比较前先替换队列。快速按下又松开时，松开状态可能与在途请求相同。
     if (pending) { queued = payload; return; }
+    if (last && performance.now() - lastSent < 1_000 && sameMap(last, payload)) return;
     pending = true;
     last = payload;
     lastSent = performance.now();
-    const map = JSON.parse(payload) as Record<string, unknown>;
+    // 缓存保留紧凑的只读位图。只有真正上报时才展开为原生接口的 JSON 数组。
+    const map = { ...payload, mask: Array.from(payload.mask) };
     const sent = invoke("update_hit_map", { map });
     void sent.catch(unavailable).finally(() => {
       pending = false;
       if (queued !== undefined && !closed) {
         const next = queued;
         queued = undefined;
-        if (next !== last || performance.now() - lastSent >= 1_000) send(next);
+        send(next);
       }
     });
   };
-  const sampleMask = (): number[] => {
+  const sampleMask = (): Uint8Array => {
     if (!context) throw new Error("alpha sampling unavailable");
     const video = pet.querySelector("video");
     const strip = pet.querySelector<HTMLImageElement>(".sprite-strip");
@@ -156,7 +179,7 @@ export async function attachPetInteraction(
     }
     return mask;
   };
-  const readMask = (): number[] => {
+  const readMask = (): Uint8Array => {
     try {
       return sampleMask();
     } catch {
@@ -173,9 +196,7 @@ export async function attachPetInteraction(
     if (!next && sampling) clearMasks();
     sampling = next;
     const regions = { controls: controls().flatMap(controlRects), pressed: pressedPointer !== undefined };
-    const payload = JSON.stringify({ pet: { ...rectOf(pet), radius: 0 }, mask: sampling ? readMask() : emptyMask, ...regions });
-    if (pending) queued = payload;
-    else if (payload !== last || performance.now() - lastSent >= 1_000) send(payload);
+    send({ pet: { ...rectOf(pet), radius: 0 }, mask: sampling ? readMask() : emptyMask, ...regions });
   };
   const down = (event: PointerEvent): void => {
     if (event.button !== 0 || pressedPointer !== undefined || !(event.target instanceof Node)) return;
@@ -209,7 +230,7 @@ export async function attachPetInteraction(
     queued = undefined;
     farUntil = 0;
     clearMasks();
-    last = "";
+    last = undefined;
     if (visible()) {
       update();
       timer = window.setInterval(update, 80);

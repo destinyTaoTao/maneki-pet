@@ -136,6 +136,38 @@ describe("pet interaction native bridge", () => {
     } finally { now.mockRestore(); }
   });
 
+  it("相同内容不重复发送，控件圆角、外框或最后一位变化都重新发送原生数组", async () => {
+    const now = vi.spyOn(performance, "now").mockReturnValue(1);
+    try {
+      const rgba = new Uint8ClampedArray(MASK_SIZE ** 2 * 4);
+      context.getImageData.mockReturnValue({ data: rgba });
+      const button = new Element();
+      controls = [button as unknown as HTMLElement];
+      interaction = await attach(); await settle();
+      for (let i = 0; i < 10; i++) { timer(); await settle(); }
+      expect(native.invoke).toHaveBeenCalledOnce();
+      vi.stubGlobal("getComputedStyle", () => ({ borderTopLeftRadius: "5px" }));
+      timer(); await settle();
+      expect(native.invoke).toHaveBeenCalledTimes(2);
+      const original = pet.getBoundingClientRect();
+      pet.getBoundingClientRect = () => ({ ...original, left: 20 });
+      timer(); await settle();
+      expect(native.invoke).toHaveBeenCalledTimes(3);
+      rgba[rgba.length - 1] = 255;
+      timer(); await settle();
+      expect(native.invoke).toHaveBeenCalledTimes(4);
+      expect(Array.isArray(lastMap().mask)).toBe(true);
+      expect(lastMap().mask).toHaveLength(2048);
+      expect(lastMap().mask[2047]).toBe(128);
+      controls = [];
+      timer(); await settle();
+      expect(native.invoke).toHaveBeenCalledTimes(5);
+      now.mockReturnValue(1001);
+      timer(); await settle();
+      expect(native.invoke).toHaveBeenCalledTimes(6);
+    } finally { now.mockRestore(); }
+  });
+
   it("光标快速往返时慢调用之后只发送最新命中图", async () => {
     const pixels = new Uint8ClampedArray(MASK_SIZE ** 2 * 4);
     pixels[3] = 255;
