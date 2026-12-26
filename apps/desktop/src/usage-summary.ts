@@ -253,6 +253,11 @@ export function createUsageSummary(deps: SummaryDeps) {
     const fill = el("i");
     track.append(fill);
     const stamp = el("small");
+    const note = el("span");
+    note.className = "usage-note";
+    const reset = el("span");
+    reset.className = "usage-reset";
+    stamp.append(note, reset);
     const foot = el("span");
     foot.className = "usage-foot";
     const position = el("span");
@@ -290,11 +295,22 @@ export function createUsageSummary(deps: SummaryDeps) {
     const isApi = (apiUsageProviders as readonly string[]).includes(provider);
     if (isApi) action.hidden = true;
     let expiry: ReturnType<typeof setTimeout> | undefined;
-    function render(title: string, detail = "", state = "", percent?: number, counter = "") {
+    function render(title: string, value?: ReturnType<typeof usageSummary>) {
+      const { reset: detail = "", state = "", note: pool = "" } = value ?? {};
+      const percent = pool ? undefined : value?.remainingPercent;
+      const counter = value?.next ? `${value.position}/${value.count} ⇄` : "";
+      // 长模型池与时间共用一行。有空位时把轮换序号放到来源旁边。
+      const besideName = Boolean(counter && pool && !plan.textContent);
+      if (headline.contains(position) !== besideName) {
+        (besideName ? foot : headline).removeChild(position);
+        (besideName ? headline : foot).append(position);
+      }
       position.textContent = counter;
       position.hidden = !counter;
       primary.textContent = title;
-      stamp.textContent = detail;
+      note.hidden = !pool;
+      note.textContent = pool ? pool + " ·" : "";
+      reset.textContent = detail;
       stamp.hidden = !detail;
       foot.hidden = !detail && percent === undefined;
       track.hidden = percent === undefined;
@@ -311,10 +327,7 @@ export function createUsageSummary(deps: SummaryDeps) {
       plan.textContent = data.plan ?? "";
       next = value?.next;
       if (!value) return render(t.briefNone);
-      const counter = next ? `${value.position}/${value.count} ⇄` : "";
-      const detail = [value.note, value.reset].filter(Boolean).join(" · ");
-      render((value.state === "old" ? t.briefOld : "") + [value.period, value.value].filter(Boolean).join("  "),
-        detail, value.state, value.note ? undefined : value.remainingPercent, counter);
+      render((value.state === "old" ? t.briefOld : "") + [value.period, value.value].filter(Boolean).join("  "), value);
       cycle.setAttribute("aria-label", [name, data.plan && t.briefPlan(data.plan), value.amount, value.when,
         next ? t.briefSwitch(value.position, value.count) : t.briefCard(name)].filter(Boolean).join(" · "));
       if (value.expires) expiry = setTimeout(() => show(data, chosen), Math.max(1, value.expires - now));

@@ -713,7 +713,9 @@ body,
   background: var(--rule);
 }
 .usage-summary-bar i { display: block; height: 100%; background: var(--reading); border-radius: inherit; }
-.usage-summary-row small { font-size: 11px; margin-left: auto; }
+.usage-summary-row small { display: flex; gap: 3px; font-size: 11px; margin-left: auto; }
+.usage-note { overflow: hidden; text-overflow: ellipsis; }
+.usage-reset { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .usage-summary-bar[hidden] + small { margin-left: 0; margin-right: auto; }
 .usage-position { flex: none; font-size: 11px; color: var(--accent-strong); }
 .usage-summary .usage-options { font-size: 12px; letter-spacing: 1px; }
@@ -722,7 +724,7 @@ body,
 .usage-summary .usage-order-btn:disabled { opacity: 0.38; cursor: default; }
 .usage-summary[data-sorting="true"] .usage-summary-row { cursor: grab; }
 .usage-summary[data-sorting="true"] .usage-cycle { pointer-events: none; }
-.usage-summary[data-sorting="true"] :is(.usage-summary-value, .usage-foot) { display: none; }
+.usage-summary[data-sorting="true"] :is(.usage-summary-value, .usage-foot, .usage-position) { display: none; }
 .usage-summary-row[data-dragging="true"] { opacity: 0.5; }
 .usage-summary-row[data-drop-target="true"] { background: var(--tonal); border-radius: 10px; }
 .pet-quick-menu .usage-summary button:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }

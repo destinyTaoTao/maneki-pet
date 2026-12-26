@@ -181,6 +181,39 @@ it("Antigravity 速览将模型池与周期分开，切换时保留完整无障�
   } finally { menu.close(); }
 });
 
+it("未提供套餐时轮换序号让出副行，长模型池名和重置时间分别布局", async () => {
+  const now = Date.now();
+  const pool = "Coding Group A / Extended Models";
+  const windows = [
+    { label: pool + " · 每周", durationMinutes: 10_080, usedPercent: 79, resetsAt: now + 4 * 86_400_000 },
+    { label: pool + " · 5 小时", durationMinutes: 300, usedPercent: 20, resetsAt: null },
+  ];
+  let plan: string | undefined;
+  const read = vi.fn(async (_token: string, provider: string): Promise<AgentUsageView> => provider === "antigravity"
+    ? { status: "ready", ...(plan && { plan }), snapshot: { observedAt: now, windows } } : { status: "idle", snapshot: null });
+  const menu = createUsageSummary({ access: async () => "test", read, clients: async () => [], details: vi.fn(), back: vi.fn() });
+  const row = (menu.root as unknown as PanelNode).all().find(n => n.dataset.provider === "antigravity")!;
+  const part = (parent: PanelNode, name: string) => parent.all().find(n => n.className === name);
+  try {
+    await menu.open();
+    const headline = part(row, "usage-label")!;
+    const foot = part(row, "usage-foot")!;
+    expect(part(headline, "usage-position")?.textContent).toBe("1/2 ⇄");
+    expect(part(foot, "usage-position")).toBeUndefined();
+    expect(part(foot, "usage-note")?.textContent).toContain(pool);
+    expect(part(foot, "usage-reset")?.textContent).toMatch(/\d+\/\d+ \d\d:\d\d 重置/);
+    part(row, "usage-cycle")!.dispatchEvent(new Event("click"));
+    expect(part(headline, "usage-position")?.textContent).toBe("2/2 ⇄");
+    expect(part(foot, "usage-reset")?.textContent).toBe(t.usageResetUnknown);
+    plan = "Premium";
+    await menu.open();
+    expect(part(headline, "usage-position")).toBeUndefined();
+    expect(part(headline, "usage-plan")?.textContent).toBe(plan);
+    expect(part(foot, "usage-position")?.textContent).toBe("1/2 ⇄");
+    expect(row.all().filter(n => n.className === "usage-position")).toHaveLength(1);
+  } finally { menu.close(); }
+});
+
 it("只精简和当前周期一致的 Antigravity 后缀，不截断其他标签或改写读数", () => {
   const now = Date.now();
   const note = (label: string, durationMinutes: number | null, provider: "antigravity" | "codex" = "antigravity") =>
