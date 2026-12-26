@@ -514,7 +514,7 @@ export function createAssistantPanel(
                 sessionId: session.sessionId, sequence: session.sequence,
                 ...(session.selectionId ? { selectionId: session.selectionId } : {}),
               });
-            } finally { await refresh(); }
+            } finally { await refresh("sessions"); }
           }).finally(() => { control.disabled = false; });
         });
         return control;
@@ -944,7 +944,10 @@ export function createAssistantPanel(
           }
         } catch (error) {
           if (signal.aborted) return;
-          if (request.again) continue;
+          if (request.again) {
+            request.full = true;
+            continue;
+          }
           invalidateSessions();
           throw error;
         }

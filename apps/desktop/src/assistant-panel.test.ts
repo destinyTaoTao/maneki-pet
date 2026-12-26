@@ -2012,6 +2012,34 @@ it.each([false, true])("看板的其他会话更新不中断待答操作，换�
   } finally { panel.dispose(); }
 });
 
+const firstSessionPhase = (host: PanelNode) => host.all().find(n => n.dataset.phase)?.dataset.phase;
+
+it.each([["ack", t.acknowledgeWait], ["dismiss", t.dismissObservation]])("看板执行 %s 后只复核会话", async (action, label) => {
+  const { host, panel } = setup();
+  call.mockResolvedValueOnce(sessionData("waiting_input")).mockResolvedValueOnce({ observations: [] });
+  try {
+    await panel.open("sessions");
+    host.all().find(n => n.textContent === label)!.dispatchEvent(new Event("click"));
+    await panel.waitIdle();
+    expect(local).toHaveBeenCalledWith("local-token", `/observations/${action}`, expect.objectContaining({ selectionId: "round-1" }));
+    expect(call.mock.calls.map(args => args[1])).toEqual(["/snapshot", "/snapshot?view=sessions"]);
+    expect(firstSessionPhase(host)).toBeUndefined();
+  } finally { panel.dispose(); }
+});
+
+it("合并会话变更期间首次读取失败，排队重试也用完整快照", async () => {
+  const { host, panel } = setup();
+  call.mockResolvedValueOnce(sessionData()).mockRejectedValueOnce(new AssistantClientError("runtime_unavailable"))
+    .mockResolvedValueOnce(sessionData("completed"));
+  try {
+    await panel.open("sessions");
+    pushChange();
+    pushChange();
+    await vi.waitFor(() => expect(firstSessionPhase(host)).toBe("completed"));
+    expect(call.mock.calls.map(args => args[1])).toEqual(["/snapshot", "/snapshot?view=sessions", "/snapshot"]);
+  } finally { panel.dispose(); }
+});
+
 it("观察事件只刷新会话，兼容旧端完整响应，不覆盖展开的提醒或残留上次上报", async () => {
   const { host, panel } = setup();
   const reminder = {
@@ -2019,7 +2047,6 @@ it("观察事件只刷新会话，兼容旧端完整响应，不覆盖展开的�
   };
   call.mockResolvedValueOnce({ ...sessionData(), reminders: [reminder], observationReport: { host: "codex", receivedAt: 100 } });
   const report = () => host.all().some(n => n.textContent.startsWith(t.lastObservation));
-  const phase = () => host.all().find(n => n.dataset.phase)?.dataset.phase;
   try {
     await panel.open("sessions");
     expect(report()).toBe(true);
@@ -2031,7 +2058,7 @@ it("观察事件只刷新会话，兼容旧端完整响应，不覆盖展开的�
     // 旧 Runtime 忽略 view，仍返回包含个人字段的完整快照。
     call.mockResolvedValueOnce(sessionData("waiting_input"));
     pushChange();
-    await vi.waitFor(() => expect(phase()).toBe("waiting_input"));
+    await vi.waitFor(() => expect(firstSessionPhase(host)).toBe("waiting_input"));
     expect(call.mock.calls.at(-1)?.[1]).toBe("/snapshot?view=sessions");
     expect(report()).toBe(false);
     expect(history.hidden).toBe(false);
@@ -2040,7 +2067,7 @@ it("观察事件只刷新会话，兼容旧端完整响应，不覆盖展开的�
     call.mockResolvedValueOnce({ observations: [], observationReport: { host: "dsh", receivedAt: 200 } });
     pushChange();
     await vi.waitFor(() => expect(report()).toBe(true));
-    expect(phase()).toBeUndefined();
+    expect(firstSessionPhase(host)).toBeUndefined();
     expect(history.contains(retry)).toBe(true);
   } finally { panel.dispose(); }
 });
@@ -2048,7 +2075,6 @@ it("观察事件只刷新会话，兼容旧端完整响应，不覆盖展开的�
 it("会话刷新途中更新个人数据会补读完整快照，读取失败后下次变化也恢复完整数据", async () => {
   const { host, panel } = setup();
   const partial = pendingResult(), full = pendingResult();
-  const phase = () => host.all().find(n => n.dataset.phase)?.dataset.phase;
   const restored = { ...sessionData("completed"), reminders: [
     { id: "new", version: 1, status: "accepted", message: "新投递", remindAt: 1_800_000_000_000, timeZone: "UTC" },
   ] };
@@ -2062,16 +2088,16 @@ it("会话刷新途中更新个人数据会补读完整快照，读取失败后�
     partial.resolve({ observations: sessionData("waiting_input").observations });
     await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(3));
     expect(call.mock.calls.map(args => args[1])).toEqual(["/snapshot", "/snapshot?view=sessions", "/snapshot"]);
-    expect(phase()).toBe("working");
+    expect(firstSessionPhase(host)).toBe("working");
     full.resolve(restored);
-    await vi.waitFor(() => expect(phase()).toBe("completed"));
+    await vi.waitFor(() => expect(firstSessionPhase(host)).toBe("completed"));
     expect(history.hidden).toBe(false);
     call.mockRejectedValueOnce(new AssistantClientError("runtime_unavailable"));
     pushChange();
     await vi.waitFor(() => expect(history.hidden).toBe(true));
     call.mockResolvedValueOnce(restored);
     pushChange();
-    await vi.waitFor(() => expect(phase()).toBe("completed"));
+    await vi.waitFor(() => expect(firstSessionPhase(host)).toBe("completed"));
     expect(call.mock.calls.at(-1)?.[1]).toBe("/snapshot");
     expect(history.hidden).toBe(false);
   } finally { partial.resolve(snapshot); full.resolve(snapshot); panel.dispose(); }
@@ -2113,18 +2139,17 @@ it("断线时废弃挂起的看板读取，重连不用等待旧请求超时", a
   const stale = pendingResult();
   call.mockReturnValueOnce(stale.promise).mockResolvedValue(sessionData());
   const { host, panel } = setup();
-  const phase = () => host.all().find(node => node.dataset.phase)?.dataset.phase;
   try {
     const opening = panel.open();
     await vi.waitFor(() => expect(call).toHaveBeenCalledOnce());
     const connection = vi.mocked(connectEvents).mock.calls[0]![2]!;
     connection(false);
     connection(true);
-    await vi.waitFor(() => expect(phase()).toBe("working"));
+    await vi.waitFor(() => expect(firstSessionPhase(host)).toBe("working"));
     expect(call.mock.calls[0]![4].signal.aborted).toBe(true);
     stale.resolve(sessionData("waiting_input"));
     await opening;
-    expect(phase()).toBe("working");
+    expect(firstSessionPhase(host)).toBe("working");
   } finally { stale.resolve(snapshot); panel.dispose(); }
 });
 
