@@ -157,18 +157,24 @@ it("速览先显示有效窗口中余量最低的一项，点击只切换当前�
   } finally { summary.close(); }
 });
 
+function antigravityMenu(snapshot: NonNullable<AgentUsageView["snapshot"]>) {
+  const data: AgentUsageView = { status: "ready", snapshot };
+  const read = async (_token: string, provider: string): Promise<AgentUsageView> => provider === "antigravity"
+    ? data : { status: "idle", snapshot: null };
+  const menu = createUsageSummary({ access: async () => "test", read, clients: async () => [], details: vi.fn(), back: vi.fn() });
+  const row = (menu.root as unknown as PanelNode).all().find(n => n.dataset.provider === "antigravity")!;
+  return { data, menu, row };
+}
+
 it("Antigravity 速览将模型池与周期分开，切换时保留完整无障碍名称和重置时间", async () => {
   const now = Date.now();
   const windows = [
     { label: "Gemini · 5 小时", durationMinutes: 300, usedPercent: 20, resetsAt: now + 50_000 },
     { label: "第三方模型 · 每周", durationMinutes: 10_080, usedPercent: 90, resetsAt: now + 70_000 },
   ];
-  const read = vi.fn(async (_token: string, provider: string): Promise<AgentUsageView> => provider === "antigravity"
-    ? { status: "ready", snapshot: { observedAt: now, windows } } : { status: "idle", snapshot: null });
-  const menu = createUsageSummary({ access: async () => "test", read, clients: async () => [], details: vi.fn(), back: vi.fn() });
+  const { menu, row } = antigravityMenu({ observedAt: now, windows });
   try {
     await menu.open();
-    const row = (menu.root as unknown as PanelNode).all().find(n => n.dataset.provider === "antigravity")!;
     const cycle = row.all().find(n => n.className === "usage-cycle")!;
     const visible = () => cycle.all().map(n => n.textContent).join(" ");
     expect(visible()).toMatch(/周.*10%.*第三方模型 · .*重置/);
@@ -188,11 +194,7 @@ it("未提供套餐时轮换序号让出副行，长模型池名和重置时间�
     { label: pool + " · 每周", durationMinutes: 10_080, usedPercent: 79, resetsAt: now + 4 * 86_400_000 },
     { label: pool + " · 5 小时", durationMinutes: 300, usedPercent: 20, resetsAt: null },
   ];
-  let plan: string | undefined;
-  const read = vi.fn(async (_token: string, provider: string): Promise<AgentUsageView> => provider === "antigravity"
-    ? { status: "ready", ...(plan && { plan }), snapshot: { observedAt: now, windows } } : { status: "idle", snapshot: null });
-  const menu = createUsageSummary({ access: async () => "test", read, clients: async () => [], details: vi.fn(), back: vi.fn() });
-  const row = (menu.root as unknown as PanelNode).all().find(n => n.dataset.provider === "antigravity")!;
+  const { menu, row, data } = antigravityMenu({ observedAt: now, windows });
   const part = (parent: PanelNode, name: string) => parent.all().find(n => n.className === name);
   try {
     await menu.open();
@@ -205,10 +207,10 @@ it("未提供套餐时轮换序号让出副行，长模型池名和重置时间�
     part(row, "usage-cycle")!.dispatchEvent(new Event("click"));
     expect(part(headline, "usage-position")?.textContent).toBe("2/2 ⇄");
     expect(part(foot, "usage-reset")?.textContent).toBe(t.usageResetUnknown);
-    plan = "Premium";
+    data.plan = "Premium";
     await menu.open();
     expect(part(headline, "usage-position")).toBeUndefined();
-    expect(part(headline, "usage-plan")?.textContent).toBe(plan);
+    expect(part(headline, "usage-plan")?.textContent).toBe(data.plan);
     expect(part(foot, "usage-position")?.textContent).toBe("1/2 ⇄");
     expect(row.all().filter(n => n.className === "usage-position")).toHaveLength(1);
   } finally { menu.close(); }
@@ -411,6 +413,37 @@ it("按需并行查看额度，收起后中止读取，旧结果不能覆盖新�
   expect(details).toHaveBeenCalledWith("claude-code");
   summary.close();
   expect(text()).not.toContain(t.briefReporter.revoked);
+});
+
+it("用量变旧后仍在重置点切换到有效窗口，月窗口计时不溢出，不额外请求", async () => {
+  vi.useFakeTimers();
+  try {
+    const now = Date.now();
+    const read = vi.fn(async (): Promise<AgentUsageView> => ({ status: "ready", snapshot: {
+      observedAt: now, windows: [
+        { usedPercent: 94, durationMinutes: 300, resetsAt: now + 360_000 },
+        { usedPercent: 32, durationMinutes: 43_200, resetsAt: now + 30 * 86_400_000 },
+      ],
+    } }));
+    const summary = createUsageSummary({ access: async () => "test", read, clients: vi.fn(), details: vi.fn(), back: vi.fn() });
+    const row = (summary.root as unknown as PanelNode).all().find(n => n.dataset.provider === "codex")!;
+    const label = () => row.all().find(n => n.className === "usage-cycle")!.attributes["aria-label"];
+    await summary.open();
+    expect(label()).toContain("剩余 6%");
+    vi.advanceTimersByTime(300_000);
+    expect(label()).toContain(t.briefOld);
+    expect(label()).toContain(t.briefSwitch(1, 2));
+    vi.advanceTimersByTime(60_000);
+    expect(label()).toContain("剩余 68%");
+    expect(label()).toContain(t.briefOld);
+    expect(label()).not.toContain("点击切换");
+    expect(vi.getTimerCount()).toBe(3);
+    vi.advanceTimersByTime(30 * 86_400_000 - 360_000);
+    expect(label()).toContain(t.briefResetPassed);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(read).toHaveBeenCalledTimes(3);
+    summary.close();
+  } finally { vi.useRealTimers(); }
 });
 
 it("展开中跨过重置点会退为上次用量，不额外请求，关闭后释放到期检查", async () => {

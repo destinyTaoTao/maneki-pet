@@ -84,7 +84,11 @@ export function usageSummary(view: AgentUsageView, now: number, chosen?: AgentUs
     ? (selected.detail ?? t.usageResetUnknown)
     : selected.resetsAt <= now ? t.briefResetPassed : t.usageReset(time(selected.resetsAt, now));
   const amountText = selected.valueText ?? t.usageRemaining(remaining + "%");
-  const expires = Math.min(validUntil, ...available.map(w => w.resetsAt ?? Infinity));
+  // 旧读数也要在下一次重置时重新选择。已过期的窗口不能再次触发立即检查。
+  let expires = previous ? Infinity : validUntil;
+  for (const { resetsAt } of available) {
+    if (resetsAt !== null && resetsAt > now) expires = Math.min(expires, resetsAt);
+  }
   return {
     amount: (previous ? t.briefOld : "") + label + " · " + amountText,
     when: t.usageUpdated(time(data.observedAt, now)) + " · " + reset,
@@ -97,7 +101,7 @@ export function usageSummary(view: AgentUsageView, now: number, chosen?: AgentUs
     next: available.length > 1 ? available[(index + 1) % available.length] : undefined,
     remainingPercent: ratio ? Math.max(0, Math.min(100, remaining)) : undefined,
     state: previous ? "old" : ratio && usageLevel(view, selected.usedPercent) === "low" ? "low" : "current",
-    expires: !previous ? expires : undefined,
+    expires: Number.isFinite(expires) ? expires : undefined,
   };
 }
 
@@ -330,7 +334,10 @@ export function createUsageSummary(deps: SummaryDeps) {
       render((value.state === "old" ? t.briefOld : "") + [value.period, value.value].filter(Boolean).join("  "), value);
       cycle.setAttribute("aria-label", [name, data.plan && t.briefPlan(data.plan), value.amount, value.when,
         next ? t.briefSwitch(value.position, value.count) : t.briefCard(name)].filter(Boolean).join(" · "));
-      if (value.expires) expiry = setTimeout(() => show(data, chosen), Math.max(1, value.expires - now));
+      if (value.expires) {
+        // 月窗口可能超过浏览器单次定时器允许的 32 位有符号毫秒数。
+        expiry = setTimeout(() => show(data, chosen), Math.min(0x7fff_ffff, value.expires - now));
+      }
     }
     return {
       provider, action, cycle, options, sortWrap, up, down,
