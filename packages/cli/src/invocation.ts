@@ -23,6 +23,11 @@ function simpleWindowsPath(path: string): boolean {
     !/\.(?:\\|$)/.test(path);
 }
 
+export function systemCommandInterpreter(): string | undefined {
+  const root = process.env.SystemRoot;
+  return root && simpleWindowsPath(root) ? win32.join(root, "System32", "cmd.exe") : undefined;
+}
+
 export function directCodexHook(executable: string, entry: string, token: string): string | undefined {
   if (![executable, entry, token].every(simpleWindowsPath) ||
       !installedHook("codex", executable, entry, token)) return undefined;
@@ -64,7 +69,9 @@ export function isManagedHookCommand(host: HookHost, command: string, args: unkn
     return /^(?:main\.[jt]s|cli\.js|maneki)$/.test(win32.basename(entry)) && token.endsWith(".json");
   }
   const marker = command.indexOf(WINDOWS_CMD_ARGS);
-  if (marker < 0 || !/^(?:[a-z]:\\(?:[a-z0-9_.-]+\\)*System32\\)?cmd\.exe$/i.test(command.slice(0, marker))) return false;
+  if (marker < 0) return false;
+  const interpreter = command.slice(0, marker).toLowerCase();
+  if (interpreter !== "cmd.exe" && interpreter !== systemCommandInterpreter()?.toLowerCase()) return false;
   const shell = /^"([^"\r\n]+)" "([^"\r\n]+)" hook ([a-z-]+) --token-file "([^"\r\n]+)" --maneki-managed$/
     .exec(command.slice(marker + WINDOWS_CMD_ARGS.length));
   return !!shell && shell[3] === host && installedHook(host, shell[1]!, shell[2]!, shell[4]!);

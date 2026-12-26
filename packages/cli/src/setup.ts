@@ -5,7 +5,7 @@ import { clientCredential } from "@maneki-pet/runtime/client-management";
 import { watchdogHosts, isHookHost, observationHostLabel, type HookHost } from "@maneki-pet/core";
 import { directHandler, mergeDirectHandlers } from "./direct-hooks.js";
 import { codexMcpHook, HOOK_TIMEOUT_MS } from "./hooks.js";
-import { cliInvocation, directCodexHook, isManagedHookCommand, WINDOWS_CMD_ARGS } from "./invocation.js";
+import { cliInvocation, directCodexHook, isManagedHookCommand, systemCommandInterpreter, WINDOWS_CMD_ARGS } from "./invocation.js";
 import { defaultConfigDir } from "./client.js";
 import { dropReasons, latestHookDrop } from "./hook-diagnostics.js";
 import { defaultPort } from "./pair.js";
@@ -128,12 +128,12 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
     } else {
       let executable = command;
       if (bundled) {
-        const systemRoot = process.env.SystemRoot;
+        const interpreter = systemCommandInterpreter();
         // 无需外层引号，PowerShell 和 cmd 都可以直接调用系统目录中的可执行文件。
-        if (!systemRoot || !/^[a-z]:\\(?:[a-z0-9_.-]+\\)*[a-z0-9_.-]+$/i.test(systemRoot)) {
+        if (!interpreter) {
           throw new Error("无法从 SystemRoot 安全定位 Windows 命令解释器");
         }
-        executable = join(systemRoot, "System32", "cmd.exe") + WINDOWS_CMD_ARGS + quoteArg(command, true);
+        executable = interpreter + WINDOWS_CMD_ARGS + quoteArg(command, true);
       }
       const args = `${quoteArg(entryPoint, bundled)} hook ${host} --token-file ${quoteArg(tokenFile, bundled)} --maneki-managed`;
       replacement = { type: "command", command: `${executable} ${args}` };

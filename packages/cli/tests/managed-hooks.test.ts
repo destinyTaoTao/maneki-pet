@@ -5,8 +5,10 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
+import { startRuntime } from "@maneki-pet/runtime";
 import { directCodexHook } from "../src/invocation.js";
 
+const systemRoot = process.env.SystemRoot || "C:\\Windows";
 const executable = "C:\\Apps\\Maneki\\maneki-runtime.exe";
 const entry = "C:\\Apps\\Maneki\\resources\\maneki-cli-bundle.mjs";
 const credential = "D:\\Test_1.0\\clients\\codex-watchdog.json";
@@ -31,10 +33,10 @@ it("Codex 能检查和移除新旧托管命令，保留顺序、相似命令和�
     const path = join(dir, "hooks.json");
     const cli = resolve(import.meta.dirname, "../dist/main.js");
     const setup = (...args: string[]) => promisify(execFile)(process.execPath, [cli, "setup", "codex", ...args], {
-      env: { ...process.env, CODEX_HOME: dir, MANEKI_CONFIG_DIR: join(dir, "runtime") },
+      env: { ...process.env, SystemRoot: systemRoot, CODEX_HOME: dir, MANEKI_CONFIG_DIR: join(dir, "runtime") },
     });
     const managed = { type: "command", command };
-    const legacy = { type: "command", command: 'C:\\Windows\\System32\\cmd.exe /d /c call "C:/Apps/Maneki/maneki-runtime.exe"' + command.slice(executable.length) };
+    const legacy = { type: "command", command: systemRoot + '\\System32\\cmd.exe /d /c call "C:/Apps/Maneki/maneki-runtime.exe"' + command.slice(executable.length) };
     const others = [
       { ...managed, command: command.replace(":/Apps/", ":/Other/") },
       { ...managed, command: command.replace("/clients/", "/else/") },
@@ -69,8 +71,12 @@ it.each(["codex", "claude-code", "gemini-cli"])("只移除 %s 的完整旧命令
     const file = join(root, host === "codex" ? "hooks.json" : "settings.json");
     const event = host === "gemini-cli" ? "SessionEnd" : "Stop";
     const cli = resolve(import.meta.dirname, "../dist/main.js");
+    const configDir = join(dir, "runtime");
+    const env: NodeJS.ProcessEnv = {
+      ...process.env, SystemRoot: systemRoot, CODEX_HOME: dir, CLAUDE_CONFIG_DIR: dir, GEMINI_CLI_HOME: dir, MANEKI_CONFIG_DIR: configDir,
+    };
     const setup = (...args: string[]) => promisify(execFile)(process.execPath, [cli, "setup", host, ...args], {
-      env: { ...process.env, CODEX_HOME: dir, CLAUDE_CONFIG_DIR: dir, GEMINI_CLI_HOME: dir, MANEKI_CONFIG_DIR: join(dir, "runtime") },
+      env,
     });
     const action = " hook " + host + " --token-file ";
     const suffix = " --maneki-managed";
@@ -81,7 +87,7 @@ it.each(["codex", "claude-code", "gemini-cli"])("只移除 %s 的完整旧命令
     const structured = { type: "command", command: executable, args: [entry, "hook", host, "--token-file", token, "--maneki-managed"] };
     const handler = (command: string) => ({ type: "command", command });
     const known = [
-      handler(legacy), handler(bundled), handler("C:\\Windows\\System32\\" + bundled),
+      handler(legacy), handler(bundled), handler(systemRoot.toLowerCase() + "\\System32\\" + bundled),
       handler("node '/opt/my cli/dist/main.js'" + action + "'/home/me/old.json'" + suffix),
       handler('node "D:/custom/bin/watch"' + args),
       ...(host === "claude-code" ? [structured] : []),
@@ -97,6 +103,8 @@ it.each(["codex", "claude-code", "gemini-cli"])("只移除 %s 的完整旧命令
       handler(legacy.replace(" hook ", " --extra hook ")),
       handler(legacy.replace(suffix, " --extra" + suffix)),
       handler(bundled.replace(" hook ", " --extra hook ")),
+      handler(systemRoot + "\\Other\\System32\\" + bundled),
+      handler(systemRoot + "\\..\\NotWindows\\System32\\" + bundled),
       handler(bundled.replace("/resources/", "/other/")),
       handler(bundled.replace(token, "D:/Data/clients/other.json")),
       { ...handler(legacy), args: [] },
@@ -110,11 +118,26 @@ it.each(["codex", "claude-code", "gemini-cli"])("只移除 %s 的完整旧命令
     expect(await status()).toMatchObject({ configured: false, installedEvents: 0 });
     await setup("--uninstall");
     expect(readFileSync(file, "utf8")).toBe(onlyOther);
-    writeFileSync(file, JSON.stringify(config([others[0], ...known, ...others.slice(1)])));
+    const mixed = JSON.stringify(config([others[0], ...known, ...others.slice(1)]));
+    writeFileSync(file, mixed);
     expect(await status()).toMatchObject({ installedEvents: 1 });
     await setup("--uninstall");
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(config(others));
+
+    writeFileSync(file, mixed);
+    const runtime = await startRuntime({ configDir });
+    try {
+      env.MANEKI_RUNTIME_PORT = String(runtime.port);
+      await setup();
+      const updated = JSON.parse(readFileSync(file, "utf8")).hooks[event][0].hooks;
+      expect(updated).toEqual([others[0], expect.objectContaining({ type: "command" }), ...others.slice(1)]);
+      expect(updated[1].command).toContain("/clients/" + host + "-watchdog.json");
+      await setup("--uninstall");
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(config(others));
+    } finally {
+      await runtime.stop();
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-}, 10_000);
+}, 20_000);
