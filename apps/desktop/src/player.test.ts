@@ -197,6 +197,35 @@ function setupVideo() {
   return { player, video, onFallback, onRestricted, onRecovered, container, still };
 }
 
+it("漫游往返复用已校验的小视频，手动点播与隐藏后重新校验被淘汰的素材", async () => {
+  const { player } = setupVideo();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    player.setIdleAvailable(true);
+    for (let i = 0; i < 3; i++) {
+      const stride = player.startStride("walk", false)!;
+      await vi.advanceTimersByTimeAsync(0);
+      stride.stop();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(media.readMedia).toHaveBeenCalledTimes(2);
+    expect(crypto.subtle.digest).toHaveBeenCalledTimes(2);
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+    player.playAction("wave");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+    player.setState("idle");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(media.readMedia).toHaveBeenCalledTimes(3);
+    player.setVisible(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(3);
+    player.setVisible(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(crypto.subtle.digest).toHaveBeenCalledTimes(4);
+  } finally { player.dispose(); }
+});
+
 it("自动步态等到视频可播才放行，循环复用同一解码器，被手动同名点播替换后不再镜像或循环", async () => {
   const { player, video } = setupVideo();
   try {

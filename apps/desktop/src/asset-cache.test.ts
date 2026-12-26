@@ -83,5 +83,73 @@ describe("AssetCache", () => {
 
   it("rejects non-positive cache limits", () => {
     expect(() => new AssetCache(0, async () => "", () => undefined)).toThrow();
+    expect(() => new AssetCache(1, async () => "", () => undefined, 0)).toThrow();
+    const cache = new AssetCache(1, async () => "", () => undefined, 10);
+    for (const bytes of [0, -1, 1.5, Number.NaN, Infinity]) expect(() => cache.get("a", bytes)).toThrow();
+    expect(cache.size).toBe(0);
+  });
+
+  it("同时遵守字节和条数上限，超大单项与独占播放不保留其他素材", async () => {
+    const release = vi.fn(), load = vi.fn(async (key: string) => key);
+    const cache = new AssetCache(3, load, release, 10);
+    await cache.get("idle", 5);
+    await cache.get("walk", 3);
+    await cache.get("idle", 5);
+    await cache.get("run", 4);
+    expect(release.mock.calls).toEqual([["walk"]]);
+    expect(cache.size).toBe(2);
+    await cache.get("skip", 1);
+    expect(cache.size).toBe(3);
+    await cache.get("scout", 1);
+    expect(cache.size).toBe(3);
+    expect(release).toHaveBeenCalledWith("idle");
+    await cache.get("run");
+    await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(4));
+    expect(cache.size).toBe(1);
+    expect(load.mock.calls.filter(([key]) => key === "run")).toHaveLength(1);
+    await cache.get("large", 20);
+    expect(cache.size).toBe(1);
+    await cache.get("walk", 3);
+    expect(release).toHaveBeenCalledWith("large");
+    expect(cache.size).toBe(1);
+  });
+
+  it("回到已缓存的动作也取消未完成读取，迟到资源仅释放一次", async () => {
+    const release = vi.fn(), pending = deferred<string>();
+    let signal: AbortSignal | undefined;
+    const cache = new AssetCache(5, async (key: string, active) => {
+      if (key !== "walk") return key;
+      signal = active;
+      return pending.promise;
+    }, release, 10);
+    await cache.get("idle", 4);
+    const walk = cache.get("walk", 4);
+    await Promise.resolve();
+    expect(signal?.aborted).toBe(false);
+    expect(await cache.get("idle", 4)).toBe("idle");
+    expect(signal?.aborted).toBe(true);
+    expect(cache.size).toBe(1);
+    pending.resolve("late");
+    await walk;
+    cache.clear();
+    await vi.waitFor(() => expect(release.mock.calls).toEqual([["late"], ["idle"]]));
+  });
+
+  it("同源在途读取合并，切到另一素材先取消并释放迟到结果", async () => {
+    const pending = deferred<string>();
+    const calls: string[] = [];
+    const cache = new AssetCache(5, async (key: string, signal) => {
+      calls.push(key);
+      signal.addEventListener("abort", () => calls.push("cancel"));
+      return key === "idle" ? pending.promise : key;
+    }, value => calls.push("release " + value), 10);
+    const reading = cache.get("idle", 2);
+    expect(cache.get("idle", 2)).toBe(reading);
+    await Promise.resolve();
+    const next = cache.get("walk", 3);
+    expect(calls).toEqual(["idle", "cancel"]);
+    pending.resolve("idle");
+    await next;
+    expect(calls).toEqual(["idle", "cancel", "release idle", "walk"]);
   });
 });

@@ -15,6 +15,8 @@ import { verifiedMediaUrl } from "./pack-assets.js";
 import type { Gait, StridePlayback } from "./roam.js";
 
 const VIDEO_START_TIMEOUT_MS = 5_000;
+const ROAM_CACHE_BYTES = 2 * 1024 * 1024;
+const ROAM_ACTIONS = new Set(["walk", "run", "skip", "scout"]);
 
 export class PetPlayer {
   private chain: AnimationChain | undefined;
@@ -60,12 +62,13 @@ export class PetPlayer {
     this.video.playsInline = true;
     this.video.preload = "metadata";
     this.cache = new AssetCache<ClipSource>(
-      1,
+      1 + ROAM_ACTIONS.size,
       (source, signal) => {
         if (!this.manifest) throw new Error("asset manifest missing");
         return verifiedMediaUrl(this.packId, this.manifest, source, signal);
       },
       (url) => URL.revokeObjectURL(url),
+      ROAM_CACHE_BYTES,
     );
   }
 
@@ -411,7 +414,11 @@ export class PetPlayer {
       video.loop = false;
       video.pause();
     };
-    void this.cache.get(source).then(
+    // 自动行走会反复回到待机。仅保留已校验的小视频，不预取，也不另开解码器。
+    const reusable = playback.state === "idle" && (!playback.actionId ||
+      (this.automaticAction === "idle" && ROAM_ACTIONS.has(playback.actionId)));
+    const bytes = reusable ? this.manifest?.files.find(file => file.path === path)?.bytes : undefined;
+    void this.cache.get(source, bytes || undefined).then(
       (url) => {
         if (settled) return;
         // 媒体读取有独立超时。这里限制从交给解码器到开始播放的等待。
