@@ -50,7 +50,9 @@ export function createUsagePanel(
   }
 
   let currentView: UsageProvider | "overview" = "overview";
+  let active = false;
   let configsLoaded = false;
+  let pendingConfigs: Promise<void> | undefined;
   let selection = 0;
   let configRequest = 0;
   let sorting = false;
@@ -72,9 +74,11 @@ export function createUsagePanel(
       remove: () => options.deleteConfig!(provider),
       onConfigChanged: summary => {
         configRequest++;
+        pendingConfigs = undefined;
         configSummaries.set(provider, summary);
         syncProviderChips();
         syncOrderControls();
+        if (active && currentView === "overview") void showCards(false);
       },
     } : undefined,
   );
@@ -242,13 +246,29 @@ export function createUsagePanel(
     moreSection.hidden = currentView !== "overview" || !options.saveConfig || !hasUnconfigured;
   }
 
-  async function loadConfigs(): Promise<void> {
-    if (!options.listConfigs) return;
+  function loadConfigs(): Promise<void> {
     const current = ++configRequest;
+    const pending = readConfigs(current).finally(() => {
+      if (pendingConfigs === pending) pendingConfigs = undefined;
+    });
+    pendingConfigs = pending;
+    return pending;
+  }
+
+  async function readConfigs(current: number): Promise<void> {
+    if (!options.listConfigs) return;
     try {
       const list = await options.listConfigs();
       if (current !== configRequest) return;
-      for (const item of list) configSummaries.set(item.provider, item);
+      for (const item of list) {
+        const previous = configSummaries.get(item.provider);
+        if (!previous) continue;
+        // 仍在同一来源也可能已经换了账号。先作废旧读数，再按当前视图加载。
+        if (previous.configured !== item.configured || previous.updatedAt !== item.updatedAt) {
+          usageCards[item.provider].hide();
+        }
+        configSummaries.set(item.provider, item);
+      }
       configsLoaded = true;
     } catch {
       if (current !== configRequest) return;
@@ -260,6 +280,7 @@ export function createUsagePanel(
 
   async function selectUsage(provider: UsageProvider | "overview"): Promise<void> {
     const current = ++selection;
+    active = true;
     options.resetScroll();
     currentView = provider;
     if (provider !== "overview") sorting = false;
@@ -269,8 +290,8 @@ export function createUsagePanel(
       control.setAttribute("aria-pressed", String(source === provider));
     }
     applyOrder(currentOrder());
-    if (!configsLoaded && (provider === "overview" || isApiUsageProvider(provider))) {
-      await loadConfigs();
+    if ((!configsLoaded || pendingConfigs) && (provider === "overview" || isApiUsageProvider(provider))) {
+      await (pendingConfigs ?? loadConfigs());
       if (current !== selection) return;
     } else {
       syncProviderChips();
@@ -299,8 +320,10 @@ export function createUsagePanel(
       applyOrder(currentOrder());
     },
     hide() {
+      active = false;
       selection++;
       configRequest++;
+      pendingConfigs = undefined;
       configsLoaded = false;
       sorting = false;
       draggingProvider = undefined;

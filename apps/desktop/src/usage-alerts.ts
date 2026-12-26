@@ -82,11 +82,16 @@ export class UsageAlerts {
 
   isEnabled(): boolean { return this.enabled; }
 
+  private outdated(key: string, observedAt: number, now: number): boolean {
+    const prior = this.lastPeriod;
+    return prior?.key === key && prior.observedAt <= now && observedAt < prior.observedAt;
+  }
+
   recover(key: string, observedAt: number): void {
     const now = Date.now();
     if (this.provider !== "openrouter" || !fresh(observedAt, now)) return;
     if (this.lastPeriod?.key === key) {
-      if (observedAt < this.lastPeriod.observedAt && this.lastPeriod.observedAt <= now) return;
+      if (this.outdated(key, observedAt, now)) return;
       this.lastPeriod = { key, observedAt };
       // 被别的气泡挡住时还没有写入去重记录，恢复也须取消延迟展示。
       clearTimeout(this.displayRetry);
@@ -167,8 +172,7 @@ export class UsageAlerts {
       if (!periodic && !balance && (window.resetsAt === null || window.resetsAt <= now)) continue;
       const key = receiptKey(view, window, periodic);
       if (periodic) {
-        if (this.lastPeriod?.key === key && this.lastPeriod.observedAt <= now &&
-            snapshot.observedAt < this.lastPeriod.observedAt) continue;
+        if (this.outdated(key, snapshot.observedAt, now)) continue;
         this.lastPeriod = { key, observedAt: snapshot.observedAt };
       }
       if (usageLevel(view, window.usedPercent) !== "low") {

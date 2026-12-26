@@ -796,6 +796,70 @@ it.each(["打开", "刷新"])("总览与刷新重叠，%s先返回都只展示�
   } finally { panel.dispose(); }
 });
 
+it.each(["换来源", "换账号"])("明细刷新期间回到总览，%s后卡片和读数随新配置更新", async change => {
+  const refreshList = pendingResult();
+  const { host, panel } = setup();
+  let lists = 0, readings = 0;
+  local.mockImplementation(async (_token, path) => {
+    if (path === "/usage/providers") return ++lists === 1
+      ? { providers: [{ provider: "glm", configured: true, updatedAt: "2026-12-26T01:00:00.000Z" }] }
+      : refreshList.promise;
+    if (path === "/usage/glm/refresh") return { status: "ready", plan: ++readings === 1 ? "old-plan" : "new-plan",
+      snapshot: { observedAt: Date.now(), windows: [{ durationMinutes: 300, usedPercent: 40, resetsAt: Date.now() + 60000 }] } };
+    return { status: "idle", snapshot: null };
+  });
+  const visible = (source: string) => host.all().some(n => n.dataset.provider === source && !n.hidden);
+  try {
+    await panel.open("glm-usage");
+    expect(readings).toBe(1);
+    host.all().find(n => n.className === "panel-reload")!.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(lists).toBe(2));
+    host.all().find(n => n.textContent === t.usageOverview)!.dispatchEvent(new Event("click"));
+    refreshList.resolve({ providers: [
+      { provider: "glm", configured: change === "换账号", updatedAt: "2026-12-26T02:00:00.000Z" },
+      { provider: "openrouter", configured: change === "换来源" },
+    ] });
+    if (change === "换来源") {
+      await vi.waitFor(() => expect(visible("openrouter")).toBe(true));
+      expect(visible("glm")).toBe(false);
+      expect(readings).toBe(1);
+    } else {
+      await vi.waitFor(() => expect(host.all().some(n => n.textContent === "new-plan")).toBe(true));
+      expect(host.all().some(n => n.textContent === "old-plan")).toBe(false);
+      expect(readings).toBe(2);
+    }
+    expect(lists).toBe(2);
+  } finally { panel.dispose(); }
+});
+
+it.each(["PUT", "DELETE"])("明细提交 %s 后立即切到总览，完成时同步卡片可见性", async method => {
+  const pending = pendingResult();
+  const { host, panel } = setup();
+  local.mockImplementation(async (_token, path, _body, verb) => {
+    if (path === "/usage/providers") return { providers: [{ provider: "glm", configured: method === "DELETE" }] };
+    if (path === "/usage/glm/config" && verb === method) return pending.promise;
+    return { status: "idle", snapshot: null };
+  });
+  try {
+    await panel.open("glm-usage");
+    const card = host.all().find(n => n.dataset.provider === "glm")!;
+    if (method === "PUT") {
+      const form = card.all().find(n => n.className === "usage-api-config")!;
+      form.all().find(n => (n as unknown as { type?: string }).type === "password")!.value = "fixture-key";
+      form.requestSubmit();
+    } else {
+      card.all().find(n => n.textContent === t.usageEditConfig)!.dispatchEvent(new Event("click"));
+      card.all().find(n => n.textContent === t.usageClearConfig)!.dispatchEvent(new Event("click"));
+    }
+    await vi.waitFor(() => expect(local.mock.calls.some(([, path]) => path === "/usage/glm/config")).toBe(true));
+    host.all().find(n => n.textContent === t.usageOverview)!.dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(card.hidden).toBe(method === "PUT"));
+    pending.resolve({ config: { provider: "glm", configured: method === "PUT" } });
+    await vi.waitFor(() => expect(card.hidden).toBe(method === "DELETE"));
+    expect(local.mock.calls.filter(([, path]) => path === "/usage/glm/refresh")).toHaveLength(1);
+  } finally { panel.dispose(); }
+});
+
 it("手动刷新 OpenRouter 高于告急阈值，只同步新鲜的周期去重键与时间", async () => {
   const recover = vi.fn();
   const { panel } = setup({ openrouter: { isEnabled: () => true, setEnabled: vi.fn(), recover } });

@@ -25,6 +25,45 @@ afterEach(() => {
 });
 
 describe("官方多平台订阅额度解析与安全配置", () => {
+  it("重启时时钟回拨一毫秒，换账号依然取消旧请求并分配不同的配置版本", async () => {
+    const time = 1_700_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(time);
+    const dir = tempDir();
+    const signals: AbortSignal[] = [];
+    let manager: MultiProviderUsageManager | undefined;
+    try {
+      const old = new UsageConfigStore(dir).setConfig("glm", { apiKey: "fixture-old" });
+      clock.mockReturnValue(time - 1);
+      manager = new MultiProviderUsageManager(dir, { fetchApiUsage: async (_provider, _config, signal) => {
+        signals.push(signal);
+        return { windows: [{ durationMinutes: 300, usedPercent: 85, resetsAt: null }] };
+      } });
+      const pending = manager.refreshApi("glm");
+      const changed = manager.updateConfig("glm", { apiKey: "fixture-new" });
+      expect(changed.updatedAt).not.toBe(old.updatedAt);
+      expect(signals[0]?.aborted).toBe(true);
+      expect((await pending).snapshot).toBeNull();
+      expect(manager.currentApi("glm").snapshot).toBeNull();
+      expect((await manager.refreshApi("glm")).configUpdatedAt).toBe(changed.updatedAt);
+      expect(signals).toHaveLength(2);
+    } finally { manager?.close(); clock.mockRestore(); }
+  });
+
+  it("重启前保存过的版本不会在删除后重新配置或后续连续写入时复用", () => {
+    const time = 1_700_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(time);
+    try {
+      const dir = tempDir();
+      const old = new UsageConfigStore(dir).setConfig("glm", { apiKey: "fixture-old" });
+      clock.mockReturnValue(time - 2);
+      const current = new UsageConfigStore(dir);
+      current.deleteConfig("glm");
+      const added = current.setConfig("glm", { apiKey: "fixture-new" });
+      const changed = current.setConfig("glm", { apiKey: "fixture-next" });
+      expect(new Set([old.updatedAt, added.updatedAt, changed.updatedAt]).size).toBe(3);
+    } finally { clock.mockRestore(); }
+  });
+
   it("空补丁和等价配置保留版本、在途请求和缓存，改变目标余额才更新版本", async () => {
     const fetchApiUsage = vi.fn(async () => ({ windows: [{ durationMinutes: null, usedPercent: 91, resetsAt: null }] }));
     const manager = new MultiProviderUsageManager(tempDir(), { fetchApiUsage });

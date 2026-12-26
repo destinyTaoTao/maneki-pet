@@ -42,6 +42,8 @@ export class UsageConfigStore {
   private readonly filePath: string;
   private configs: Partial<Record<ApiUsageProvider, StoredUsageProviderConfig>> = {};
   private lastUpdateMs = 0;
+  // 只保留启动时读到的几个版本。回拨后避免复用旧版本，也不让异常的未来时间推迟所有写入。
+  private readonly loadedVersions = new Set<number>();
 
   constructor(configDir: string) {
     this.filePath = join(configDir, "usage-providers.json");
@@ -116,7 +118,8 @@ export class UsageConfigStore {
       return this.summary(provider);
     }
 
-    const updated = Math.max(Date.now(), this.lastUpdateMs + 1);
+    let updated = Math.max(Date.now(), this.lastUpdateMs + 1);
+    while (this.loadedVersions.has(updated)) updated++;
     const next: StoredUsageProviderConfig = {
       apiKey,
       ...(region ? { region } : {}),
@@ -159,6 +162,7 @@ export class UsageConfigStore {
         const parsedTime = typeof candidate.updatedAt === "string" ? Date.parse(candidate.updatedAt) : NaN;
         const updated = Number.isFinite(parsedTime) ? parsedTime : Date.now();
         this.lastUpdateMs = Math.max(this.lastUpdateMs, Math.min(Date.now(), updated));
+        this.loadedVersions.add(updated);
         this.configs[key] = {
           apiKey: candidate.apiKey,
           ...(region ? { region } : {}),
