@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter, on } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -20,7 +21,7 @@ afterEach(async () => {
 
 function fixture() {
   const home = mkdtempSync(join(tmpdir(), "maneki opencode & 测试-"));
-  cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+  cleanups.push(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
   const configDir = join(home, "runtime");
   const dir = join(home, "opencode");
   const plugins = join(dir, "plugins");

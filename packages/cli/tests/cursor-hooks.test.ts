@@ -1,11 +1,14 @@
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, expect, it } from "vitest";
 import { startRuntime } from "@maneki-pet/runtime";
+import { clientCredential } from "@maneki-pet/runtime/client-management";
 import { directHandler } from "../src/direct-hooks.js";
+import { writeSetupFile } from "../src/setup-config.js";
 import { mapCursorHook } from "../src/hooks.js";
 
 const exec = promisify(execFile);
@@ -18,7 +21,7 @@ afterEach(async () => {
 
 async function fixture() {
   const home = mkdtempSync(join(tmpdir(), windows ? "maneki Cursor 测试 & ' $home-" : "maneki Cursor 测试 & $home-"));
-  cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+  cleanups.push(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
   const configDir = join(home, "runtime");
   const hooksDir = join(home, ".cursor");
   const settings = join(hooksDir, "hooks.json");
@@ -35,6 +38,31 @@ async function fixture() {
   };
   return { home, configDir, hooksDir, settings, env, setup, check, start };
 }
+
+it("中文目录发生设置写入冲突时保留并发内容并清除自己的暂存文件", async () => {
+  const { hooksDir, settings } = await fixture();
+  mkdirSync(hooksDir, { recursive: true });
+  writeFileSync(settings, "other");
+  expect(() => writeSetupFile(settings, Buffer.from("original"), "new")).toThrow("配置已被其他程序更新");
+  expect(readFileSync(settings, "utf8")).toBe("other");
+  expect(readdirSync(hooksDir)).toEqual(["hooks.json"]);
+});
+
+it("中文配置目录复用已有配对时清除残留凭证临时文件，清理异常也要释放锁", async () => {
+  const { configDir, start } = await fixture();
+  const runtime = await start();
+  const credential = (allowPair: boolean) => clientCredential(configDir, runtime.port, "desktop-client", "fixture", "observe", allowPair);
+  const { clientId } = await credential(true);
+  const pending = join(configDir, "desktop-client.json.pending");
+  writeFileSync(pending, "interrupted");
+  expect((await credential(false)).clientId).toBe(clientId);
+  expect(readdirSync(configDir)).not.toContain("desktop-client.json.pending");
+  mkdirSync(pending);
+  await expect(credential(false)).rejects.toThrow("invalid_config");
+  expect(readdirSync(configDir)).toContain("desktop-client.json.pending");
+  rmdirSync(pending);
+  expect((await credential(false)).clientId).toBe(clientId);
+});
 
 it("Cursor 只认会话 ID、唯一工作区和确切的工具或结束事件", () => {
   const raw = {

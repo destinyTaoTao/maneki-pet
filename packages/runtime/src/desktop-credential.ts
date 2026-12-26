@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DesktopCredentialError, openAdminSession } from "./admin-session.js";
 import { InstanceLock } from "./lifecycle.js";
@@ -94,8 +94,14 @@ export async function clientCredential(
     renameSync(pending, path);
     return savedCredential;
   } finally {
-    rmSync(pending, { force: true });
-    lock.release();
+    try {
+      // Windows 下中文目录里的单个文件用 unlink，绝不递归删除同名目录。
+      if (existsSync(pending)) unlinkSync(pending);
+    } catch {
+      throw new DesktopCredentialError("invalid_config");
+    } finally {
+      lock.release();
+    }
   }
 }
 

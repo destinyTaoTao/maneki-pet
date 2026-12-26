@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 export function readSetupFile(path: string): Buffer | undefined {
@@ -26,6 +26,6 @@ export function writeSetupFile(path: string, original: Buffer | undefined, next:
     renameSync(staged, path);
     return backup;
   } finally {
-    if (existsSync(staged)) rmSync(staged);
+    if (existsSync(staged)) unlinkSync(staged);
   }
 }

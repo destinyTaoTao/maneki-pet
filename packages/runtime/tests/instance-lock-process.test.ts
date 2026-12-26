@@ -1,5 +1,6 @@
 import { fork, type ChildProcess } from "node:child_process";
-import { copyFileSync, existsSync, linkSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, mkdtempSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
@@ -33,7 +34,9 @@ afterEach(async () => {
     if (child.exitCode === null && child.signalCode === null) { const exited = once(child, "exit"); child.kill(); await exited; }
   }
 });
-afterAll(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+afterAll(async () => {
+  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+});
 async function start(path: string, nativePhase?: string): Promise<{ child: ChildProcess; state: string }> {
   const child = fork(worker, [path, ...(nativePhase ? [nativePhase] : [])], { stdio: ["ignore", "ignore", "pipe", "ipc"], windowsHide: true }); children.push(child);
   const result = await Promise.race([once(child, "message"), once(child, "exit").then(() => { throw new Error("lock child exited before reply"); })]);

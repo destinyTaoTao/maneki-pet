@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -16,7 +17,7 @@ afterEach(async () => {
 
 function fixture() {
   const home = mkdtempSync(join(tmpdir(), "maneki copilot & 测试-"));
-  cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+  cleanups.push(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
   const configDir = join(home, "runtime");
   const hooksDir = join(home, "hooks");
   const settings = join(hooksDir, "maneki.json");
