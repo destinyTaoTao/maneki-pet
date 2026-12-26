@@ -823,19 +823,23 @@ const returnCapabilities = () => ({ codexAvailable: codexLinksAvailable, hostFoc
 async function locateSession(target?: SessionTarget): Promise<void> {
   const request = navigation.begin();
   let message: string | undefined;
+  let fallback = target;
   const exact = target && codexLinksAvailable && isCodexSession(target.host, target.sessionId);
   if (target && (exact || hostFocusAvailable)) {
     try {
-      if (await assistantSession.returnIfCurrent(target, request.canReturn, returnCapabilities())) {
+      const result = await assistantSession.focusSession(returnCapabilities(), request.canReturn, target);
+      if (result.focused) {
         if (request.canReturn()) overview.close();
         return;
       }
+      fallback = result.target;
       message = exact ? assistantText.errors.session_return_failed : assistantText.errors.host_focus_failed;
     } catch {
+      if (!target.selectionId) fallback = undefined;
       message = assistantText.errors.runtime_unavailable;
     }
   }
-  if (request.canOpenBoard()) await openAssistant("sessions", target, message).catch(() => showBubble(uiText.runtimeUnavailable));
+  if (request.canOpenBoard()) await openAssistant("sessions", fallback, message).catch(() => showBubble(uiText.runtimeUnavailable));
 }
 
 async function focusLatestWaiting(): Promise<void> {

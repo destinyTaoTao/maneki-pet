@@ -124,14 +124,17 @@ export function createSessionActions(
     const first = requested ? undefined : sessionBoard(sources).rows.find(row => row.rank <= 1);
     const target = requested ?? (first && sessionTarget(first));
     const match = target && findCurrentSession(sources, target);
-    if (!target || !match) return { focused: false };
+    if (!target || !match) return target?.selectionId ? { focused: false, target } : { focused: false };
+    // 旧气泡没有轮次。宿主切窗也可能耗时，回退到看板时仍须使用此刻核对过的那一轮。
+    const pinned = !target.selectionId && match.selectionId ? { ...target, selectionId: match.selectionId } : target;
     const focused = await focusOrReturnSession(
       { ...match, host: target.host }, options.codexAvailable, options.hostFocusAvailable, valid,
-    );
-    return { focused, target };
+    ).catch(() => false);
+    return { focused, target: pinned };
   }
   return {
     readSessions: read,
+    focusSession: locate,
     async returnIfCurrent(
       target: SessionTarget, current = () => true,
       options: ReturnCapabilities = { codexAvailable: true, hostFocusAvailable: false },

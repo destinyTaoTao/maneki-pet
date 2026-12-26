@@ -1850,6 +1850,33 @@ it("待答结束后撤下切窗提示，不跟随旧卡片滚动，也不把旧�
   } finally { panel.dispose(); }
 });
 
+it.each(["拒绝", "异常"])("旧版气泡在首次快照锁定当轮，宿主切窗%s后不定位下一轮", async failure => {
+  const target = { host: "dsh", clientId: "first", sourceId: "source", sessionId: "one" };
+  const data = (selectionId: string) => ({ ...snapshot, observations: [{
+    ...target, connected: true, sessions: [{ sessionId: "one", selectionId, phase: "waiting_input",
+      projectName: "repo", observedAt: 1 }],
+  }] });
+  const session = createAssistantSession(undefined, companion, vi.fn(), vi.fn());
+  const { host, panel } = setup();
+  try {
+    call.mockResolvedValue(data("first"));
+    if (failure === "异常") invokeNative.mockRejectedValueOnce(new Error("unavailable"));
+    else invokeNative.mockResolvedValueOnce(false);
+    const options = { codexAvailable: false, hostFocusAvailable: true };
+    const result = await session.focusSession(options, () => true, target);
+    expect(invokeNative).toHaveBeenCalledWith("focus_host_window", expect.anything());
+    expect(result).toEqual({ focused: false, target: { ...target, selectionId: "first" } });
+    expect(target).not.toHaveProperty("selectionId");
+    call.mockResolvedValue(data("second"));
+    await panel.open("sessions", result.target, t.errors.host_focus_failed);
+    expect(host.all().some(node => node.dataset.selected === "true")).toBe(false);
+    expect(host.all().some(node => node.textContent === t.waitingUpdated)).toBe(true);
+    call.mockResolvedValue({ ...snapshot, observations: [] });
+    expect((await session.focusSession(options, () => true, target)).target).toBeUndefined();
+    expect((await session.focusSession(options, () => true, result.target)).target).toEqual(result.target);
+  } finally { panel.dispose(); session.dispose(); }
+});
+
 it("旧气泡在第一次读取快照前已换轮，不切窗、不定位新问题，仍提供新卡片", async () => {
   const event = { ...codexTarget, selectionId: "30d24245-9bde-43fb-9899-638c6a2674ec" };
   const { host, panel } = setup();
