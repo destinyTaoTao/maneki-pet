@@ -196,6 +196,13 @@ body,
   min-width: 0;
   overflow-wrap: anywhere;
 }
+/* 收起时头顶只有 136px，长表达与提醒保留开头和完整的无障碍正文。 */
+#app[data-menu="closed"] .status-bubble > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
+  overflow: hidden;
+}
 /* 轻陪伴语签左侧细笔书签竖条，呼应手账主题。 */
 .status-bubble:has(.bubble-close)::before {
   content: "";

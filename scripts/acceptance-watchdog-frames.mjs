@@ -287,6 +287,22 @@ async function measure(cdp, clips, path, cycles, report) {
   return timing;
 }
 
+async function verifyLongBubble(cdp) {
+  const message = "提醒：<b>到点</b> " + "检查材料和附件。".repeat(20);
+  const text = message.slice(0, 160);
+  await clientFor("acceptance-installed-bot").say(text, { ttlMs: 4000 });
+  const locate = (expected) => {
+    const bubble = document.querySelector('.status-bubble[data-visible="true"]');
+    const body = bubble?.querySelector(":scope > span");
+    if (body?.textContent !== expected || !body.checkVisibility() || bubble.getAnimations().length) return;
+    const { top, left, right, bottom } = bubble.getBoundingClientRect();
+    return { plain: body.childElementCount === 0, visible: body.clientHeight > 0 &&
+      top >= 0 && left >= 0 && right <= innerWidth && bottom <= innerHeight && body.scrollWidth <= body.clientWidth };
+  };
+  const state = await until(() => cdp.evaluate("(" + locate.toString() + ")(" + JSON.stringify(text) + ")"), "long message");
+  assert.ok(state.plain && state.visible, "long message must be plain text and fit above the pet");
+}
+
 async function verifyFrames(cdp, env) {
   const defaultPack = read(new URL("../apps/desktop/config/builtin-packs.json", import.meta.url))[0];
   const manifest = await cdp.evaluate(`fetch(${JSON.stringify("/packs/" + defaultPack + "/assets.manifest.json")}).then((response) => response.json())`);
@@ -298,6 +314,7 @@ async function verifyFrames(cdp, env) {
   await until(showingThinking, "visible thinking video matching the installed manifest");
   if (panelMode) {
     await observer.reportSession({ ...session, phase: "cancelled" });
+    await verifyLongBubble(cdp);
     result.panel = await verifyInstalledPanel({
       cdp, evidence, appdata, install: meta.install, env, until,
       testToast: process.env.MANEKI_TOAST_ACCEPTANCE === "1",
