@@ -10,6 +10,8 @@ const MAX_CONTROLS: usize = 20;
 // 预读留出一次原生命中检查和 WebView 回传轮廓的时间，不扩大可点击区域。
 const PRELOAD_MARGIN: f64 = 192.0;
 const LEASE: Duration = Duration::from_secs(2);
+// Windows 的 16 ms 等待可能跨过两个系统时钟周期。只调整本线程，不修改系统定时器。
+const CURSOR_POLL: Duration = Duration::from_millis(if cfg!(windows) { 12 } else { 16 });
 
 #[derive(Clone, Default, Deserialize)]
 pub struct Rect {
@@ -283,7 +285,7 @@ fn track_window(window: &tauri::WebviewWindow, state: InteractionState) {
         let mut movement = None;
         let mut last_emit = Instant::now();
         loop {
-            std::thread::park_timeout(Duration::from_millis(16));
+            std::thread::park_timeout(CURSOR_POLL);
             let Some(window) = app.get_webview_window(&label) else {
                 break;
             };
@@ -317,6 +319,7 @@ fn track_window(window: &tauri::WebviewWindow, state: InteractionState) {
             if !state.sync_cursor(&mut ignored, next_ignored, |value| {
                 window.set_ignore_cursor_events(value).is_ok()
             }) {
+                hover.near_pet = None;
                 hover.unavailable = true;
             }
             hover.stationary = cursor_stationary(
