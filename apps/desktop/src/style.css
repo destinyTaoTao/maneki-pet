@@ -121,7 +121,7 @@ body,
   content: "";
   position: absolute;
   left: calc(50% - 15px);
-  bottom: 4px;
+  bottom: 6px;
   width: 30px;
   height: 9px;
   border-radius: 50%;

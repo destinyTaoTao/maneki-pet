@@ -132,7 +132,7 @@ async function connect() {
     const { data } = await send("Page.captureScreenshot", { format: "png" });
     writeFileSync(path, Buffer.from(data, "base64"));
   }
-  return { socket, evaluate, events, capture };
+  return { socket, evaluate, events, capture, send };
 }
 
 // 该函数在验收 WebView 内运行。保留新 URL 对应的实际 Blob，首帧回调记时后再校验内容。

@@ -181,6 +181,48 @@ export function recordFirstUsage(events, { method, params }) {
   }
 }
 
+// 用 WebView 内的真实输入序列验证焦点切换，避免只给 DOM 派发事件漏掉 :focus-visible。
+async function verifyPetFocus(cdp, until, evidence) {
+  const key = async (key, code, modifiers = 0) => {
+    for (const type of ["keyDown", "keyUp"]) {
+      await cdp.send("Input.dispatchKeyEvent", {
+        type, key, code: key, modifiers, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code,
+      });
+    }
+  };
+  const inspect = () => {
+    const pet = document.querySelector(".pet-button");
+    const frame = pet.getBoundingClientRect();
+    const marker = getComputedStyle(pet, "::after");
+    const video = pet.querySelector("video");
+    return {
+      menu: document.querySelector("#app").dataset.menu,
+      marker: marker.content !== "none",
+      outline: getComputedStyle(pet).outlineStyle,
+      x: frame.left + frame.width / 2, y: frame.top + frame.height / 2,
+      plainVideo: !!video && !video.controls && video.disablePictureInPicture && video.disableRemotePlayback,
+    };
+  };
+  const state = () => cdp.evaluate("(" + inspect.toString() + ")()");
+  await cdp.evaluate('document.querySelector(".pet-button").focus()');
+  await key("F10", 121, 8);
+  await until(async () => (await state()).menu === "quick", "open shortcuts with Shift+F10");
+  await key("Escape", 27);
+  const keyboard = await until(async () => {
+    const view = await state();
+    if (view.menu === "closed" && view.marker && view.plainVideo) return view;
+  }, "pet keyboard marker and video without native controls");
+  assert.equal(keyboard.outline, "none");
+  await cdp.capture(join(evidence, "pet-keyboard.png"));
+  const { x, y } = keyboard;
+  for (const type of ["mousePressed", "mouseReleased"]) {
+    await cdp.send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
+  }
+  const pointer = await state();
+  assert.ok(!pointer.marker && pointer.outline === "none" && pointer.menu === "closed");
+  await cdp.capture(join(evidence, "pet-pointer.png"));
+}
+
 // 独立的新用户目录，不复用升级用例预先创建的助手凭证。
 export async function verifyFirstMenu(cdp, until, evidence, profile) {
   const runtime = join(profile, "com.manekipet.desktop/runtime");
@@ -207,7 +249,8 @@ export async function verifyFirstMenu(cdp, until, evidence, profile) {
   assert.equal(realpathSync(credential), credential);
   await cdp.evaluate('document.querySelector(".brief-close").click()');
   await until(() => cdp.evaluate("(" + idle.toString() + ")()"), "back to pet");
-  return { petOnly: true, consentBeforeUsage: true, pairedByButton: true, sourcesAuthorized: true };
+  await verifyPetFocus(cdp, until, evidence);
+  return { petOnly: true, consentBeforeUsage: true, pairedByButton: true, sourcesAuthorized: true, focusRestored: true };
 }
 
 export async function verifyInstalledPanel({ cdp, evidence, appdata, install, env, until, testToast }) {
