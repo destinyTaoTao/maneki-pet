@@ -218,6 +218,23 @@ it("缓存采集后只有 5h 重置时也补读，同次读取中仍展示有效
   } finally { summary.close(); }
 });
 
+it("所有窗口在采集时就已过期，速览重开不反复刷新，仍可手动更新", async () => {
+  const now = Date.now();
+  const read = vi.fn(async (): Promise<AgentUsageView> => ({ status: "ready", snapshot: {
+    observedAt: now, windows: [{ durationMinutes: 300, usedPercent: 98, resetsAt: now - 10 }],
+  } }));
+  const refresh = vi.fn(read);
+  const summary = createUsageSummary({ access: async () => "cached", read, refresh, clients: vi.fn(), details: vi.fn(), back: vi.fn() });
+  try {
+    await summary.open();
+    await summary.open();
+    expect(refresh).not.toHaveBeenCalled();
+    expect((summary.root as unknown as PanelNode).all().map(n => n.textContent).join(" ")).toContain("上次");
+    await summary.open(true);
+    expect(refresh).toHaveBeenCalledTimes(2);
+  } finally { summary.close(); }
+});
+
 it("速览无助手凭证时只提供本机配对入口，刷新不会配对，主动选择后才读取", async () => {
   const pair = vi.fn(async () => {});
   const access = vi.fn(async () => {
@@ -1112,6 +1129,74 @@ it.each(["PUT", "DELETE"])("明细提交 %s 后立即切到总览，完成时同
   } finally { panel.dispose(); }
 });
 
+it.each(["usage", "openrouter-usage"] as const)("保存期间关闭又重开 %s，旧写入不能取消新配置或丢失其他平台", async target => {
+  const pending = pendingResult(), list = pendingResult();
+  let reads = 0;
+  const { host, panel } = setup();
+  const oldList = { providers: [{ provider: "openrouter", configured: true }] };
+  const after = { provider: "glm", configured: true };
+  local.mockImplementation(async (_token, path) => {
+    if (path === "/usage/providers") {
+      reads++;
+      if (reads === 1) return { providers: [] };
+      if (reads === 2) return list.promise;
+      return { providers: [...oldList.providers, after] };
+    }
+    if (path === "/usage/glm/config") return pending.promise;
+    return { status: "idle", snapshot: null };
+  });
+  const card = (key: string) => host.all().find(n => n.dataset.provider === key)!;
+  try {
+    await panel.open("glm-usage");
+    const form = card("glm").all().find(n => n.className === "usage-api-config")!;
+    form.all().find(n => (n as unknown as { type?: string }).type === "password")!.value = "fixture-key";
+    form.requestSubmit();
+    await vi.waitFor(() => expect(local.mock.calls.some(([, path]) => path === "/usage/glm/config")).toBe(true));
+    panel.close();
+    const reopening = panel.open(target);
+    await vi.waitFor(() => expect(reads).toBe(2));
+    pending.resolve({ config: after });
+    await panel.waitIdle();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    list.resolve(oldList);
+    await reopening;
+    expect(card("openrouter").hidden).toBe(false);
+    expect(local.mock.calls.some(([, path]) => path === "/usage/openrouter")).toBe(true);
+    expect(card("glm").hidden).toBe(target === "openrouter-usage");
+    if (target === "openrouter-usage") expect(local.mock.calls.some(([, path]) => path === "/usage/glm/refresh")).toBe(false);
+  } finally { list.resolve(oldList); pending.resolve({ config: after }); panel.dispose(); }
+});
+
+it("来源配置暂不可读时不引导覆盖密钥，重试成功后才显示真实状态", async () => {
+  const { host, panel } = setup();
+  let fail = true;
+  local.mockImplementation(async (_token, path) => {
+    if (path === "/usage/providers") {
+      if (fail) throw new AssistantClientError("runtime_unavailable");
+      return { providers: [{ provider: "glm", configured: true }] };
+    }
+    return { status: "idle", snapshot: null };
+  });
+  const find = (cls: string) => host.all().find(n => n.className === cls)!;
+  try {
+    await panel.open("usage");
+    expect(find("usage-more-providers").hidden).toBe(true);
+    expect(host.all().some(n => !n.hidden && n.textContent === t.briefSourcesFailed)).toBe(true);
+    panel.close();
+    await panel.open("glm-usage");
+    const card = host.all().find(n => n.dataset.provider === "glm")!;
+    const child = (cls: string) => card.all().find(n => n.className === cls)!;
+    expect(child("usage-api-config").hidden).toBe(true);
+    expect(child("usage-config-toggle").hidden).toBe(true);
+    expect(child("agent-usage-status").textContent).toBe(t.briefSourcesFailed);
+    expect(local.mock.calls.some(([, path]) => path.startsWith("/usage/glm"))).toBe(false);
+    fail = false;
+    find("panel-reload").dispatchEvent(new Event("click"));
+    await vi.waitFor(() => expect(child("usage-config-toggle").textContent).toBe(t.usageEditConfig));
+    expect(child("usage-config-toggle").hidden).toBe(false);
+  } finally { panel.dispose(); }
+});
+
 it("手动刷新 OpenRouter 高于告急阈值，只同步新鲜的周期去重键与时间", async () => {
   const recover = vi.fn();
   const { panel } = setup({ openrouter: { isEnabled: () => true, setEnabled: vi.fn(), recover } });
@@ -1684,6 +1769,26 @@ it("设置页按用户点击配置指定宿主并复制命名 Bot 的 MCP 配置
     click("复制 Bot MCP 配置");
     await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(config));
     expect(invokeNative).toHaveBeenCalledWith("bot_mcp_config", { name: "local-bot" });
+  } finally { panel.dispose(); }
+});
+
+it.each(["未配置", "配置过时", "检查失败"])("保留凭证但%s时不误报等待上报", async status => {
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+  invokeNative.mockImplementation(async cmd => {
+    if (cmd !== "watchdog_status") return;
+    if (status === "检查失败") throw new Error("failed");
+    const stale = status === "配置过时";
+    return { configured: stale, staleManaged: stale, installedEvents: stale ? 4 : 0, totalEvents: 4 };
+  });
+  local.mockResolvedValue({ clients: [{ name: "codex-watchdog", clientId: "watch", scopes: ["observe"], revokedAt: null }] });
+  const { host, panel } = setup();
+  try {
+    await panel.open("settings");
+    host.all().find(n => n.textContent === t.connections)!.dispatchEvent(new Event("click"));
+    const codex = host.all().find(n => n.className === "host-connection")!;
+    await vi.waitFor(() => expect(codex.firstElementChild!.children.at(-1)?.textContent).toBe(
+      status === "未配置" ? t.notConfigured : status === "配置过时" ? t.hostNeedsReview : t.hostCheckFailed));
+    expect(codex.all().find(n => n.className === "host-proof")?.textContent).toBe("已授权 · 暂无上报");
   } finally { panel.dispose(); }
 });
 

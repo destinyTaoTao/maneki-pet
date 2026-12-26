@@ -196,7 +196,7 @@ export const assistantText = {
   dndHint: "隐藏主动气泡，到点提醒延后。",
   companionHint: "空闲时，偶尔和你说句话。",
   integrations: "Agent 连接",
-  integrationHint: "只有点击「接入」才会写入配置。",
+  integrationHint: "展开查看状态，不会改动 Agent 配置。",
   rollbackTitle: "配置会改动什么？如何恢复？",
   rollbackHelp: "修改已有配置时，小招在原文件旁保留 .maneki-*.bak 备份。点移除只删小招的配置，其他 Hook 会保留。需恢复原文件时，先对比备份与当前内容，保留后续改动。",
   revokeHelp: "移除配置后，仍可在下方的已配对客户端中撤销授权。dsh 的配置和配对由宿主管理。",

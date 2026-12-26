@@ -56,7 +56,7 @@ export async function listUsageProviders(
       "/usage/providers",
       undefined,
       "GET",
-      signal ? { signal, timeoutMs: 3000 } : undefined,
+      signal ? { signal } : undefined,
     );
     return Array.isArray(res.providers) ? res.providers : [];
   } catch (error) {

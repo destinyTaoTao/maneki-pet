@@ -105,7 +105,7 @@ export function createHostConnections(
     const confirmed = owned.some(report => report.connected);
     const authorization = row.authorization;
     const state = confirmed ? "connected" : owned.length ? "offline" : live.length ?
-      (authorization === "unknown" ? "unverified" : "other") : authorization === "allowed" ? "pending" : "none";
+      (authorization === "unknown" ? "unverified" : "other") : row.configured && authorization === "allowed" ? "pending" : "none";
     const useful = row.managed || row.reports.length > 0 || authorization === "allowed" || authorization === "revoked";
     row.proof.textContent = useful ? t.watchAuthorization[authorization] + " · " + t.watchReport[state] : "";
     row.proof.dataset.state = confirmed ? "connected" : authorization;

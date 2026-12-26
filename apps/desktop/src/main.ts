@@ -145,7 +145,7 @@ const usageOrder: UsageOrderPreference = {
 const usageSummary = createUsageSummary({
   access: () => assistantToken(false),
   pair: () => assistantSession.ensureConnected(),
-  read: (token, provider, signal) => localCall(token, `/usage/${provider}`, undefined, "GET", { signal, timeoutMs: 3000 }),
+  read: (token, provider, signal) => readUsage(token, provider, false, signal),
   refresh: (token, provider, signal) => readUsage(token, provider, true, signal),
   recover: (key, at) => usageAlerts?.openrouter.recover(key, at),
   close: () => menu.close(),
@@ -302,6 +302,7 @@ const menu = createPetMenu(loadMenu, (page, focus) => {
   interaction?.refresh();
 }, () => showBubble(uiText.runtimeUnavailable));
 
+app.dataset.menu = menu.page;
 const isPanelHidden = () => menu.page === "closed";
 function syncPanelBusy(): void {
   companionPresence?.setBusy("panel", !isPanelHidden() || !overview.root.hidden);

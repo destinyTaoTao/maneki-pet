@@ -20,7 +20,7 @@ export function needsRefresh(data: AgentUsageView) {
   const now = Date.now();
   const sample = data.snapshot;
   return !sample?.windows.length || data.status !== "ready" || sample.observedAt > now ||
-    now >= sample.observedAt + staleAfterMs || sample.windows.every(w => w.resetsAt !== null && w.resetsAt <= now) ||
+    now >= sample.observedAt + staleAfterMs ||
     sample.windows.some(w => w.resetsAt !== null && sample.observedAt < w.resetsAt && w.resetsAt <= now);
 }
 const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
@@ -383,10 +383,15 @@ export function createUsageCard(
   function renderConfig(): void {
     if (!isApi || !apiConfig || !configSection || !configToggle) return;
     const summary = apiConfig.getSummary();
-    const configured = Boolean(summary?.configured);
-    if (!configOpen && summary?.region) configSelectedRegion = summary.region;
+    if (!summary) {
+      configSection.hidden = configToggle.hidden = true;
+      if (configKeyInput) configKeyInput.value = "";
+      return;
+    }
+    const configured = summary.configured;
+    if (!configOpen && summary.region) configSelectedRegion = summary.region;
     if (configTargetInput && !configOpen) {
-      configTargetInput.value = summary?.targetBalance ? String(summary.targetBalance) : "";
+      configTargetInput.value = summary.targetBalance ? String(summary.targetBalance) : "";
     }
     if (configKeyInput) {
       configKeyInput.placeholder = configured
@@ -423,6 +428,7 @@ export function createUsageCard(
       if (view.reason === "auth_required") return t.antigravityAuthRequired;
       return t.antigravityUnavailable;
     }
+    if (apiConfig && !apiConfig.getSummary()) return t.briefSourcesFailed;
     if (view.reason === "not_configured" || (!apiConfig?.getSummary()?.configured && !view.snapshot)) {
       return t.usageApiNotConfigured;
     }
@@ -555,7 +561,8 @@ export function createUsageCard(
     const job = (async () => {
       try {
         if (isApi && apiConfig && !apiConfig.getSummary()?.configured) {
-          view = { status: "idle", reason: "not_configured", snapshot: null };
+          view = apiConfig.getSummary() ? { status: "idle", reason: "not_configured", snapshot: null } :
+            { status: "unavailable", snapshot: null };
           return;
         }
         const cached = await read(false, signal);

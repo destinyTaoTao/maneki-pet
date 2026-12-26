@@ -45,15 +45,15 @@ export function createUsagePanel(
   usageOptions.setAttribute("aria-label", t.usageTitle);
 
   const configSummaries = new Map<ApiUsageProvider, UsageProviderConfigSummary>();
-  function clearConfigs() {
-    for (const provider of apiUsageProviders) configSummaries.set(provider, { provider, configured: false });
-  }
-  clearConfigs();
+  const configError = el("p", t.briefSourcesFailed);
+  configError.setAttribute("role", "status");
+  configError.hidden = true;
+  let configRevision = 0;
 
   let currentView: UsageProvider | "overview" = "overview";
   let active = false;
   let fromOverview = false;
-  let configsLoaded = false;
+  let configState: "idle" | "ready" | "failed" = "idle";
   let pendingConfigs: Promise<void> | undefined;
   let selection = 0;
   let configRequest: AbortController | undefined;
@@ -88,8 +88,10 @@ export function createUsagePanel(
       save: patch => options.saveConfig!(provider, patch),
       remove: () => options.deleteConfig!(provider),
       onConfigChanged: summary => {
-        configRequest?.abort();
-        pendingConfigs = undefined;
+        if (!active) return;
+        configRevision++;
+        // 已提交的写入可以跨越重开。在途全量读取负责再次核对，不能用单项写入结果覆盖其他来源。
+        if (pendingConfigs) return;
         configSummaries.set(provider, summary);
         syncProviderChips();
         syncOrderControls();
@@ -181,7 +183,7 @@ export function createUsagePanel(
   const usageHint = el("small", t.usageAlertsHint);
   usageHint.className = "usage-overview-hint";
 
-  usageRoot.append(usageOptions, cardsWrap, moreSection);
+  usageRoot.append(usageOptions, configError, cardsWrap, moreSection);
   if (alerts) usageRoot.append(usageHint);
 
   function currentOrder(): UsageProvider[] {
@@ -241,10 +243,11 @@ export function createUsagePanel(
   function syncProviderChips(): void {
     let hasUnconfigured = false;
     for (const provider of apiUsageProviders) {
-      const configured = Boolean(configSummaries.get(provider)?.configured);
-      moreButtons.get(provider)!.hidden = configured;
-      if (!configured) hasUnconfigured = true;
+      const show = configSummaries.get(provider)?.configured === false;
+      moreButtons.get(provider)!.hidden = !show;
+      if (show) hasUnconfigured = true;
     }
+    configError.hidden = currentView !== "overview" || !active || configState !== "failed";
     moreSection.hidden = currentView !== "overview" || !options.saveConfig || !hasUnconfigured;
   }
 
@@ -261,22 +264,25 @@ export function createUsagePanel(
   async function readConfigs(signal: AbortSignal): Promise<void> {
     if (!options.listConfigs) return;
     try {
+      const revision = configRevision;
       const list = await options.listConfigs(signal);
       if (signal.aborted) return;
+      if (revision !== configRevision) return readConfigs(signal);
       for (const provider of apiUsageProviders) {
         const item = list.find(entry => entry.provider === provider) ?? { provider, configured: false };
-        const previous = configSummaries.get(provider)!;
+        const previous = configSummaries.get(provider);
         // 仍在同一来源也可能已经换了账号。先作废旧读数，再按当前视图加载。
-        if (previous.configured !== item.configured || previous.updatedAt !== item.updatedAt) {
+        if (!previous || previous.configured !== item.configured || previous.updatedAt !== item.updatedAt) {
           usageCards[item.provider].hide();
         }
         configSummaries.set(item.provider, item);
       }
-      configsLoaded = true;
+      configState = "ready";
     } catch {
       if (signal.aborted) return;
       // 读取失败时旧账号可能已被移除，只保留本机来源。
-      clearConfigs();
+      configState = "failed";
+      configSummaries.clear();
       for (const provider of apiUsageProviders) usageCards[provider].hide();
     }
     syncProviderChips();
@@ -299,7 +305,7 @@ export function createUsagePanel(
       control.setAttribute("aria-pressed", String(source === provider));
     }
     applyOrder(currentOrder());
-    if ((!configsLoaded || pendingConfigs) && (provider === "overview" || isApiUsageProvider(provider))) {
+    if ((configState !== "ready" || pendingConfigs) && (provider === "overview" || isApiUsageProvider(provider))) {
       await (pendingConfigs ?? loadConfigs());
       if (current !== selection) return;
     } else {
@@ -343,8 +349,10 @@ export function createUsagePanel(
       selection++;
       configRequest?.abort();
       pendingConfigs = undefined;
-      configsLoaded = false;
-      clearConfigs();
+      configState = "idle";
+      configSummaries.clear();
+      configError.hidden = true;
+      moreSection.hidden = true;
       sorting = false;
       draggingProvider = undefined;
       for (const card of Object.values(usageCards)) card.hide();
