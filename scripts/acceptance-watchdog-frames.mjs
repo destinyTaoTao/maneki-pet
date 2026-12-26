@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir, release, cpus } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 import { createManekiClient } from "../packages/sdk/dist/index.js";
 import { acceptanceProfile } from "./fixtures/windows-profile.mjs";
 import { verifyInstalledDsh } from "./fixtures/installed-dsh-watchdog.mjs";
-import { exerciseInstalledMenu, verifyInstalledPanel } from "./fixtures/installed-panel.mjs";
+import { exerciseInstalledMenu, verifyFirstMenu, verifyInstalledPanel } from "./fixtures/installed-panel.mjs";
 
 // 用法：prepare --headless 后运行本脚本，最后由 acceptance:windows finish 卸载。
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
@@ -33,10 +33,11 @@ const sdkCycles = 24;
 const hookCycles = 12;
 const dshMode = process.argv[2] === "--dsh";
 const panelMode = process.argv[2] === "--panel";
+const firstMode = process.argv[2] === "--first-menu";
 const menuMode = process.argv[2] === "--menu";
-assert.ok(process.argv.length === (dshMode || panelMode || menuMode ? 3 : 2), "Usage: node scripts/acceptance-watchdog-frames.mjs [--dsh|--panel|--menu]");
+assert.ok(process.argv.length === (dshMode || panelMode || menuMode || firstMode ? 3 : 2), "Usage: node scripts/acceptance-watchdog-frames.mjs [--dsh|--panel|--menu|--first-menu]");
 const result = { release: meta.evidence.release, os: release(), cpu: cpus()[0].model,
-  ...(dshMode ? { dshVersion: meta.evidence.dshVersion } : panelMode || menuMode ? {} : { sampleCountPlanned: 2 * (sdkCycles + hookCycles), samples: [] }) };
+  ...(dshMode ? { dshVersion: meta.evidence.dshVersion } : panelMode || menuMode || firstMode ? {} : { sampleCountPlanned: 2 * (sdkCycles + hookCycles), samples: [] }) };
 const evidence = mkdtempSync(join(lab, "frame-timing-"));
 
 async function until(check, label, timeoutMs = 15000) {
@@ -86,6 +87,10 @@ async function connect() {
   let nextId = 0;
   socket.addEventListener("message", ({ data }) => {
     const msg = JSON.parse(data);
+    if (firstMode && msg.method === "Network.requestWillBeSent" &&
+        msg.params.request.url.startsWith("http://127.0.0.1:18100/v1/usage/")) {
+      events.push({ kind: "usage-request" });
+    }
     if (dshMode && msg.method === "Network.responseReceived" &&
         msg.params.type === "Fetch" && msg.params.response.status === 200 &&
         msg.params.response.url === "http://127.0.0.1:18100/v1/assistant/snapshot?view=sessions") {
@@ -357,20 +362,38 @@ async function verifyMenu(cdp, desktopId, env) {
   assert.equal(summary.overBudget, 0, "menu idle memory exceeds Windows budget");
 }
 
+// 新用户首开独占本轮隔离安装。最后运行，再交由 acceptance:windows finish 卸载。
+async function stopTestRuntime(profile) {
+  const config = join(profile, "com.manekipet.desktop/runtime");
+  assert.equal(realpathSync(config), config);
+  const { stdout } = await promisify(execFile)(join(meta.install, "maneki-runtime.exe"), [
+    join(meta.install, "resources/maneki-runtime-bundle.js"), "--config-dir", config,
+    "--port", "18100", "--assistant-manager", "quit", "--client", "acceptance",
+  ], { env: acceptanceProfile(profile), windowsHide: true, timeout: 10000 });
+  assert.equal(JSON.parse(stdout).state, "stopped");
+}
+const profile = firstMode ? join(evidence, "appdata") : appdata;
 let app, cdp, env;
 try {
   await clearSetupSessions();
   // 清除同一隔离夹具上次可能残留的状态，避免在探针装好前就创建 thinking 的 Blob。
   await observer.reportSession({ ...session, phase: "cancelled" });
+  if (firstMode) {
+    assert.ok(!existsSync(profile));
+    await stopTestRuntime(appdata);
+  }
   env = {
-    ...acceptanceProfile(appdata, evidence),
+    ...acceptanceProfile(profile, evidence),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-address=127.0.0.1 --remote-debugging-port=0",
   };
   app = spawn(executable, [], { stdio: "ignore", windowsHide: true, env });
   await once(app, "spawn");
   cdp = await connect();
   await until(() => cdp.evaluate('!!document.querySelector(".player-root")'), "desktop player");
-  if (menuMode) await verifyMenu(cdp, app.pid, env);
+  if (firstMode) {
+    result.firstMenu = await verifyFirstMenu(cdp, until, evidence, profile);
+    console.log("PASS installed first usage", JSON.stringify(result.firstMenu));
+  } else if (menuMode) await verifyMenu(cdp, app.pid, env);
   else await verifyFrames(cdp, env);
   assert.deepEqual(readdirSync(join(evidence, "webview")), ["main"], "no second WebView user data directory");
   result.passed = true;
@@ -389,5 +412,8 @@ try {
     } finally {
       if (app.exitCode === null && app.signalCode === null) app.kill();
     }
+  }
+  if (firstMode && app?.pid && existsSync(join(profile, "com.manekipet.desktop/runtime/runtime.lock"))) {
+    await stopTestRuntime(profile);
   }
 }

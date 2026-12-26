@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -161,6 +161,35 @@ export async function closeInstalledMenu(cdp, until) {
     [...document.querySelectorAll(".usage-api-config input[type=password]")].every(el => !el.value);
   await until(() => cdp.evaluate("(" + closed.toString() + ")()"), "pet restored in the same WebView");
   assert.equal(cdp.socket.readyState, WebSocket.OPEN);
+}
+
+// 独立的新用户目录，不复用升级用例预先创建的助手凭证。
+export async function verifyFirstMenu(cdp, until, evidence, profile) {
+  const runtime = join(profile, "com.manekipet.desktop/runtime");
+  const credential = join(runtime, "assistant-client.json");
+  await until(() => existsSync(join(runtime, "desktop-client.json")), "pet ready before pairing");
+  assert.equal(realpathSync(runtime), runtime);
+  assert.ok(!existsSync(credential));
+  const idle = () => document.querySelector("#app").dataset.menu === "closed" &&
+    document.querySelector(".pet-button").checkVisibility() &&
+    document.querySelector(".pet-quick-menu").hidden && !document.querySelector("#watchdog-panel:not([hidden])");
+  await until(() => cdp.evaluate("(" + idle.toString() + ")()"), "only the pet is visible on first start");
+  await openMenu(cdp, until);
+  await cdp.evaluate('document.querySelector("[data-orbit=usage]").click()');
+  await verifyMenuPage(cdp, until, "usage");
+  const waiting = () => cdp.evaluate('document.querySelector(".usage-pair").checkVisibility()');
+  await until(waiting, "first usage consent");
+  await cdp.evaluate('document.querySelector(".brief-refresh").click()');
+  await until(waiting, "refresh still requires consent");
+  assert.ok(!existsSync(credential));
+  assert.ok(!cdp.events.some(e => e.kind === "usage-request"));
+  await cdp.capture(join(evidence, "first-usage.png"));
+  await cdp.evaluate('document.querySelector(".usage-pair").click()');
+  await until(() => existsSync(credential) && cdp.events.some(e => e.kind === "usage-request"), "usage after local pairing");
+  assert.equal(realpathSync(credential), credential);
+  await cdp.evaluate('document.querySelector(".brief-close").click()');
+  await until(() => cdp.evaluate("(" + idle.toString() + ")()"), "back to pet");
+  return { petOnly: true, consentBeforeUsage: true, pairedByButton: true };
 }
 
 export async function verifyInstalledPanel({ cdp, evidence, appdata, install, env, until, testToast }) {
