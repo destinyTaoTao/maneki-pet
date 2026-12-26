@@ -98,6 +98,8 @@ node $cli setup codex --check
 
 更改前会备份已有配置。使用 `setup <宿主> --uninstall` 移除 Maneki 管理的 Hook 或插件。Codex 首次接入默认安装 7 个命令 Hook，需在 `/hooks` 中审阅并信任。已有的 `PostToolUse` 上报方式在重复接入时保留。守夜页显示最近收到的更新，可复制会话定位信息，或忽略已无需处理的状态。
 
+Windows 原位升级后可以继续用原来的 Codex Hook。主动更新接入时，路径条件允许就会直接调用随包运行器，命令改变后请在 `/hooks` 重新审阅。回退到不识别新命令的版本前，先用新版移除 Codex 接入，回退后再添加。详见[安装说明](docs/install-windows.md)。
+
 Gemini CLI 接入使用 [五种 Hook 事件](https://geminicli.com/docs/hooks/reference/)，只显示会话进度和工具权限等待。重启 Gemini CLI 会话，确认 Hook 已启用并跑一次任务。检查配置用 `node $cli setup gemini-cli --check`。详见[安装说明](docs/install-windows.md)。
 
 GitHub Copilot CLI 接入独立的[用户级 Hook 文件](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/use-hooks)。重启 CLI 后可显示任务开始、工具执行后、回合完成和会话结束，暂不提供待答或订阅额度。可用 `node $cli setup copilot-cli --check` 核对配置。

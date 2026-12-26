@@ -181,6 +181,7 @@ stdio 桥读取 `MANEKI_RUNTIME_URL`（缺省 `http://127.0.0.1:18100`）与 `MA
 - 安装版 CLI 仍有一个公开入口。常用的 `hook` 路径只加载上报所需代码，其他子命令在同一进程内按需加载相邻的 `resources/maneki-cli-commands.mjs`。两份脚本随安装器一起升级和卸载。命令行、凭证、权限和 1.5 秒 Hook 截止时间保持不变。
 - Windows 安装版主动执行 `setup codex` 时，运行器、同目录下的 `resources/maneki-cli-bundle.mjs` 与 `clients/codex-watchdog.json` 都使用仅含 ASCII 字母、数字、点、下划线和连字符的规范盘符绝对路径时，可由宿主直接调用运行器。其他受支持的路径沿用系统目录的 `cmd.exe /d /c call`，不从项目或 PATH 查找命令。新格式只识别完整匹配的托管命令，不接管其他路径布局、额外参数或只有标记的命令。
 - 升级不重写宿主文件或信任。旧版命令继续可用，检查只读，主动更新可在原位置替换托管项，改变命令后由用户在 Codex 重新审阅。新 CLI 能移除两种命令。若要回退到不认识新格式的版本，先用新 CLI 移除 Codex 接入，回退后按需重新接入。
+- **旧命令的归属。** Codex、Claude Code 和 Gemini CLI 的命令 Hook 只管理完整的 Maneki 调用。源码版须为 `node` 加同种引号包裹的绝对入口和凭证路径，识别现有 CLI 入口、历史 `cli.js`、`main.js`、`main.ts` 与 `maneki`，以及使用对应 `clients/<宿主>-watchdog.json` 的自定义入口。Windows 兼容旧版裸 `cmd.exe` 和系统目录命令，校验随包运行器、相邻脚本及对应凭证。Claude Code 的结构化参数也校验同一布局。检查、更新和移除使用同一规则，保留带额外参数、改写前缀、凭证错配的安装版命令和其他仅有相同标记的条目。
 - Windows 安装根目录的 `maneki.cmd` 提供手动调用入口，按自身目录找到随包 Node 和 CLI，并原样传递参数与退出码。Hook 和 MCP 配置沿用各自的绝对路径。
 - **Windows 桌面入口归属。** dsh 从 `%APPDATA%\com.manekipet.desktop\installation.json` 读取桌面可执行文件的绝对路径。安装器显式调用 `--assistant register` 更新入口，带同目录 `uninstall.exe` 的安装版启动时也可修复登记。无卸载器的预览构建只能在缺少登记时创建，不能抢占已有入口。登记须有完整的 Runtime 及脚本，发布完整文件，不改变已有的 v1 格式或配对。卸载仍只清理自己的登记。
 - `maneki pair <name> --preset bot --mcp-config` 可直接输出 stdio 的 `command`、`args`、`env` 配置对象。凭证以 `MANEKI_TOKEN_FILE` 路径引用，输出不含 token。常规 `pair` 的输出结构保持兼容。
