@@ -33,6 +33,7 @@ pub struct Player {
     painted: Option<u64>,
     taps: usize,
     queued: Option<Response>,
+    resize_after_action: Option<u32>,
     reduced: bool,
 }
 
@@ -62,6 +63,7 @@ impl Player {
             painted: None,
             taps: 0,
             queued: None,
+            resize_after_action: None,
             reduced: false,
         }
     }
@@ -83,7 +85,10 @@ impl Player {
         self.home.edge
     }
     pub fn busy(&self) -> bool {
-        self.active.is_some() || self.wanted.is_some() || self.queued.is_some()
+        self.active.is_some()
+            || self.wanted.is_some()
+            || self.queued.is_some()
+            || self.resize_after_action.is_some()
     }
     pub fn leg(&self) -> Option<&Leg> {
         self.active.as_ref()?.leg.as_ref()
@@ -102,6 +107,7 @@ impl Player {
 
     pub fn select(&mut self, character: &str, edge: u32) {
         self.queued = None;
+        self.resize_after_action = None;
         self.taps = 0;
         self.wanted = Some(Wanted {
             key: Request::new(character, "idle", edge, false),
@@ -110,8 +116,12 @@ impl Player {
     }
 
     pub fn resize(&mut self, edge: u32) {
+        self.resize_after_action = None;
         if let Some(next) = self.wanted.as_mut().filter(|w| w.key.clip == "idle") {
             next.key.edge = edge;
+        } else if (self.active.is_some() || self.wanted.is_some()) && !self.travelling() {
+            // 短动作加载中或播放中跨屏，播完再按最后一块屏幕的 DPI 载入待机。
+            self.resize_after_action = (edge != self.edge()).then_some(edge);
         } else if edge != self.edge() {
             self.wanted = Some(Wanted {
                 key: Request {
@@ -182,6 +192,11 @@ impl Player {
                 self.since = now;
                 self.painted = None;
                 return Change::Started;
+            }
+        }
+        if self.active.is_none() && self.wanted.is_none() {
+            if let Some(edge) = self.resize_after_action.take() {
+                self.resize(edge);
             }
         }
         if self.active.is_none() && self.wanted.is_none() {
@@ -270,6 +285,39 @@ mod tests {
                 .1
                 >= 3
         );
+    }
+
+    #[test]
+    fn dpi_changes_preserve_loading_and_active_responses_then_use_the_latest_size() {
+        let mut player = Player::new(
+            Path::new("target/atlas"),
+            Request::new(CHARACTERS[0], "idle", 224, false),
+        );
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut now = Instant::now();
+        while !player.ready() && Instant::now() < end {
+            player.update(now);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(player.ready());
+        player.play("dance", None);
+        player.update(now);
+        player.resize(336);
+        let mut started = Vec::new();
+        while player.busy() && Instant::now() < end {
+            if player.update(now) == Change::Started {
+                started.push((player.active.is_some(), player.edge()));
+                if started.len() == 1 {
+                    player.resize(224);
+                    player.resize(280);
+                    player.tap();
+                }
+            }
+            thread::sleep(Duration::from_millis(5));
+            now += Duration::from_millis(100);
+        }
+        assert_eq!(started, [(true, 224), (false, 280), (true, 280)]);
+        assert!(!player.busy());
     }
 
     #[test]
