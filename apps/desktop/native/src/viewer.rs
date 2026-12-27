@@ -227,6 +227,10 @@ impl Viewer {
                     self.menu = Menu::open(&self.pet, self.player.character(), self.roaming).ok();
                 }
             }
+            win::RESUME => {
+                self.pause(now);
+                self.daily.send(json!({"action":"resume"}));
+            }
             win::GEOMETRY => {
                 self.pause(now);
                 self.dismiss_panel();
@@ -361,7 +365,7 @@ impl Viewer {
                 self.daily.last_frame = Some(phase);
             }
             self.surface.present(&self.pet, self.position, clip, frame)
-        } else if self.position != before {
+        } else if self.visible && self.position != before {
             self.pet.move_to(self.position)
         } else {
             return Ok(());

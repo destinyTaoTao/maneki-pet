@@ -12,6 +12,26 @@ unsafe fn layout(hwnd: HWND, dc: HDC, width: i32, draw: bool) -> i32 {
     let px = |n| scale(n, GetDpiForWindow(hwnd).max(96) as i32);
     let label = paint::label(hwnd);
     let (head, body) = label.split_once('\n').unwrap_or(("", &label));
+    if GetWindowLongPtrW(hwnd, GWLP_USERDATA) != 0 {
+        let height = px(32);
+        if draw {
+            paint::text(
+                dc,
+                RECT {
+                    left: px(6),
+                    top: 0,
+                    right: width - px(6),
+                    bottom: height,
+                },
+                body,
+                px(13),
+                600,
+                0x435bb4,
+                DT_CENTER,
+            );
+        }
+        return height;
+    }
     let top = if head.is_empty() { px(11) } else { px(32) };
     let font = CreateFontW(
         -px(14),
@@ -97,7 +117,14 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
 }
 
 impl Bubble {
-    pub fn open(pet: &win::Pet, id: u64, heading: &str, body: &str, through: bool) -> Result<Self> {
+    pub fn open(
+        pet: &win::Pet,
+        id: u64,
+        heading: &str,
+        body: &str,
+        through: bool,
+        compact: bool,
+    ) -> Result<Self> {
         let rect = win::rect(pet.0)?;
         let work = win::monitor(Some(Point {
             x: (rect.left + rect.right) / 2,
@@ -120,7 +147,7 @@ impl Bubble {
             }) {
                 return Err(windows::core::Error::from_thread());
             }
-            let mut ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
+            let mut ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
             if through {
                 ex |= WS_EX_TRANSPARENT | WS_EX_LAYERED;
             }
@@ -149,7 +176,13 @@ impl Bubble {
             }
             let dpi = GetDpiForWindow(hwnd).max(96) as i32;
             let dc = GetDC(Some(hwnd));
-            let width = scale(246, dpi);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, compact as isize);
+            let width = if compact {
+                (paint::text_width(dc, body, scale(13, dpi), 600) + scale(28, dpi))
+                    .clamp(scale(68, dpi), scale(210, dpi))
+            } else {
+                scale(246, dpi)
+            };
             let height = layout(hwnd, dc, width, false);
             ReleaseDC(Some(hwnd), dc);
             panel::place(hwnd, rect, work, width, height, dpi, 16)?;

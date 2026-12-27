@@ -4,6 +4,10 @@ use windows::core::{w, PCWSTR};
 pub const TITLE: PCWSTR = w!("小招 · 原生预览");
 pub const START_FAILED: PCWSTR = w!("原生预览暂时无法显示，请检查预览包和启动参数。");
 pub const PET: PCWSTR = w!("小招");
+pub const STORAGE_UNAVAILABLE: &str = "暂时无法保存，请检查本地数据目录";
+pub const CONTROLLER_UNAVAILABLE: &str = "助手连接已断开，正在重试…";
+pub const NEXT_PAGE: &str = "下一页";
+pub const PREVIOUS_PAGE: &str = "上一页";
 
 pub const LOOK_LABEL: &str = "换个伙伴";
 pub const SHOW_LABEL: &str = "互动动作";

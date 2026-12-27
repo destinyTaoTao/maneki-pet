@@ -41,16 +41,76 @@ pub(crate) unsafe fn label(hwnd: HWND) -> String {
 
 pub(crate) unsafe fn text(
     dc: HDC,
-    mut bounds: RECT,
+    bounds: RECT,
     title: &str,
     height: i32,
     weight: i32,
     color: u32,
     align: DRAW_TEXT_FORMAT,
 ) {
+    let flags = if align.contains(DT_WORDBREAK) {
+        DT_EDITCONTROL
+    } else {
+        DT_SINGLELINE | DT_VCENTER
+    };
+    layout(
+        dc,
+        bounds,
+        title,
+        (height, weight, color),
+        flags | DT_END_ELLIPSIS | align,
+    );
+}
+
+pub(crate) unsafe fn text_width(dc: HDC, s: &str, height: i32, weight: i32) -> i32 {
+    let bounds = RECT {
+        left: 0,
+        top: 0,
+        right: 4096,
+        bottom: 1024,
+    };
+    layout(
+        dc,
+        bounds,
+        s,
+        (height, weight, INK),
+        DT_SINGLELINE | DT_CALCRECT,
+    )
+    .right
+}
+pub(crate) unsafe fn detail_height(dc: HDC, s: &str, width: i32, height: i32) -> i32 {
+    if s.is_empty() {
+        return 0;
+    }
+    let bounds = RECT {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: 0,
+    };
+    layout(
+        dc,
+        bounds,
+        s,
+        (height, 400, MUTED),
+        DT_WORDBREAK | DT_EDITCONTROL | DT_CALCRECT,
+    )
+    .bottom
+}
+
+unsafe fn layout(
+    dc: HDC,
+    mut bounds: RECT,
+    title: &str,
+    (height, weight, color): (i32, i32, u32),
+    flags: DRAW_TEXT_FORMAT,
+) -> RECT {
     // USER32 即使收到 0 长度也可能读取首字符。空字段不把空 Vec 的悬空指针交给 DrawTextW。
-    if title.is_empty() || bounds.right <= bounds.left || bounds.bottom <= bounds.top {
-        return;
+    if title.is_empty()
+        || bounds.right <= bounds.left
+        || !flags.contains(DT_CALCRECT) && bounds.bottom <= bounds.top
+    {
+        return RECT::default();
     }
     let font = CreateFontW(
         -height,
@@ -69,7 +129,7 @@ pub(crate) unsafe fn text(
         w!("Microsoft YaHei UI"),
     );
     if font.is_invalid() {
-        return;
+        return RECT::default();
     }
     let original = SelectObject(dc, font.into());
     let _ = SetBkMode(dc, TRANSPARENT);
@@ -77,14 +137,10 @@ pub(crate) unsafe fn text(
     let mut bytes: Vec<_> = title.encode_utf16().collect();
     let len = bytes.len();
     bytes.push(0);
-    DrawTextW(
-        dc,
-        &mut bytes[..len],
-        &mut bounds,
-        DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS | align,
-    );
+    DrawTextW(dc, &mut bytes[..len], &mut bounds, flags | DT_NOPREFIX);
     let _ = SelectObject(dc, original);
     let _ = DeleteObject(font.into());
+    bounds
 }
 
 pub(super) unsafe fn background(hwnd: HWND) {
@@ -204,7 +260,7 @@ pub(super) unsafe fn button(hwnd: HWND, item: &DRAWITEMSTRUCT) {
         let tag = if quota.is_empty() {
             0
         } else {
-            px((quota.chars().count() as i32 * 9 + 14).clamp(36, 138))
+            (text_width(dc, quota.trim(), px(13), 700) + px(9)).clamp(px(28), px(158))
         };
         text(
             dc,
@@ -241,7 +297,11 @@ pub(super) unsafe fn button(hwnd: HWND, item: &DRAWITEMSTRUCT) {
             px(12),
             400,
             MUTED,
-            DT_LEFT,
+            if r.bottom > px(53) {
+                DT_LEFT | DT_WORDBREAK
+            } else {
+                DT_LEFT
+            },
         );
         return;
     }

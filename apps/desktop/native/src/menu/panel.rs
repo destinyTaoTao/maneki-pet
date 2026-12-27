@@ -257,7 +257,26 @@ impl Panel {
         let field = self.content.edit.is_some();
         let header = if field { 86 } else { 48 };
         let detail = self.content.rows.iter().any(|r| !r.detail.is_empty());
-        let row_height = if detail { 55 } else { 39 };
+        // 先量字再分页。提示、会话摘要和确认说明要能折行，空白行保持紧凑。
+        let dc = unsafe { GetDC(Some(self.ui.hwnd)) };
+        let heights: Vec<i32> = self
+            .content
+            .rows
+            .iter()
+            .take(count)
+            .map(|row| {
+                let h = unsafe { paint::detail_height(dc, &row.detail, px(width - 42), px(12)) };
+                if h == 0 {
+                    39
+                } else {
+                    (34 + (h * 96 + dpi - 1) / dpi).clamp(55, 124)
+                }
+            })
+            .collect();
+        unsafe {
+            ReleaseDC(Some(self.ui.hwnd), dc);
+        }
+        let row_height = heights.iter().copied().max().unwrap_or(39);
         let limit = ((work.bottom - work.top) * 96 / dpi - header - 50) / row_height;
         self.size = if quick {
             5
@@ -271,7 +290,13 @@ impl Panel {
         let height = if quick {
             78
         } else {
-            header + row_height * self.slots.visible as i32 + if paged { 48 } else { 9 }
+            header
+                + heights
+                    .iter()
+                    .skip(self.slots.offset)
+                    .take(self.slots.visible)
+                    .sum::<i32>()
+                + if paged { 48 } else { 9 }
         };
         let hwnd = self.ui.hwnd;
         unsafe {
@@ -312,6 +337,7 @@ impl Panel {
             self.content.edit = Some(edit);
         }
         let mut target = None;
+        let mut row_top = header;
         for i in 0..self.slots.visible {
             let index = self.slots.offset + i;
             let row = &self.content.rows[index];
@@ -320,14 +346,9 @@ impl Panel {
                 self.ui.add(id, &row.label, 9 + 57 * i as i32, 8, 54, 62)?;
             } else {
                 let label = format!("{}\n{}", row.label, row.detail);
-                self.ui.add(
-                    id,
-                    &label,
-                    10,
-                    header + row_height * i as i32,
-                    width - 20,
-                    row_height - 4,
-                )?;
+                self.ui
+                    .add(id, &label, 10, row_top, width - 20, heights[index] - 4)?;
+                row_top += heights[index];
             }
             if let Some(&(_, child)) = self.ui.controls.last() {
                 if !row.enabled {
@@ -343,10 +364,11 @@ impl Panel {
             if paged {
                 let y = height - 43;
                 if self.slots.offset > 0 {
-                    self.ui.add(PREV, "上一页", 13, y, 126, 32)?;
+                    self.ui.add(PREV, text::PREVIOUS_PAGE, 13, y, 126, 32)?;
                 }
                 if self.slots.offset + self.slots.visible < count {
-                    self.ui.add(NEXT, "下一页", width - 139, y, 126, 32)?;
+                    self.ui
+                        .add(NEXT, text::NEXT_PAGE, width - 139, y, 126, 32)?;
                 }
             }
             if self.content.back {

@@ -15,6 +15,7 @@ pub const GEOMETRY: u32 = WM_APP + 1;
 pub const RELEASED: u32 = WM_APP + 2;
 pub const MENU: u32 = WM_APP + 3;
 pub const DISMISS: u32 = WM_APP + 4;
+pub const RESUME: u32 = WM_APP + 5;
 
 pub fn reduced_motion() -> bool {
     let mut enabled = windows::core::BOOL(0);
@@ -40,6 +41,10 @@ pub fn context_key(msg: &MSG) -> bool {
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_ERASEBKGND => LRESULT(1),
+        WM_POWERBROADCAST if wp.0 == PBT_APMRESUMEAUTOMATIC as usize => {
+            let _ = PostMessageW(Some(hwnd), RESUME, WPARAM(0), LPARAM(0));
+            LRESULT(1)
+        }
         WM_DPICHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_CAPTURECHANGED => {
             let event = if msg == WM_CAPTURECHANGED {
                 RELEASED

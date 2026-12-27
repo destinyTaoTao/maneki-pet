@@ -13,6 +13,8 @@ pub(super) struct Daily {
     bubble: Option<Bubble>,
     state: Option<Display>,
     preview: Option<Instant>,
+    warning_until: Option<Instant>,
+    offline: bool,
     automatic: bool,
     fullscreen: bool,
     slide: Option<Slide>,
@@ -65,19 +67,16 @@ impl Viewer {
     }
 
     pub(super) fn receive(&mut self) -> Result<bool> {
-        while let Some(message) = self
-            .daily
-            .port
-            .as_ref()
-            .and_then(|link| link.commands.try_recv().ok())
-        {
+        while let Some(message) = self.daily.port.as_mut().and_then(Frontend::next) {
             let now = Instant::now();
             match message {
                 Command::Exit => return Ok(true),
                 Command::Show => {
                     self.pause(now);
                     self.recover()?;
-                    self.pet.show();
+                    if self.visible {
+                        self.pet.show();
+                    }
                     self.daily.send(json!({"action":"show"}));
                 }
                 Command::Position { value: [x, y] }
@@ -94,6 +93,11 @@ impl Viewer {
                 Command::Display(view) => {
                     if !CHARACTERS.contains(&view.character.as_str()) || !valid_state(&view.clip) {
                         continue;
+                    }
+                    if self.daily.offline {
+                        self.daily.offline = false;
+                        self.daily.bubble = None;
+                        self.daily.previous = None;
                     }
                     let old = self.daily.state.as_ref();
                     let change =
@@ -174,21 +178,47 @@ impl Viewer {
                     self.daily.panel = None;
                     self.end_preview();
                 }
-                Command::Bubble { id, text, heading } => {
+                Command::Bubble {
+                    id,
+                    text,
+                    heading,
+                    compact,
+                } => {
                     self.daily.bubble = None;
                     if !text.is_empty() {
                         self.pause(now);
-                        self.daily.bubble =
-                            Bubble::open(&self.pet, id, &heading, &text, self.daily.through()).ok();
+                        self.daily.bubble = Bubble::open(
+                            &self.pet,
+                            id,
+                            &heading,
+                            &text,
+                            self.daily.through(),
+                            compact,
+                        )
+                        .ok();
                     }
                 }
-                Command::Warning => {
+                Command::Offline | Command::Warning => {
+                    let offline = matches!(message, Command::Offline);
+                    if offline {
+                        self.pause(now);
+                        self.daily.offline = true;
+                        if let Some(view) = self.daily.state.as_mut() {
+                            view.connected = false;
+                        }
+                    }
+                    self.daily.warning_until = Some(now + Duration::from_secs(5));
                     self.daily.bubble = Bubble::open(
                         &self.pet,
                         0,
                         "小招",
-                        "暂时无法保存，请检查本地数据目录",
+                        if offline {
+                            crate::text::CONTROLLER_UNAVAILABLE
+                        } else {
+                            crate::text::STORAGE_UNAVAILABLE
+                        },
                         self.daily.through(),
+                        false,
                     )
                     .ok();
                 }
@@ -306,7 +336,7 @@ impl Viewer {
         let center = self.center();
         let near = win::cursor()
             .filter(|p| (p.x - center.x).abs().max((p.y - center.y).abs()) < self.surface.edge / 2);
-        if self.approach.blocks(near, now) {
+        if self.approach.blocks(near, now) || (near.is_some() && mode != Mode::Roam) {
             self.pause(now);
             return Ok(());
         }
@@ -361,6 +391,12 @@ impl Viewer {
     }
 
     pub(super) fn poll_daily(&mut self, now: Instant, dt: Duration) -> Result<()> {
+        if self.daily.warning_until.is_some_and(|until| now >= until) {
+            self.daily.warning_until = None;
+            if self.daily.bubble.as_ref().is_some_and(|b| b.id == 0) {
+                self.daily.bubble = None;
+            }
+        }
         if self.daily.preview.is_some_and(|until| now >= until) {
             self.end_preview();
         }

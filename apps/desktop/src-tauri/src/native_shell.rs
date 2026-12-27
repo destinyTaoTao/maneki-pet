@@ -30,7 +30,9 @@ pub fn port() -> u16 {
 
 pub fn open(app: &AppHandle, target: &str) {
     if let Some(link) = app.try_state::<Control>() {
-        link.post(Command::Show);
+        if target != "locate" {
+            link.post(Command::Show);
+        }
         link.send(json!({"action":"open","target":target}));
     }
 }
@@ -191,7 +193,7 @@ pub fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                     break;
                 }
                 link.post(Command::Close);
-                link.post(Command::Warning);
+                link.post(Command::Offline);
                 std::thread::sleep(Duration::from_secs(delay));
                 // 丢弃失联前的控件选择，防止新控制器重用相同的页面编号。
                 while events.try_recv().is_ok() {}
