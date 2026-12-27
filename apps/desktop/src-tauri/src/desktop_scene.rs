@@ -105,6 +105,9 @@ fn main_only(label: &str) -> Result<(), &'static str> {
 }
 
 #[cfg(windows)]
+pub(super) fn idle_seconds()->Option<u32>{native::idle_seconds()}
+
+#[cfg(windows)]
 mod native {
     use super::*;
     use windows::Win32::Foundation::{HWND, RECT};
@@ -151,7 +154,7 @@ mod native {
         }
     }
 
-    fn idle_seconds() -> Option<u32> {
+    pub(super) fn idle_seconds() -> Option<u32> {
         let mut info = LASTINPUTINFO {
             cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
             ..Default::default()

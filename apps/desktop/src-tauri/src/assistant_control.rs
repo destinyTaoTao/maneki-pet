@@ -7,7 +7,7 @@ pub(crate) fn config_dir() -> Result<PathBuf, String> {
     {
         return std::env::var_os("APPDATA")
             .map(PathBuf::from)
-            .map(|p| p.join("com.manekipet.desktop").join("runtime"))
+            .map(|p| p.join(if crate::native_shell::trial() {"com.manekipet.desktop.trial"}else{"com.manekipet.desktop"}).join("runtime"))
             .ok_or("invalid_config".into());
     }
     #[cfg(not(windows))]
@@ -110,7 +110,7 @@ fn installed_cli(args: &[&str], failure: &str) -> Result<String, String> {
         .arg(bundle)
         .args(args)
         .env("MANEKI_CONFIG_DIR", config)
-        .env("MANEKI_RUNTIME_PORT", super::RUNTIME_PORT.to_string())
+        .env("MANEKI_RUNTIME_PORT", super::runtime_port().to_string())
         .env_remove("NODE_OPTIONS")
         .stdin(Stdio::null());
     #[cfg(windows)]
@@ -139,11 +139,13 @@ fn helper(action: &str, client: &str) -> Result<serde_json::Value, String> {
         .arg("--config-dir")
         .arg(config_dir()?)
         .arg("--port")
-        .arg(super::RUNTIME_PORT.to_string())
+        .arg(super::runtime_port().to_string())
         .arg("--assistant-manager")
         .arg(action)
         .arg("--client")
         .arg(client)
+        .env_remove("NODE_OPTIONS")
+        .env_remove("NODE_PATH")
         .stdin(Stdio::null());
     #[cfg(windows)]
     {

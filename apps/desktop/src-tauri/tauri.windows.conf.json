@@ -1,0 +1,27 @@
+{
+  "build": {
+    "frontendDist": "../native/shell",
+    "beforeBuildCommand": "corepack pnpm --filter @maneki-pet/cli... build && corepack pnpm --filter @maneki-pet/desktop generate:icons && corepack pnpm --filter @maneki-pet/desktop build && pwsh -NoProfile -File ../../scripts/prepare-libvpx.ps1 && node scripts/prepare-native.mjs --vp9 && node ../../packages/runtime/scripts/build-runtime-bundle.mjs"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'none'; script-src 'self'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "windows": {
+      "webviewInstallMode": {
+        "type": "skip"
+      }
+    },
+    "resources": {
+      "resources/maneki-native-host.mjs": "resources/maneki-native-host.mjs",
+      "../native/target/vp9/": "vp9/",
+      "../native/notices/libvpx-LICENSE.txt": "resources/licenses/libvpx-LICENSE.txt",
+      "../native/notices/libvpx-PATENTS.txt": "resources/licenses/libvpx-PATENTS.txt",
+      "../native/notices/x86inc-LICENSE.txt": "resources/licenses/x86inc-LICENSE.txt",
+      "../public/packs/ASSET-LICENSE.txt": "resources/licenses/ASSET-LICENSE.txt"
+    }
+  }
+}

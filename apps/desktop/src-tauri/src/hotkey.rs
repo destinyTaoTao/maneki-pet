@@ -22,7 +22,7 @@ mod native {
     use super::SessionHotkey;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::Arc;
-    use tauri::{AppHandle, Emitter};
+    use tauri::AppHandle;
     use windows::Win32::Foundation::{ERROR_HOTKEY_ALREADY_REGISTERED, WPARAM};
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -82,7 +82,7 @@ mod native {
                     let mut msg = MSG::default();
                     while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                         if msg.message == WM_HOTKEY && msg.wParam == WPARAM(HOTKEY_ID as usize) {
-                            let _ = app.emit_to("main", "maneki://focus-latest-waiting", ());
+                            crate::native_shell::open(&app, "locate");
                         }
                     }
                     let _ = UnregisterHotKey(None, HOTKEY_ID);

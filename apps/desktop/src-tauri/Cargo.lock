@@ -1958,6 +1958,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 name = "maneki-desktop"
 version = "0.2.0-alpha.8"
 dependencies = [
+ "maneki-native",
  "serde",
  "serde_json",
  "tauri",
@@ -1965,6 +1966,16 @@ dependencies = [
  "tauri-plugin-single-instance",
  "windows",
  "winreg",
+]
+
+[[package]]
+name = "maneki-native"
+version = "0.2.0-alpha.9"
+dependencies = [
+ "cc",
+ "serde",
+ "serde_json",
+ "windows",
 ]
 
 [[package]]

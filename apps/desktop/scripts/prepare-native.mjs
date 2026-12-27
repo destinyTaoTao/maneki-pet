@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { emitBuiltinAssets } from "./lib/builtin-packs.mjs";
 import { packVp9 } from "./lib/native-vp9.mjs";
+import { verifyNativeFiles } from "./lib/native-files.mjs";
 import { makeAtlas } from "./lib/native-atlas.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -27,5 +28,6 @@ emitBuiltinAssets(join(root, "public", "packs"), (name, bytes) => {
 if (Object.keys(index).length !== 3 || Object.values(index).some(pack => Object.keys(pack).length !== 27)) {
   throw new Error("Expected the complete approved native roster");
 }
+if (vp9) verifyNativeFiles(folder, index);
 writeFileSync(join(out, vp9 ? "vp9-index.json" : "native-index.json"), JSON.stringify(index));
 console.log("Prepared 81 native clips");

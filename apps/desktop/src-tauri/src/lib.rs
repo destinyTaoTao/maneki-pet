@@ -7,6 +7,8 @@ mod desktop_scene;
 mod hotkey;
 mod interaction;
 mod music;
+#[cfg(windows)]
+mod native_shell;
 mod session_return;
 mod ui_text;
 mod watchdog_detection;
@@ -24,6 +26,17 @@ use tauri::{
 
 /// 共享 Runtime 固定端口：Shell 健康发现与 sidecar 启动共用。
 const RUNTIME_PORT: u16 = 18100;
+
+fn runtime_port() -> u16 {
+    #[cfg(windows)]
+    {
+        native_shell::port()
+    }
+    #[cfg(not(windows))]
+    {
+        RUNTIME_PORT
+    }
+}
 
 // 仅隔离测试和明确指定 WebView2 数据根目录的进程使用。
 static ISOLATED_WEBVIEW_ROOT: OnceLock<PathBuf> = OnceLock::new();
@@ -44,6 +57,8 @@ struct RuntimeChild(Mutex<Option<Child>>);
 struct TrayToggles {
     dnd: CheckMenuItem<tauri::Wry>,
     click_through: CheckMenuItem<tauri::Wry>,
+    #[cfg(windows)]
+    always_on_top: CheckMenuItem<tauri::Wry>,
 }
 
 impl RuntimeChild {
@@ -246,6 +261,17 @@ pub fn run() {
             std::env::remove_var("WEBVIEW2_USER_DATA_FOLDER");
         }
     }
+    let context = tauri::generate_context!();
+    #[cfg(windows)]
+    let context = {
+        let mut context = context;
+        if native_shell::trial() {
+            context.config_mut().identifier.push_str(".trial");
+        } else if std::env::args().any(|arg| arg == "--read-web-settings") {
+            return native_shell::legacy::export(context);
+        }
+        context
+    };
     tauri::Builder::default()
         .manage(assistant_entry::AssistantEntry::new(
             std::env::args().any(|arg| arg == "--assistant-view"),
@@ -255,6 +281,13 @@ pub fn run() {
                 app.exit(0);
                 return;
             }
+            #[cfg(windows)]
+            if args.iter().any(|arg| arg == "--assistant-view") {
+                native_shell::open(app, "progress");
+            } else if let Some(control) = app.try_state::<maneki_native::desktop::Control>() {
+                control.post(maneki_native::desktop::Command::Show);
+            }
+            #[cfg(not(windows))]
             if args.iter().any(|arg| arg == "--assistant-view") {
                 request_assistant(app, MenuTarget::Sessions);
             } else {
@@ -272,7 +305,7 @@ pub fn run() {
                 app.handle().exit(0);
                 return Ok(());
             }
-            if let Some(main_cfg) = app.config().app.windows.first() {
+            if let Some(main_cfg) = app.config().app.windows.first().filter(|_| !cfg!(windows)) {
                 let mut main_builder =
                     tauri::WebviewWindowBuilder::from_config(app.handle(), main_cfg)?;
                 if let Some(root) = ISOLATED_WEBVIEW_ROOT.get() {
@@ -283,9 +316,15 @@ pub fn run() {
                 main_builder.build()?;
             }
             companion_power::initialize();
-            let _ =
-                assistant_control::register_installation(assistant_control::Registration::Startup);
-            let _ = spawn_runtime_child(app.handle(), true);
+            #[cfg(windows)]
+            if !native_shell::trial() {
+                let _ = assistant_control::register_installation(
+                    assistant_control::Registration::Startup,
+                );
+            }
+            if !cfg!(windows) {
+                let _ = spawn_runtime_child(app.handle(), true);
+            }
             let show = MenuItem::with_id(app, "show", ui_text::SHOW, true, None::<&str>)?;
             let assistant =
                 MenuItem::with_id(app, "assistant", ui_text::ASSISTANT, true, None::<&str>)?;
@@ -336,7 +375,12 @@ pub fn run() {
             let always_on_top_for_event = always_on_top.clone();
             let click_through_for_event = click_through.clone();
             // Tauri 同类型状态只接受首次注册，因此等两个真实菜单项都创建好后再注册。
-            app.manage(TrayToggles { dnd, click_through });
+            app.manage(TrayToggles {
+                dnd,
+                click_through,
+                #[cfg(windows)]
+                always_on_top,
+            });
             TrayIconBuilder::new()
                 .icon(
                     app.default_window_icon()
@@ -345,44 +389,59 @@ pub fn run() {
                 )
                 .tooltip(ui_text::TOOLTIP)
                 .menu(&menu)
-                .on_menu_event(move |app, event| match event.id().as_ref() {
-                    "assistant" => request_assistant(app, MenuTarget::Sessions),
-                    "usage" => request_assistant(app, MenuTarget::Usage),
-                    "settings" => request_assistant(app, MenuTarget::Settings),
-                    "show" => show_desktop(app, true),
-                    "dnd" => {
-                        let enabled = with_settings(app, |settings| {
-                            settings.do_not_disturb = !settings.do_not_disturb;
-                            settings.do_not_disturb
-                        });
-                        let _ = dnd_for_event.set_checked(enabled);
-                        // 托盘为用户开关的事实来源；Runtime 侧由 Shell 订阅后转写。
-                        let _ = app.emit("maneki://dnd-changed", enabled);
+                .on_menu_event(move |app, event| {
+                    #[cfg(windows)]
+                    if app.try_state::<maneki_native::desktop::Control>().is_some() {
+                        return native_shell::tray(app, event.id().as_ref());
                     }
-                    "always_on_top" => {
-                        let enabled = with_settings(app, |settings| {
-                            settings.always_on_top = !settings.always_on_top;
-                            settings.always_on_top
-                        });
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.set_always_on_top(enabled);
+                    match event.id().as_ref() {
+                        "assistant" => request_assistant(app, MenuTarget::Sessions),
+                        "usage" => request_assistant(app, MenuTarget::Usage),
+                        "settings" => request_assistant(app, MenuTarget::Settings),
+                        "show" => show_desktop(app, true),
+                        "dnd" => {
+                            let enabled = with_settings(app, |settings| {
+                                settings.do_not_disturb = !settings.do_not_disturb;
+                                settings.do_not_disturb
+                            });
+                            let _ = dnd_for_event.set_checked(enabled);
+                            // 托盘为用户开关的事实来源；Runtime 侧由 Shell 订阅后转写。
+                            let _ = app.emit("maneki://dnd-changed", enabled);
                         }
-                        let _ = always_on_top_for_event.set_checked(enabled);
+                        "always_on_top" => {
+                            let enabled = with_settings(app, |settings| {
+                                settings.always_on_top = !settings.always_on_top;
+                                settings.always_on_top
+                            });
+                            if let Some(window) = app.get_webview_window("main") {
+                                let _ = window.set_always_on_top(enabled);
+                            }
+                            let _ = always_on_top_for_event.set_checked(enabled);
+                        }
+                        "click_through" => {
+                            let enabled = with_settings(app, |settings| {
+                                settings.click_through = !settings.click_through;
+                                settings.click_through
+                            });
+                            let _ = click_through_for_event.set_checked(enabled);
+                        }
+                        "close" => app.exit(0),
+                        "quit" => assistant_control::quit_from_tray(app.clone()),
+                        _ => {}
                     }
-                    "click_through" => {
-                        let enabled = with_settings(app, |settings| {
-                            settings.click_through = !settings.click_through;
-                            settings.click_through
-                        });
-                        let _ = click_through_for_event.set_checked(enabled);
-                    }
-                    "close" => app.exit(0),
-                    "quit" => assistant_control::quit_from_tray(app.clone()),
-                    _ => {}
                 })
                 .build(app)?;
-            interaction::start(app.handle().clone());
-            app.manage(hotkey::GlobalHotkey::start(app.handle().clone()));
+            #[cfg(windows)]
+            {
+                native_shell::start(app.handle())?;
+                if !native_shell::trial() {
+                    app.manage(hotkey::GlobalHotkey::start(app.handle().clone()));
+                }
+            }
+            if !cfg!(windows) {
+                interaction::start(app.handle().clone());
+                app.manage(hotkey::GlobalHotkey::start(app.handle().clone()));
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -412,7 +471,7 @@ pub fn run() {
             sync_tray_dnd,
             interaction::update_hit_map
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running Maneki");
 }
 
