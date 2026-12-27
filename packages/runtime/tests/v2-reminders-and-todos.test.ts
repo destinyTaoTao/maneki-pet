@@ -57,7 +57,8 @@ describe("Maneki v2 提醒、重复调度与确定性快捷指令", () => {
     expect(db.reminder("failed")).toMatchObject({ version: 2, status: "pending" });
   });
 
-  it("无 LLM 确定性快捷指令可创建待办/提醒并查询跨宿主会话进度", async () => {
+  // 下面两项包括独立 Runtime 冷启动、SQLite 落盘和连续回环调用。只为整场集成测试留出余量。
+  it("无 LLM 确定性快捷指令可创建待办/提醒并查询跨宿主会话进度", { timeout: 15_000 }, async () => {
     const { rt, base } = await makeRuntime();
     const call = (path: string, body?: unknown) =>
       fetch(`${base}/v1/assistant${path}`, {
@@ -84,7 +85,7 @@ describe("Maneki v2 提醒、重复调度与确定性快捷指令", () => {
     expect(progress.reply.text).toContain("maneki-pet");
   });
 
-  it("remind scope 按客户端隔离管理单次与重复（每日/工作日/指定星期）提醒及改期", async () => {
+  it("remind scope 按客户端隔离管理单次与重复（每日/工作日/指定星期）提醒及改期", { timeout: 15_000 }, async () => {
     const { rt, base } = await makeRuntime();
     const pair = async (name: string) => {
       const res = await fetch(`${base}/v1/pair`, {

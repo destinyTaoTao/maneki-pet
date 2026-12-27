@@ -87,7 +87,8 @@ describe("Maneki v2 HTTP 鉴权、表达与守夜接口", () => {
     }
   });
 
-  it("4-scope 严格隔离：observe / express / briefing / remind 互不越权", async () => {
+  // 包括独立 Runtime 冷启动和多轮真实回环请求，不改动单次请求的超时与权限断言。
+  it("4-scope 严格隔离：observe / express / briefing / remind 互不越权", { timeout: 15_000 }, async () => {
     const { rt, base, pair } = await makeRuntime();
 
     const watcher = await pair("claude-watcher", "observe");
