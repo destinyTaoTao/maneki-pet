@@ -43,6 +43,20 @@ struct Slots {
     visible: usize,
 }
 impl Slots {
+    fn caption(self, title: &str, count: usize, size: usize) -> String {
+        // 窗口名称保留完整的可访问文本，绘制时将页码移到底部的翻页区。
+        let title = title.replace('\t', " ");
+        if count > size {
+            format!(
+                "{title}\t{}/{}",
+                self.offset / size + 1,
+                count.div_ceil(size)
+            )
+        } else {
+            title
+        }
+    }
+
     fn presented(self) -> Value {
         json!({"action":"presented","rev":self.rev,"offset":self.offset,"count":self.visible})
     }
@@ -321,16 +335,7 @@ impl Panel {
                 GWLP_USERDATA,
                 self.ui.character as isize | if quick { QUICK } else { 0 },
             );
-            let title = if paged {
-                format!(
-                    "{}   {}/{}",
-                    self.content.title,
-                    self.slots.offset / self.size + 1,
-                    count.div_ceil(self.size)
-                )
-            } else {
-                self.content.title.clone()
-            };
+            let title = self.slots.caption(&self.content.title, count, self.size);
             SetWindowTextW(hwnd, &HSTRING::from(title))?;
         }
         place(
@@ -374,17 +379,16 @@ impl Panel {
             if paged {
                 let y = height - 43;
                 if self.slots.offset > 0 {
-                    self.ui.add(PREV, text::PREVIOUS_PAGE, 13, y, 126, 32)?;
+                    self.ui.add(PREV, text::PREVIOUS_PAGE, 13, y, 99, 32)?;
                 }
                 if self.slots.offset + self.slots.visible < count {
-                    self.ui
-                        .add(NEXT, text::NEXT_PAGE, width - 139, y, 126, 32)?;
+                    self.ui.add(NEXT, text::NEXT_PAGE, width - 112, y, 99, 32)?;
                 }
             }
             if self.content.back {
-                self.ui.add(BACK, "返回", width - 94, 9, 48, 30)?;
+                self.ui.add(BACK, text::BACK, width - 94, 9, 48, 30)?;
             }
-            self.ui.add(CLOSE, "×", width - 44, 9, 33, 30)?;
+            self.ui.add(CLOSE, text::CLOSE, width - 44, 9, 33, 30)?;
         }
         unsafe {
             let _ = RedrawWindow(
@@ -512,6 +516,23 @@ mod tests {
         assert!(y >= 0 && y + 502 <= work.bottom);
         let (x, y) = anchor(pet, work, 438, 128, 8);
         assert!(x + 438 <= work.right && y + 128 <= pet.top);
+    }
+
+    #[test]
+    fn page_number_has_its_own_space_even_when_the_title_is_long() {
+        let slots = Slots {
+            rev: 2,
+            offset: 5,
+            visible: 5,
+        };
+        let title = "进度 · 10 待答 · 3 进行中";
+        let label = slots.caption(title, 13, 5);
+        assert_eq!(label.split_once('\t'), Some((title, "2/3")));
+        assert_eq!(Slots::default().caption("日常", 5, 5), "日常");
+        // 项目名称可能含空格，不允许用户文本伪造内部页码。
+        assert!(!Slots::default()
+            .caption("文档   3/5\t3/5", 2, 5)
+            .contains('\t'));
     }
 
     #[test]

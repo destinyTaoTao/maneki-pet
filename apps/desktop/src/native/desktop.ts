@@ -1,3 +1,4 @@
+import { desktopText as copy } from "./text.js";
 import {
   observationHostLabel, observationHosts, petStates, usageProviders, type CompanionBusyReason,
   type ObservationHost, type PetState, type RoutineView, type UsageProvider,
@@ -87,7 +88,7 @@ export function createDesktop(api: NativeApi) {
   }
   function sendBubble(value: BubbleValue | null) {
     send({kind:"bubble",id:bubbleId,text:plain(value?.text,220),
-      heading:plain(value?.waiting?.source || (value?.usage ? "额度提醒" : value?.mode==="important" ? "提醒" : ""),72),
+      heading:plain(value?.waiting?.source || (value?.usage ? copy.quotaAlert : value?.mode==="important" ? copy.reminder : ""),72),
       more:plain(value?.waiting?.others?.label,48),
       interactive:!!value?.waiting || !!value?.openUsage || value?.mode==="important"});
   }
@@ -159,26 +160,26 @@ export function createDesktop(api: NativeApi) {
   const progress = progressScreens(api,connections,targets=>waiting.presented(targets),()=>observations);
   const quota = quotaScreens(api,id=>alerts.get(id)!);
   const {settings} = settingsScreens(api,model,connections,quota.providers);
-  const home:Screen = page => page.show("小招",[
-    {label:"进度",detail:expression==="waiting_input"?"正在等你": "查看会话和提醒",pick:()=>page.go(progress.progress)},
-    {label:"用量",detail:"会员与剩余额度",pick:()=>page.go(quota.usage)},
-    {label:"来一句",pick:async()=>{
+  const home:Screen = page => page.show(copy.pet,[
+    {label:copy.progress,detail:expression==="waiting_input"?copy.waiting: copy.sessions,pick:()=>page.go(progress.progress)},
+    {label:copy.quota,detail:copy.plan,pick:()=>page.go(quota.usage)},
+    {label:copy.say,pick:async()=>{
       await api.pair();
       if (page.signal.aborted) return;
       if (!companion.isReady()) {
-        bubble.showFeedback(crypto.randomUUID(),"正在连接，稍后再试");
+        bubble.showFeedback(crypto.randomUUID(),copy.connecting);
       } else {
         try { await companion.say(); }
         catch (error) {
           if (page.signal.aborted) return;
           if ((error as {status?:number})?.status !== 429) throw error;
-          bubble.showFeedback(crypto.randomUUID(),"稍等三秒，再来听一句吧");
+          bubble.showFeedback(crypto.randomUUID(),copy.slowDown);
         }
       }
       page.close();
     }},
-    {label:"勿扰    "+(model.dnd===undefined?"同步中":model.dnd?"开":"关"),pick:async()=>{await model.toggleDnd();page.close();}},
-    {label:"设置",pick:()=>page.go(settings)},
+    {label:uiText.dndLabel, value:(model.dnd===undefined?copy.syncing:model.dnd?copy.on:copy.off),pick:async()=>{await model.toggleDnd();page.close();}},
+    {label:copy.settings,pick:()=>page.go(settings)},
   ]);
 
   function syncBadge() {
@@ -354,7 +355,7 @@ export function createDesktop(api: NativeApi) {
       case "close":menu.close();break;
       case "dnd":
         try {await model.toggleDnd();}
-        catch { bubble.showFeedback(crypto.randomUUID(),"未能同步勿扰状态"); previous=""; sync(); }
+        catch { bubble.showFeedback(crypto.randomUUID(),copy.dndError); previous=""; sync(); }
         break;
       case "top":model.update({top:!model.top});break;
       case "through":model.update({through:!model.through});break;

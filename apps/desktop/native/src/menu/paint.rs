@@ -35,7 +35,7 @@ pub(crate) unsafe fn rounded(dc: HDC, bounds: RECT, radius: i32, fill: u32, line
 
 pub(crate) unsafe fn label(hwnd: HWND) -> String {
     // 标题、正文与底部按钮可能全部是双码元字符。
-    let mut buffer = [0; 768];
+    let mut buffer = [0; 1024];
     let len = GetWindowTextW(hwnd, &mut buffer);
     String::from_utf16_lossy(&buffer[..len.max(0) as usize])
 }
@@ -170,6 +170,24 @@ pub(super) unsafe fn background(hwnd: HWND) {
         accent,
         accent,
     );
+    let caption = label(hwnd);
+    let (title, page) = caption.split_once('\t').unwrap_or((&caption, ""));
+    if !page.is_empty() {
+        text(
+            dc,
+            RECT {
+                left: px(113),
+                right: r.right - px(113),
+                top: r.bottom - px(43),
+                bottom: r.bottom - px(11),
+            },
+            page,
+            px(13),
+            600,
+            MUTED,
+            DT_CENTER,
+        );
+    }
     text(
         dc,
         RECT {
@@ -178,7 +196,7 @@ pub(super) unsafe fn background(hwnd: HWND) {
             right: r.right - px(97),
             bottom: px(50),
         },
-        &label(hwnd),
+        title,
         px(15),
         700,
         INK,
@@ -222,7 +240,9 @@ pub(super) unsafe fn button(hwnd: HWND, item: &DRAWITEMSTRUCT) {
             if focus { accent } else { fill },
         );
         if quick {
-            let active = title.starts_with("勿扰") && title.ends_with('开');
+            let active = title
+                .split_once('\t')
+                .is_some_and(|(_, value)| value == crate::text::ON);
             let color = if active { 0xc97a27 } else { accent };
             let face = if active { 0xffefd6 } else { soft };
             glyph(dc, (id - super::panel::ROW) % 64, px, color, face);
@@ -257,7 +277,7 @@ pub(super) unsafe fn button(hwnd: HWND, item: &DRAWITEMSTRUCT) {
                 ..line
             }
         };
-        let (main, quota) = name.split_once("   ").unwrap_or((name, ""));
+        let (main, quota) = name.split_once('\t').unwrap_or((name, ""));
         let tag = if quota.is_empty() {
             0
         } else {

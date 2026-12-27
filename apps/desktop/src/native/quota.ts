@@ -1,3 +1,4 @@
+import { quotaText as copy } from "./text.js";
 import {
   isApiUsageProvider, usageProviderLabel,
   type AgentUsageView, type UsageProvider, type UsageProviderConfigSummary,
@@ -13,11 +14,11 @@ type AlertFor = (provider: UsageProvider) => Pick<UsageAlerts, "isEnabled" | "se
 export function quotaScreens(api: NativeApi, alertFor: AlertFor) {
   const order = () => loadUsageOrder(api.storage);
   const authorized = async (page: Page, title: string) => {
-    page.show(title, [{label:"检查本机配对…"}]);
+    page.show(title, [{label:copy.checking}]);
     const ready = await api.canReadAssistant();
     if (page.signal.aborted) return false;
     if (!ready) page.show(title, [{
-      label: "配对本机助手", detail:"配对后读取用量，保留 Agent 原有授权",
+      label: copy.pair, detail:copy.pairHint,
       pick: async () => { await api.pair(); page.reload(); },
     }]);
     return ready;
@@ -31,7 +32,7 @@ export function quotaScreens(api: NativeApi, alertFor: AlertFor) {
     return result;
   };
   const overview = (force: boolean, only?: UsageProvider): Screen => async page => {
-    if (!await authorized(page, only ? usageProviderLabel[only] : "剩余额度")) return;
+    if (!await authorized(page, only ? usageProviderLabel[only] : copy.remaining)) return;
     const { signal } = page;
     const latest = new Map<UsageProvider, Brief>();
     const chosen = new Map<UsageProvider, number>();
@@ -51,7 +52,7 @@ export function quotaScreens(api: NativeApi, alertFor: AlertFor) {
         if (!data && isApiUsageProvider(provider) && !only) continue;
         const label = [usageProviderLabel[provider], data?.plan].filter(Boolean).join(" · ");
         if (!data?.windows.length) {
-          rows.push({ label, detail: data?.hint || (refreshing ? "正在读取…" : "未配置"), pick: () => page.go(settings(provider)) });
+          rows.push({ label, detail: data?.hint || (refreshing ? copy.reading : copy.unconfigured), pick: () => page.go(settings(provider)) });
           continue;
         }
         const current = data.windows.filter(w => w.resetsAt === null || w.resetsAt > now);
@@ -65,8 +66,8 @@ export function quotaScreens(api: NativeApi, alertFor: AlertFor) {
         const count = visible.length > 1 ? (at + 1) + "/" + visible.length : "";
         const info = [item.period, item.value].filter(Boolean).join(" ");
         rows.push({
-          label: label + "   " + (old ? "上次 " : "") + info,
-          detail: [count, item.note, !current.length ? "已重置，刷新查看" : item.reset].filter(Boolean).join(" · "),
+          label, value:(old ? copy.old : "") + info,
+          detail: [count, item.note, !current.length ? copy.reset : item.reset].filter(Boolean).join(" · "),
           pick: () => {
             if (!count) return page.go(settings(provider));
             chosen.set(provider, data.windows.indexOf(visible[(at + 1) % visible.length]!));
@@ -75,10 +76,10 @@ export function quotaScreens(api: NativeApi, alertFor: AlertFor) {
         });
       }
       if (warning) rows.push({ label: warning });
-      rows.push({ label: refreshing ? "刷新中…" : "刷新额度", detail: "点击多周期读数切换窗口",
+      rows.push({ label: refreshing ? copy.refreshing : copy.refresh, detail: copy.rotate,
         ...(!refreshing && { pick: () => page.replace(overview(true, only)) }) });
-      rows.push({ label: "来源与提醒", detail: "排列顺序、接入与告急提醒", pick: () => page.go(providers) });
-      page.show(only ? usageProviderLabel[only] : "剩余额度", rows);
+      rows.push({ label: copy.sources, detail: copy.sourcesHint, pick: () => page.go(providers) });
+      page.show(only ? usageProviderLabel[only] : copy.remaining, rows);
       clearTimeout(timer);
       if (Number.isFinite(next)) timer = setTimeout(render, Math.min(2_147_483_647, next - now + 20));
     }
@@ -99,12 +100,12 @@ export function quotaScreens(api: NativeApi, alertFor: AlertFor) {
     return response.providers;
   };
   const providers: Screen = async page => {
-    if (!await authorized(page, "来源与提醒")) return;
+    if (!await authorized(page, copy.sources)) return;
     const configs = await list(page.signal);
-    page.show("来源与提醒", order().map(provider => ({
+    page.show(copy.sources, order().map(provider => ({
       label: usageProviderLabel[provider],
-      detail: [isApiUsageProvider(provider) ? (configs.some(c => c.provider === provider && c.configured) ? "已配置" : "添加密钥") :
-        provider === "claude-code" ? "终端状态栏" : "本机 CLI", alertFor(provider).isEnabled() ? "告急时提醒" : ""].filter(Boolean).join(" · "),
+      detail: [isApiUsageProvider(provider) ? (configs.some(c => c.provider === provider && c.configured) ? copy.configured : copy.addKey) :
+        provider === "claude-code" ? copy.statusLine : copy.cli, alertFor(provider).isEnabled() ? copy.alert : ""].filter(Boolean).join(" · "),
       pick: () => page.go(settings(provider)),
     })));
   };
@@ -114,10 +115,10 @@ export function quotaScreens(api: NativeApi, alertFor: AlertFor) {
     const position = order().indexOf(provider);
     const alarm = alertFor(provider);
     const rows: Row[] = [];
-    if (isApiUsageProvider(provider)) page.show(title, [{ label: "读取配置…" }]);
+    if (isApiUsageProvider(provider)) page.show(title, [{ label: copy.loading }]);
     const config = isApiUsageProvider(provider) ? (await list(page.signal)).find(item => item.provider === provider) : undefined;
     if (!isApiUsageProvider(provider) || config?.configured) {
-      rows.push({ label: "告急时提醒   " + (alarm.isEnabled() ? "开" : "关"), detail: "剩余不超过 10% 时提醒", pick: () => {
+      rows.push({ label:copy.alert, value:(alarm.isEnabled() ? copy.on : copy.off), detail: copy.threshold, pick: () => {
         alarm.setEnabled(!alarm.isEnabled());
         page.reload();
       } });
@@ -125,22 +126,22 @@ export function quotaScreens(api: NativeApi, alertFor: AlertFor) {
     if (isApiUsageProvider(provider)) {
       const path = "/v1/usage/" + provider + "/config";
       const edit = (balance: boolean): Screen => field => {
-        const show = (detail = balance ? "留空取消目标" : "仅在这台电脑保存"): void => field.show(balance ? "目标余额" : "输入 API 密钥", [
-          { label: "保存", detail, pick: async input => {
+        const show = (detail: string = balance ? copy.removeTarget : copy.localOnly): void => field.show(balance ? copy.target : copy.inputKey, [
+          { label: copy.save, detail, pick: async input => {
             const text = input.trim();
             if (balance && text && !(Number(text) > 0 && Number(text) <= 1_000_000)) return show(t.usageConfigInvalidTarget);
             if (!balance && !/^[\x21-\x7e]{8,512}$/.test(text)) return show(t.usageConfigInvalidKey);
             await api.exchange("PUT", path, balance ? {targetBalance: text ? Number(text) : null} : {apiKey:text});
             field.back();
           } },
-        ], { max: balance ? 18 : 512, hint: balance ? "请输入目标余额" : "粘贴 API 密钥", secret: !balance });
+        ], { max: balance ? 18 : 512, hint: balance ? copy.inputTarget : copy.pasteKey, secret: !balance });
         show();
       };
-      rows.push({ label: config?.configured ? "更新密钥" : "添加密钥", detail: "仅用于查询官方额度", pick: () => page.go(edit(false)) });
+      rows.push({ label: config?.configured ? copy.updateKey : copy.addKey, detail: copy.keyHint, pick: () => page.go(edit(false)) });
       if (config?.configured) {
         if (provider === "kimi-code" || provider === "glm") {
-          rows.push({ label: "区域   " + t.usageRegions[config.region ?? "auto"], pick: () => page.go(field => {
-            field.show("查询区域", (["auto","cn","global"] as const).map(region => ({
+          rows.push({ label:copy.region, value:t.usageRegions[config.region ?? "auto"] ?? copy.missing, pick: () => page.go(field => {
+            field.show(copy.chooseRegion, (["auto","cn","global"] as const).map(region => ({
               label: t.usageRegions[region] ?? region, pick: async () => {
                 await api.exchange("PUT", path, {region});
                 field.back();
@@ -148,27 +149,27 @@ export function quotaScreens(api: NativeApi, alertFor: AlertFor) {
             })));
           }) });
         }
-        if (provider === "deepseek") rows.push({ label: "目标余额   " + (config.targetBalance ?? "未设置"), pick: () => page.go(edit(true)) });
-        rows.push({ label: "移除密钥", pick: () => page.go(confirm("移除 " + title, "从本机删除配置，并关闭告急提醒", async field => {
+        if (provider === "deepseek") rows.push({ label:copy.target, value:String(config.targetBalance ?? copy.missing), pick: () => page.go(edit(true)) });
+        rows.push({ label: copy.removeKey, pick: () => page.go(confirm(copy.remove + title, copy.removeHint, async field => {
           await api.exchange("DELETE", path);
           alarm.setEnabled(false);
           field.back();
         })) });
       }
     } else if (provider === "claude-code") {
-      rows.push({ label: "复制接入命令", detail: "只从 Claude 终端状态栏接收用量", pick: async () => {
+      rows.push({ label: copy.copyCommand, detail: copy.claudeHint, pick: async () => {
         await api.system("claudeUsage");
-        page.go(done => done.show("命令已复制", [{label:"请在终端确认执行", detail:"重新启动 Claude Code 后等待上报",pick:done.back}]));
+        page.go(done => done.show(copy.copied, [{label:copy.run, detail:copy.restart,pick:done.back}]));
       } });
     } else {
-      rows.push({ label: "本机 " + (provider === "codex" ? "Codex" : "agy") + " CLI", detail: "在终端登录后回到用量页刷新" });
+      rows.push({ label: copy.local + (provider === "codex" ? "Codex" : "agy") + " CLI", detail: copy.login });
     }
     const move = (direction:"up"|"down") => {
       saveUsageOrder(moveUsageProvider(order(), provider, direction), api.storage);
       page.reload();
     };
-    if (position > 0) rows.push({ label: "上移一位", pick: () => move("up") });
-    if (position < order().length - 1) rows.push({ label: "下移一位", pick: () => move("down") });
+    if (position > 0) rows.push({ label: copy.up, pick: () => move("up") });
+    if (position < order().length - 1) rows.push({ label: copy.down, pick: () => move("down") });
     page.show(title, rows);
   };
   return { usage: overview(false), providers, single: (provider: UsageProvider) => overview(false,provider) };

@@ -1,6 +1,9 @@
+import { menuText as copy } from "./text.js";
 /** Windows 原生菜单。回调始终留在当前进程，绘图端只得到纯文本和当前页的行号。 */
 export interface Row {
   label: string;
+  /** 右侧独立的读数或开关值，外部正文不能通过空格伪造。 */
+  value?: string;
   detail?: string;
   presented?: () => void;
   pick?: (input: string) => void | Promise<void>;
@@ -23,9 +26,9 @@ export function plain(value: unknown, max = 120): string {
   return typeof value === "string" ? Array.from(value.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ").trim()).slice(0, max).join("") : "";
 }
 
-const failed: Screen = page => page.show("操作未完成", [
-  { label: "请检查本机连接和授权", detail: "返回后重试，已保存的设置仍会保留" },
-  { label: "返回", pick: page.back },
+const failed: Screen = page => page.show(copy.failure, [
+  { label: copy.checkAccess, detail: copy.retryHint },
+  { label: copy.back, pick: page.back },
 ]);
 
 export class NativeMenu {
@@ -102,8 +105,9 @@ export class NativeMenu {
         this.send({
           kind: "page", rev: ++this.rev, title: plain(title, 48), back: this.stack.length > 1,
           ...(refreshing && { keepPage: true }),
-          rows: this.rows.map(({ label, detail, pick }) => ({
-            label: plain(label), detail: plain(detail, 200), enabled: !!pick,
+          rows: this.rows.map(({ label, value, detail, pick }) => ({
+            label: plain(label) + (value ? "\t" + plain(value, 64) : ""),
+            detail: plain(detail, 200), enabled: !!pick,
           })),
           ...(edit && { edit: { hint: plain(edit.hint, 64), max: edit.max, secret: !!edit.secret } }),
         });
@@ -126,7 +130,22 @@ export class NativeMenu {
 
 export function confirm(title: string, detail: string, submit: (page: Page) => Promise<void>): Screen {
   return page => page.show(title, [
-    { label: "确认操作", detail, pick: () => submit(page) },
-    { label: "取消", pick: page.back },
+    { label: copy.confirm, detail, pick: () => submit(page) },
+    { label: copy.cancel, pick: page.back },
   ]);
+}
+
+// 限制单个页面消息的大小，屏内翻页由 Win32 按可用高度处理。
+export function showGroup<T>(page: Page, title: string, items: readonly T[], row: (item: T) => Row, empty: Row, footer?: Row) {
+  const size = 20;
+  function render(offset: number) {
+    const rows = items.slice(offset, offset + size).map(row);
+    if (!rows.length) rows.push(empty);
+    if (offset > 0) rows.push({ label: copy.previous, pick: () => render(offset - size) });
+    if (offset + size < items.length) rows.push({ label: copy.next, pick: () => render(offset + size) });
+    if (footer) rows.push(footer);
+    const group = items.length > size ? " · " + (offset + 1) + "–" + Math.min(items.length, offset + size) : "";
+    page.show(title + group, rows);
+  }
+  render(0);
 }

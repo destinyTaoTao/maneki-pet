@@ -26,6 +26,7 @@ pub const ROAM_ON: &str = "自由漫游   ·   开";
 pub const ROAM_OFF: &str = "自由漫游   ·   关";
 pub const EXIT: &str = "退出预览";
 pub const BACK: &str = "返回";
+pub const ON: &str = "开";
 pub const CLOSE: &str = "×";
 pub const REFRESH: &str = "刷新";
 pub const REFRESHING: &str = "刷新中…";

@@ -1,5 +1,33 @@
 import { it, expect, vi } from "vitest";
-import { NativeMenu } from "../src/native/menu.ts";
+import { NativeMenu, showGroup } from "../src/native/menu.ts";
+
+it("超过 20 项的记录与授权按组展示，保留操作和尾页剩余项", async () => {
+  const out = [];
+  const menu = new NativeMenu(value => out.push(value), () => {});
+  const items = Array.from({ length: 41 }, (_, i) => "记录 " + (i + 1));
+  menu.open(page => showGroup(page,"提醒",items,label=>({label}),{label:"空"},{label:"刷新"}));
+  const labels = () => out.at(-1).rows.map(r=>r.label);
+  const pick = label => menu.choose(out.at(-1).rev,labels().indexOf(label));
+  expect(labels()).toEqual([...items.slice(0,20),"下一组","刷新"]);
+  await pick("下一组");
+  expect(labels()).toEqual([...items.slice(20,40),"上一组","下一组","刷新"]);
+  await pick("下一组");
+  expect(labels()).toEqual(["记录 41","上一组","刷新"]);
+  await pick("上一组");
+  expect(labels()[0]).toBe("记录 21");
+});
+
+it("外部空格和制表符不能把项目名画成右侧读数", () => {
+  const out = [];
+  const menu = new NativeMenu(value => out.push(value), () => {});
+  menu.open(page => page.show("测试",[
+    { label:"项目   10%\t20%" },
+    { label:"Codex", value:"5h 30%" },
+  ]));
+  const [project, usage] = out.at(-1).rows;
+  expect(project.label).toBe("项目   10% 20%");
+  expect(usage.label).toBe("Codex\t5h 30%");
+});
 
 it("原生按钮只执行当前可见页的动作，关闭后拒绝迟到页面和重复提交", async () => {
   const out = [];
