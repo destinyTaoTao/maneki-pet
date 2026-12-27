@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)] [int] $DesktopId,
     [Parameter(Mandatory)] [int] $RuntimeId,
     [Parameter(Mandatory)] [string] $OutputFile,
-    [ValidateRange(10,90000)] [int] $Seconds = 86400,
+    # 首次采样会包含回调预热。给三套计时各留出余量，验收仍要求均满 24 小时。
+    [ValidateRange(10,90000)] [int] $Seconds = 86520,
     [ValidateRange(5,60)] [int] $Interval = 30
 )
 $ErrorActionPreference = 'Stop'
