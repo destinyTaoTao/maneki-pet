@@ -32,12 +32,15 @@ Maneki（小招）是 Windows 上的多 Agent 桌宠。右键小招就能看任�
 
 ```powershell
 node apps/desktop/scripts/prepare-native.mjs
+node packages/runtime/scripts/build-native-usage.mjs
 cargo build --locked --release --manifest-path apps/desktop/native/Cargo.toml
 Copy-Item -LiteralPath apps/desktop/native/target/release/maneki-native.exe -Destination apps/desktop/native/target/
 .\apps\desktop\native\target\maneki-native.exe
 ```
 
-轻点角色触发动作，按住拖动。右键可切换形象、点播动作、开启自由漫游或退出预览。也可用 `--character momo-monkey`、`--character taro-dragon` 和 `--roam` 指定初始状态。预览不会替换日用版的托盘、快捷键或开机启动项。
+轻点角色触发动作，按住拖动。右键可查看用量、切换形象、点播动作、开启自由漫游或退出预览。也可用 `--character momo-monkey`、`--character taro-dragon` 和 `--roam` 指定初始状态。预览不会替换日用版的托盘、快捷键或开机启动项。
+
+用量读取程序沿用安装版的 Node 24.12.0 x64 构建要求，运行时通过已有配对连接到日用版的 Runtime。预览不创建配对。带 ⇄ 的行可以点击轮换。
 
 ## 从源码启动
 

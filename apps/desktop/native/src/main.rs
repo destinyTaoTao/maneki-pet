@@ -3,6 +3,7 @@
 mod menu;
 mod motion;
 mod player;
+mod usage;
 mod viewer;
 mod win;
 

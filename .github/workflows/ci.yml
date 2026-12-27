@@ -44,4 +44,5 @@ jobs:
         shell: pwsh
         run: |
           node apps/desktop/scripts/prepare-native.mjs &&
+          node packages/runtime/scripts/build-native-usage.mjs &&
           cargo test --release --locked --manifest-path apps/desktop/native/Cargo.toml

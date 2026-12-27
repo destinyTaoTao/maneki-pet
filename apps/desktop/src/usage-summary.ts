@@ -1,8 +1,6 @@
 import {
-  antigravityPeriodText,
   apiUsageProviders,
   localUsageProviders,
-  openRouterSpendLabel,
   type AgentUsageWindow,
   usageProviderLabel,
   usageProviders,
@@ -13,14 +11,16 @@ import {
 import { AssistantClientError, type PairedClient } from "./assistant-client.js";
 import { assistantText as t } from "./assistant-text.js";
 import { button, el } from "./panel-elements.js";
-import { displayWindowLabel, hasQuotaRatio, needsRefresh, quotaWindows, reporterState, staleAfterMs } from "./usage-card.js";
-import { openRouterRecovery, usageLevel } from "./usage-alerts.js";
+import { needsRefresh, reporterState, usageSummary } from "./usage-model.js";
+import { openRouterRecovery } from "./usage-alerts.js";
 import {
   moveUsageProvider,
   normalizeUsageOrder,
   reorderUsageProvider,
   type UsageOrderPreference,
 } from "./usage-order.js";
+
+export { usageSummary } from "./usage-model.js";
 
 interface SummaryDeps {
   access(): Promise<string>;
@@ -35,74 +35,6 @@ interface SummaryDeps {
   order?: UsageOrderPreference;
   back(): void;
   details(provider?: UsageProvider): void;
-}
-
-function time(stamp: number, now: number) {
-  const date = new Date(stamp);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const local = pad(date.getHours()) + ":" + pad(date.getMinutes());
-  return date.toDateString() === new Date(now).toDateString() ? local :
-    (date.getMonth() + 1) + "/" + date.getDate() + " " + local;
-}
-
-function period(window: AgentUsageWindow, provider?: UsageProvider) {
-  const { durationMinutes: minutes, label } = window;
-  if (provider === "deepseek") return t.briefAvailable;
-  if (provider === "openrouter" && label === openRouterSpendLabel) return t.briefSpent;
-  if (minutes === 1_440) return t.briefDay;
-  if (minutes === 10_080) return t.briefWeek;
-  if (minutes === 43_200) return t.briefMonth;
-  if (minutes === null) return label ? "" : t.briefUnknown;
-  if (minutes % 1440 === 0) return `${minutes / 1440}d`;
-  if (minutes % 60 === 0) return `${minutes / 60}h`;
-  return `${minutes}m`;
-}
-
-function summaryNote({ label, durationMinutes }: AgentUsageWindow, provider?: UsageProvider) {
-  if (!label || provider === "deepseek" || provider === "openrouter") return "";
-  if (provider !== "antigravity") return label;
-  const period = antigravityPeriodText(durationMinutes);
-  if (!period) return label;
-  const suffix = " · " + period;
-  return label.endsWith(suffix) && label.length > suffix.length ? label.slice(0, -suffix.length) : label;
-}
-
-/** 默认最小余量，手动轮换只在当前读数内有效。窗口重置后从剩余的可用窗口重新选择。 */
-export function usageSummary(view: AgentUsageView, now: number, chosen?: AgentUsageWindow, provider?: UsageProvider) {
-  const data = view.snapshot;
-  const { available, tightest } = quotaWindows(view, now, provider);
-  if (!data || !tightest) return;
-  const selected = chosen && available.includes(chosen) ? chosen : tightest;
-  const index = available.indexOf(selected);
-  const validUntil = data.observedAt + staleAfterMs;
-  const previous = view.status !== "ready" || data.observedAt > now || now >= validUntil ||
-    (selected.resetsAt !== null && selected.resetsAt <= now);
-  const ratio = hasQuotaRatio(view, selected, provider);
-  const remaining = Math.round(1000 - selected.usedPercent * 10) / 10;
-  const label = displayWindowLabel(selected);
-  const reset = selected.resetsAt === null
-    ? (selected.detail ?? t.usageResetUnknown)
-    : selected.resetsAt <= now ? t.briefResetPassed : t.usageReset(time(selected.resetsAt, now));
-  const amountText = selected.valueText ?? t.usageRemaining(remaining + "%");
-  // 旧读数也要在下一次重置时重新选择。已过期的窗口不能再次触发立即检查。
-  let expires = previous ? Infinity : validUntil;
-  for (const { resetsAt } of available) {
-    if (resetsAt !== null && resetsAt > now) expires = Math.min(expires, resetsAt);
-  }
-  return {
-    amount: (previous ? t.briefOld : "") + label + " · " + amountText,
-    when: t.usageUpdated(time(data.observedAt, now)) + " · " + reset,
-    value: selected.valueText ?? remaining + "%",
-    period: period(selected, provider),
-    note: summaryNote(selected, provider),
-    reset,
-    position: index + 1,
-    count: available.length,
-    next: available.length > 1 ? available[(index + 1) % available.length] : undefined,
-    remainingPercent: ratio ? Math.max(0, Math.min(100, remaining)) : undefined,
-    state: previous ? "old" : ratio && usageLevel(view, selected.usedPercent) === "low" ? "low" : "current",
-    expires: Number.isFinite(expires) ? expires : undefined,
-  };
 }
 
 /** 各来源独立显示，打开才读取，慢来源不阻塞其他行。 */

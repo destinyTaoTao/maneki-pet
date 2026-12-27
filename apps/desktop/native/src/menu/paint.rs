@@ -48,6 +48,10 @@ unsafe fn text(
     color: u32,
     align: DRAW_TEXT_FORMAT,
 ) {
+    // USER32 即使收到 0 长度也可能读取首字符。空字段不把空 Vec 的悬空指针交给 DrawTextW。
+    if title.is_empty() || bounds.right <= bounds.left || bounds.bottom <= bounds.top {
+        return;
+    }
     let font = CreateFontW(
         -height,
         0,
@@ -71,9 +75,11 @@ unsafe fn text(
     let _ = SetBkMode(dc, TRANSPARENT);
     let _ = SetTextColor(dc, rgb(color));
     let mut bytes: Vec<_> = title.encode_utf16().collect();
+    let len = bytes.len();
+    bytes.push(0);
     DrawTextW(
         dc,
-        &mut bytes,
+        &mut bytes[..len],
         &mut bounds,
         DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS | align,
     );
@@ -139,6 +145,39 @@ pub(super) unsafe fn button(hwnd: HWND, item: &DRAWITEMSTRUCT) {
     let border = if focus { 0x879ce1 } else { fill };
     let _ = FillRect(dc, &r, HBRUSH(GetStockObject(WHITE_BRUSH).0));
     rounded(dc, r, px(10), fill, border);
+    if id >= super::FIRST_ROW {
+        let title = label(item.hwndItem);
+        let mut lines = title.split('\n');
+        let name = lines.next().unwrap_or_default();
+        let amount = lines.next().unwrap_or_default();
+        let note = lines.next().unwrap_or_default();
+        let when = lines.next().unwrap_or_default();
+        let line = |y, h| RECT {
+            left: px(11),
+            right: r.right - px(11),
+            top: px(y),
+            bottom: px(y + h),
+        };
+        let mut head = line(6, 22);
+        let mut value = head;
+        if !amount.is_empty() {
+            head.right -= px(89);
+            value.left = head.right + px(2);
+        }
+        text(dc, head, name, px(13), 700, INK, DT_LEFT);
+        text(dc, value, amount, px(13), 700, ACCENT, DT_RIGHT);
+        text(
+            dc,
+            line(if when.is_empty() { 34 } else { 27 }, 19),
+            note,
+            px(12),
+            400,
+            MUTED,
+            DT_LEFT,
+        );
+        text(dc, line(46, 19), when, px(11), 400, MUTED, DT_LEFT);
+        return;
+    }
     let color = if flat { MUTED } else { ACCENT };
     let size = if id == CLOSE {
         19
@@ -156,4 +195,23 @@ pub(super) unsafe fn button(hwnd: HWND, item: &DRAWITEMSTRUCT) {
         color,
         DT_CENTER,
     );
+}
+
+#[test]
+fn draw_loading_and_unauthorized_rows_without_an_amount_or_reset_time() {
+    // 在真实用户界面使用的内存 DC 上覆盖空金额和空重置时间。
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        assert!(!dc.is_invalid());
+        let line = RECT {
+            left: 0,
+            right: 248,
+            top: 0,
+            bottom: 22,
+        };
+        for title in ["Claude Code", "", "尚未授权", "", "读取中…"] {
+            text(dc, line, title, 12, 400, INK, DT_LEFT);
+        }
+        assert!(DeleteDC(dc).as_bool());
+    }
 }

@@ -1,10 +1,7 @@
 import {
-  CLAUDE_CODE_USAGE_CLIENT,
   isApiUsageProvider,
-  openRouterSpendLabel,
   usageProviderLabel,
   type AgentUsageView,
-  type AgentUsageWindow,
   type ApiUsageProvider,
   type UsageProvider,
   type UsageProviderConfigSummary,
@@ -13,29 +10,11 @@ import {
 import type { PairedClient } from "./assistant-client.js";
 import { assistantText as t } from "./assistant-text.js";
 import { openRouterRecovery, usageLevel, type UsageNotice } from "./usage-alerts.js";
+import { displayWindowLabel, hasQuotaRatio, needsRefresh, quotaWindows, reporterState, staleAfterMs } from "./usage-model.js";
+export { displayWindowLabel, hasQuotaRatio, needsRefresh, quotaWindows, reporterState, staleAfterMs, windowLabel } from "./usage-model.js";
 
-export const staleAfterMs = 5 * 60_000;
-
-export function needsRefresh(data: AgentUsageView) {
-  const now = Date.now();
-  const sample = data.snapshot;
-  return !sample?.windows.length || data.status !== "ready" || sample.observedAt > now ||
-    now >= sample.observedAt + staleAfterMs ||
-    sample.windows.some(w => w.resetsAt !== null && sample.observedAt < w.resetsAt && w.resetsAt <= now);
-}
 const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
 const percent = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 1 });
-
-export function windowLabel(minutes: number | null, index?: number): string {
-  if (minutes === null) return index === undefined ? t.usageGenericWindow : t.usageWindow(index + 1);
-  if (minutes % 1440 === 0) return t.usageDays(minutes / 1440);
-  if (minutes % 60 === 0) return t.usageHours(minutes / 60);
-  return t.usageMinutes(minutes);
-}
-
-export function displayWindowLabel(window: Pick<AgentUsageWindow, "durationMinutes" | "label">, index?: number): string {
-  return window.label || windowLabel(window.durationMinutes, index);
-}
 
 function formatResetCountdown(resetsAt: number, now: number): string {
   const diffMs = resetsAt - now;
@@ -79,29 +58,8 @@ export interface ApiProviderConfigHandlers {
   onConfigChanged?(summary: UsageProviderConfigSummary): void;
 }
 
-export function reporterState(clients: PairedClient[]): "waiting" | "revoked" | "missing" {
-  const reporters = clients.filter(client => client.name === CLAUDE_CODE_USAGE_CLIENT && client.scopes.includes("observe"));
-  if (reporters.some(client => !client.revokedAt)) return "waiting";
-  return reporters.length ? "revoked" : "missing";
-}
-
 function reporterHint(clients: PairedClient[]): string {
   return { waiting: t.claudeUsageWaiting, revoked: t.claudeUsageRevoked, missing: t.claudeUsageMissing }[reporterState(clients)];
-}
-
-export function hasQuotaRatio(view: AgentUsageView, window: AgentUsageWindow, provider?: UsageProvider) {
-  if (provider === "deepseek" || view.balanceTargetConfigured === false) return view.balanceTargetConfigured === true;
-  return provider !== "openrouter" || window.label !== openRouterSpendLabel;
-}
-
-/** 仅当全部已重置时回看历史。不同币种的余额和不限额消费都没有可比较的剩余比例。 */
-export function quotaWindows(view: AgentUsageView, now: number, provider?: UsageProvider) {
-  const all = view.snapshot?.windows ?? [];
-  const live = all.filter(w => w.resetsAt === null || w.resetsAt > now);
-  const available = live.length ? live : all;
-  const comparable = available.filter(w => hasQuotaRatio(view, w, provider));
-  const tightest = comparable.length ? comparable.reduce((a, b) => a.usedPercent >= b.usedPercent ? a : b) : available[0];
-  return { available, tightest };
 }
 
 export function createUsageCard(

@@ -1,5 +1,6 @@
 //! 原生临时菜单。标准按钮保留键盘、读屏名称和点击语义，外观由父窗统一绘制。
 mod paint;
+use crate::usage::{Usage, PAGE_SIZE};
 use crate::{player::CHARACTERS, win};
 use std::sync::OnceLock;
 use windows::core::{w, Result, HSTRING};
@@ -17,6 +18,12 @@ const ROAM: usize = 3;
 const QUIT: usize = 4;
 const LOOK: usize = 5;
 const SHOW: usize = 6;
+const USAGE: usize = 7;
+const REFRESH: usize = 8;
+const MORE: usize = 9;
+const FIRST_ROW: usize = 30;
+const LOOK_LABEL: &str = "换个伙伴";
+const SHOW_LABEL: &str = "互动动作";
 const FIRST_LOOK: usize = 10;
 const FIRST_SHOW: usize = 20;
 const NAMES: [&str; 3] = ["星夜小招", "桃桃猴", "青团龙"];
@@ -34,6 +41,7 @@ enum Page {
     Home,
     Looks,
     Moves,
+    Usage,
 }
 
 pub enum Action {
@@ -77,6 +85,7 @@ pub struct Menu {
     character: usize,
     roaming: bool,
     hover: HWND,
+    usage: Option<Usage>,
 }
 
 fn scale(n: i32, dpi: i32) -> i32 {
@@ -129,6 +138,7 @@ impl Menu {
             character,
             roaming,
             hover: HWND::default(),
+            usage: None,
         };
         menu.layout(Page::Home)?;
         unsafe {
@@ -184,12 +194,16 @@ impl Menu {
     }
 
     fn layout(&mut self, page: Page) -> Result<()> {
+        if page != Page::Usage {
+            self.usage = None;
+        }
         self.page = page;
         self.hover = HWND::default();
         let (title, height) = match page {
             Page::Home => (NAMES[self.character], 188),
-            Page::Looks => ("换个伙伴", 200),
-            Page::Moves => ("互动动作", 200),
+            Page::Looks => (LOOK_LABEL, 200),
+            Page::Moves => (SHOW_LABEL, 200),
+            Page::Usage => ("剩余额度", 332),
         };
         let rect = win::rect(self.pet)?;
         let center = crate::motion::Point {
@@ -230,6 +244,7 @@ impl Menu {
         }
         match page {
             Page::Home => {
+                self.add(USAGE, "查看用量", 14, 50, 120, 38)?;
                 self.add(
                     ROAM,
                     if self.roaming {
@@ -237,14 +252,22 @@ impl Menu {
                     } else {
                         "自由漫游   ·   关"
                     },
-                    14,
+                    142,
                     50,
-                    248,
+                    120,
                     38,
                 )?;
-                self.add(LOOK, "换个伙伴", 14, 96, 120, 38)?;
-                self.add(SHOW, "互动动作", 142, 96, 120, 38)?;
+                self.add(LOOK, LOOK_LABEL, 14, 96, 120, 38)?;
+                self.add(SHOW, SHOW_LABEL, 142, 96, 120, 38)?;
                 self.add(QUIT, "退出预览", 14, 142, 248, 32)?;
+            }
+            Page::Usage => {
+                for i in 0..PAGE_SIZE {
+                    self.add(FIRST_ROW + i, "", 14, 50 + i as i32 * 78, 248, 72)?;
+                }
+                self.add(REFRESH, "刷新", 14, 284, 120, 34)?;
+                self.add(MORE, "更多来源", 142, 284, 120, 34)?;
+                self.sync_usage();
             }
             Page::Looks => {
                 for (i, label) in NAMES.iter().enumerate() {
@@ -293,6 +316,22 @@ impl Menu {
             QUIT => return Action::Quit,
             LOOK => Page::Looks,
             SHOW => Page::Moves,
+            USAGE => {
+                self.usage = Some(Usage::new(false));
+                Page::Usage
+            }
+            _ if self.page == Page::Usage => {
+                if let Some(usage) = &mut self.usage {
+                    match id {
+                        REFRESH if !usage.reading() => *usage = Usage::new(true),
+                        MORE if usage.more() => usage.next_page(),
+                        i if i >= FIRST_ROW => usage.cycle(i - FIRST_ROW),
+                        _ => (),
+                    }
+                    self.sync_usage();
+                }
+                return Action::Stay;
+            }
             _ if self.page == Page::Looks => return Action::Select(CHARACTERS[id - FIRST_LOOK]),
             _ if self.page == Page::Moves => return Action::Play(SHOWS[id - FIRST_SHOW].1),
             _ => return Action::Stay,
@@ -325,16 +364,23 @@ impl Menu {
                 VK_ESCAPE => notify(self.hwnd, win::MENU, BACK),
                 VK_RETURN => notify(self.hwnd, win::MENU, GetDlgCtrlID(msg.hwnd) as usize),
                 VK_TAB | VK_UP | VK_DOWN => {
-                    let count = self.controls.len();
-                    let current = self
+                    let controls: Vec<_> = self
                         .controls
+                        .iter()
+                        .filter(|(_, h)| IsWindowVisible(*h).as_bool())
+                        .collect();
+                    let count = controls.len();
+                    if count == 0 {
+                        return true;
+                    }
+                    let current = controls
                         .iter()
                         .position(|(_, h)| *h == msg.hwnd)
                         .unwrap_or_default();
                     let back =
                         code == VK_UP || (code == VK_TAB && GetKeyState(VK_SHIFT.0 as i32) < 0);
                     let next = (current + if back { count - 1 } else { 1 }) % count;
-                    let _ = SetFocus(Some(self.controls[next].1));
+                    let _ = SetFocus(Some(controls[next].1));
                 }
                 _ => return false,
             }
@@ -342,7 +388,56 @@ impl Menu {
         true
     }
 
-    pub fn update(&mut self) {}
+    fn sync_usage(&self) {
+        let Some(usage) = &self.usage else {
+            return;
+        };
+        for &(id, btn) in &self.controls {
+            let text = match id {
+                REFRESH => Some(
+                    if usage.reading() {
+                        "刷新中…"
+                    } else if usage.warning {
+                        "重试"
+                    } else {
+                        "刷新"
+                    }
+                    .to_string(),
+                ),
+                MORE => usage.more().then(|| "更多来源  ›".to_string()),
+                i if i >= FIRST_ROW => usage.label(i - FIRST_ROW),
+                _ => continue,
+            };
+            unsafe {
+                if id == REFRESH {
+                    let width = if usage.more() { 120 } else { 248 };
+                    let px = |n| scale(n, GetDpiForWindow(self.hwnd) as i32);
+                    let _ = SetWindowPos(
+                        btn,
+                        None,
+                        0,
+                        0,
+                        px(width),
+                        px(34),
+                        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                if let Some(title) = text {
+                    let _ = SetWindowTextW(btn, &HSTRING::from(title));
+                    let _ = ShowWindow(btn, SW_SHOWNOACTIVATE);
+                    let _ = InvalidateRect(Some(btn), None, false);
+                } else {
+                    let _ = ShowWindow(btn, SW_HIDE);
+                }
+            }
+        }
+    }
+
+    pub fn update(&mut self) {
+        if self.usage.as_mut().is_some_and(Usage::update) {
+            self.sync_usage();
+        }
+    }
 }
 
 impl Drop for Menu {
