@@ -107,6 +107,24 @@ it("告急点击先核对原气泡的时效，再打开该平台",async()=>{
  } finally {desktop.dispose();}
 });
 
+it("悬停时原位更新待答数，底部打开概览，不会误切宿主",async()=>{
+ const {desktop,last,event,api}=fixture();
+ try {
+  await desktop.connected({},false);
+  const first={waitingId:"one",host:"codex",projectName:"测试",summary:"查看",waitingCount:1};
+  event("observations.waiting",first);
+  const id=last("bubble").id;
+  await desktop.input({action:"reading",id,value:true});
+  event("observations.waiting",{...first,waitingId:"two",waitingCount:2});
+  expect(last("bubble")).toMatchObject({id,more:"另有 1 项待答",text:"查看"});
+  const normal=api.exchange.getMockImplementation();
+  api.exchange.mockImplementation(async(...args)=>args[1].includes("snapshot") ? {observations:[]} : normal(...args));
+  await desktop.input({action:"bubble",id,more:true});
+  await vi.waitFor(()=>expect(last("page")?.rows.some(r=>r.label.includes("全部进度"))).toBe(true));
+  expect(api.system).not.toHaveBeenCalled();
+ } finally {desktop.dispose();}
+});
+
 it("无效待答标识不能跳转其他会话，点击后也能收到下一条待答",async()=>{
  const {desktop,last,event,api}=fixture();
  try {

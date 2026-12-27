@@ -10,14 +10,58 @@ function open(locate = false) {
   const messages = [];
   const menu = new NativeMenu(item=>messages.push(item),()=>{});
   const view = ()=>messages.at(-1);
-  const screens = progressScreens(api,()=>{},()=>{},()=>0);
+  const presented = vi.fn();
+  const screens = progressScreens(api,()=>{},presented,()=>0);
   menu.open(locate ? screens.locate() : screens.progress);
   const pick = async label => {
     await vi.waitFor(()=>expect(view().rows.some(r=>r.label.includes(label))).toBe(true));
     await menu.choose(view().rev,view().rows.findIndex(r=>r.label.includes(label)));
   };
-  return { items, api, menu, pick, view };
+  return { items, api, menu, pick, view, presented, messages };
 }
+
+it("翻页只撤下真正显示的待答，过期回执和越界范围都无效，后台刷新不插入加载页", async () => {
+  const { items,menu,view,presented,messages } = open();
+  items[0].sessions = Array.from({length:8}, (_,i)=>({...session,sessionId:"item"+i,projectName:"项目"+i}));
+  await vi.waitFor(()=>expect(view().rows.length).toBeGreaterThan(8));
+  expect(presented).not.toHaveBeenCalled();
+  const {rev} = view();
+  menu.presented(rev, -1, 3);
+  menu.presented(rev, 0, 99);
+  menu.presented(rev-1, 0, 3);
+  expect(presented).not.toHaveBeenCalled();
+  menu.presented(rev, 5, 5);
+  expect(presented.mock.calls.flat(2).map(row=>row.sessionId).sort()).toEqual(
+    view().rows.slice(5,8).map(r=>r.label.replace(/.*项目/,"item")).sort());
+  const before = messages.length;
+  menu.refresh();
+  await vi.waitFor(()=>expect(view().rev).toBeGreaterThan(rev));
+  expect(messages).toHaveLength(before+1);
+  expect(view().keepPage).toBe(true);
+  presented.mockClear();
+  menu.presented(rev,0,2);
+  expect(presented).not.toHaveBeenCalled();
+});
+
+it("失败提醒须确认才按原版本重试，不能重试已接收的通知",async()=>{
+  const {api,pick,view,menu}=open();
+  const recent={id:"failed",version:4,status:"failed",remindAt:1,message:"检查通知"};
+  api.exchange.mockImplementation(async()=>({observations:[],reminders:[
+    recent,{...recent,id:"delivered",status:"accepted",message:"已送达"},
+  ]}));
+  await pick("提醒记录");
+  await pick("已送达");
+  expect(view().rows.some(row=>row.label==="重试提醒")).toBe(false);
+  menu.back();
+  await pick("检查通知");
+  await pick("重试提醒");
+  const updates=()=>api.exchange.mock.calls.filter(([method])=>method==="POST");
+  expect(updates()).toHaveLength(0);
+  await pick("确认操作");
+  expect(updates()).toEqual([["POST","/v1/assistant/mutations",{
+    action:"reminder.retry",requestId:expect.any(String),id:"failed",version:4,
+  },{}]]);
+});
 
 it("结束的会话不能直达，缺少选择标识时不能提交忽略",async()=>{
   const {items,pick,view}=open();

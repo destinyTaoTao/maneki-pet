@@ -28,6 +28,8 @@ pub struct Edit {
 #[derive(Deserialize)]
 pub struct Content {
     rev: u64,
+    #[serde(default, rename = "keepPage")]
+    keep_page: bool,
     title: String,
     back: bool,
     rows: Vec<Item>,
@@ -41,6 +43,10 @@ struct Slots {
     visible: usize,
 }
 impl Slots {
+    fn presented(self) -> Value {
+        json!({"action":"presented","rev":self.rev,"offset":self.offset,"count":self.visible})
+    }
+
     fn id(self, index: usize) -> usize {
         ROW + (self.rev % 1000) as usize * 64 + index
     }
@@ -155,6 +161,10 @@ impl Panel {
         self.ui.id()
     }
 
+    pub fn presented(&self) -> Value {
+        self.slots.presented()
+    }
+
     pub fn replace(&mut self, content: Content, character: &str) -> Result<()> {
         let focus = unsafe { GetFocus() };
         let index = self
@@ -163,7 +173,7 @@ impl Panel {
             .iter()
             .find(|(_, hwnd)| *hwnd == focus)
             .and_then(|(id, _)| self.slots.lookup(*id));
-        let same = self.content.title == content.title
+        let same = (content.keep_page || self.content.title == content.title)
             && self.content.edit.is_none()
             && content.edit.is_none();
         if !same {
@@ -446,6 +456,7 @@ impl Panel {
                 }
                 if previous != self.slots.offset {
                     self.layout(None)?;
+                    return Ok(Some(self.presented()));
                 }
                 Ok(None)
             }
@@ -511,6 +522,10 @@ mod tests {
             visible: 3,
         };
         let id = slots.id(6);
+        assert_eq!(
+            slots.presented(),
+            json!({"action":"presented","rev":41,"offset":5,"count":3})
+        );
         assert_eq!(slots.lookup(id), Some(6));
         assert_eq!(slots.lookup(slots.id(4)), None);
         assert_eq!(slots.lookup(slots.id(8)), None);

@@ -34,7 +34,8 @@ pub(crate) unsafe fn rounded(dc: HDC, bounds: RECT, radius: i32, fill: u32, line
 }
 
 pub(crate) unsafe fn label(hwnd: HWND) -> String {
-    let mut buffer = [0; 512];
+    // 标题、正文与底部按钮可能全部是双码元字符。
+    let mut buffer = [0; 768];
     let len = GetWindowTextW(hwnd, &mut buffer);
     String::from_utf16_lossy(&buffer[..len.max(0) as usize])
 }

@@ -381,13 +381,20 @@ pub fn run() {
                 #[cfg(windows)]
                 always_on_top,
             });
+            let tooltip = ui_text::TOOLTIP;
+            #[cfg(windows)]
+            let tooltip = if native_shell::trial() {
+                ui_text::TRIAL_TOOLTIP
+            } else {
+                tooltip
+            };
             TrayIconBuilder::new()
                 .icon(
                     app.default_window_icon()
                         .expect("window icon missing")
                         .clone(),
                 )
-                .tooltip(ui_text::TOOLTIP)
+                .tooltip(tooltip)
                 .menu(&menu)
                 .on_menu_event(move |app, event| {
                     #[cfg(windows)]

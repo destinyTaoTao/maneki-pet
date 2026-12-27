@@ -2,6 +2,7 @@
 export interface Row {
   label: string;
   detail?: string;
+  presented?: () => void;
   pick?: (input: string) => void | Promise<void>;
 }
 export interface Edit { hint: string; max: number; secret?: boolean }
@@ -9,6 +10,7 @@ export type Send = (value: Record<string, unknown>) => void;
 export type Screen = (page: Page) => void | Promise<void>;
 export interface Page {
   readonly signal: AbortSignal;
+  readonly refreshing: boolean;
   show(title: string, rows: Row[], edit?: Edit): void;
   go(screen: Screen): void;
   replace(screen: Screen): void;
@@ -39,6 +41,14 @@ export class NativeMenu {
   get visible() { return this.stack.length > 0; }
   get submitting() { return this.pending; }
   get screen() { return this.stack.at(-1); }
+  presented(rev: number, offset: number, count: number) {
+    if (!this.visible || rev !== this.rev || !Number.isInteger(offset) || !Number.isInteger(count)
+      || offset < 0 || count < 1 || count > 7 || offset + count > this.rows.length) return;
+    for (const row of this.rows.slice(offset, offset + count)) row.presented?.();
+  }
+  refresh() {
+    if (!this.pending && !this.edit) this.redraw(true);
+  }
   open(screen: Screen, parent?: Screen) {
     this.stack = parent ? [parent, screen] : [screen];
     this.redraw();
@@ -72,7 +82,7 @@ export class NativeMenu {
     this.redraw();
   }
 
-  redraw() {
+  redraw(refreshing = false) {
     const screen = this.screen;
     if (!screen) return;
     this.abort.abort();
@@ -81,15 +91,17 @@ export class NativeMenu {
     this.pending = false;
     this.rows = [];
     this.edit = undefined;
-    this.changed(true);
+    if (!refreshing) this.changed(true);
     const page: Page = {
       signal,
+      refreshing,
       show: (title, rows, edit) => {
         if (signal.aborted) return;
         this.rows = rows.slice(0, 64);
         this.edit = edit;
         this.send({
           kind: "page", rev: ++this.rev, title: plain(title, 48), back: this.stack.length > 1,
+          ...(refreshing && { keepPage: true }),
           rows: this.rows.map(({ label, detail, pick }) => ({
             label: plain(label), detail: plain(detail, 200), enabled: !!pick,
           })),

@@ -173,6 +173,9 @@ impl Viewer {
                             self.daily.send(json!({"action":"close"}));
                         }
                     }
+                    if let Some(panel) = self.daily.panel.as_ref() {
+                        self.daily.send(panel.presented());
+                    }
                 }
                 Command::Close => {
                     self.daily.panel = None;
@@ -182,8 +185,16 @@ impl Viewer {
                     id,
                     text,
                     heading,
+                    more,
                     compact,
                 } => {
+                    if !more.is_empty()
+                        && self.daily.bubble.as_ref().is_some_and(|bubble| {
+                            bubble.id == id && bubble.update_more(&more).is_ok()
+                        })
+                    {
+                        continue;
+                    }
                     self.daily.bubble = None;
                     if !text.is_empty() {
                         self.pause(now);
@@ -192,6 +203,7 @@ impl Viewer {
                             id,
                             &heading,
                             &text,
+                            &more,
                             self.daily.through(),
                             compact,
                         )
@@ -217,6 +229,7 @@ impl Viewer {
                         } else {
                             crate::text::STORAGE_UNAVAILABLE
                         },
+                        "",
                         self.daily.through(),
                         false,
                     )
@@ -243,7 +256,9 @@ impl Viewer {
         }
         if let Some(b) = &self.daily.bubble {
             if b.hwnd == msg.hwnd && (msg.message == WM_LBUTTONUP || msg.message == WM_RBUTTONUP) {
-                self.daily.send(json!({"action":"bubble","id":b.id}));
+                let y = (msg.lParam.0 >> 16) as i16 as i32;
+                self.daily
+                    .send(json!({"action":"bubble","id":b.id,"more":b.more_at(y)}));
                 self.daily.bubble = None;
                 return true;
             }

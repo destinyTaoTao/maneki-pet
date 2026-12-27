@@ -56,6 +56,8 @@ pub enum Command {
         text: String,
         heading: String,
         #[serde(default)]
+        more: String,
+        #[serde(default)]
         compact: bool,
     },
     Warning,

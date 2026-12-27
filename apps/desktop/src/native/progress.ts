@@ -30,7 +30,7 @@ export function progressScreens(api: NativeApi, connections: Screen, presented: 
     page.show("提醒详情", rows);
   };
   const history: Screen = async page => {
-    page.show("提醒记录", [{ label: "正在读取…" }]);
+    if (!page.refreshing) page.show("提醒记录", [{ label: "正在读取…" }]);
     await api.pair();
     const { reminders } = await assistant<AssistantSnapshot>(api, "/snapshot", undefined, page.signal);
     const items = [...reminders].sort((a,b) => Number(!!b.latestDelivery)-Number(!!a.latestDelivery) || b.remindAt-a.remindAt);
@@ -102,7 +102,7 @@ export function progressScreens(api: NativeApi, connections: Screen, presented: 
   }
 
   const list = (overview: boolean, requested?: SessionTarget, jump = false): Screen => async page => {
-    if (!jump) page.show("进度", [{label:"正在查看会话…"}]);
+    if (!jump && !page.refreshing) page.show("进度", [{label:"正在查看会话…"}]);
     const sources = await read(page.signal);
     if (page.signal.aborted) return;
     const selected = requested && findCurrentSession(sources,requested);
@@ -123,6 +123,7 @@ export function progressScreens(api: NativeApi, connections: Screen, presented: 
         label: observationHostLabel[host]+" · "+project+(identifier ? " "+identifier:""),
         detail: [heading,session.acknowledged ? "已看见" : sessionPhaseText[session.phase], session.summary].filter(Boolean).join(" · "),
         pick:() => page.go(details(row,board.rows)),
+        presented:() => presented([sessionTarget(row)]),
       });
     }
     if (overview) rows.push({ label: "全部进度（" + board.rows.length + "）", pick:() => page.replace(progress) });
@@ -134,7 +135,6 @@ export function progressScreens(api: NativeApi, connections: Screen, presented: 
     }
     rows.push({label:"提醒记录",pick:() => page.go(history)}, {label:"刷新进度",pick:page.reload});
     page.show("进度 · " + board.waiting + " 待答 · " + board.active + " 进行中",rows);
-    presented(visible.map(sessionTarget));
   };
   const progress: Screen = list(false);
   return {progress, overview:list(true), locate:(target?:SessionTarget)=>list(false,target,true), history};

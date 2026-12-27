@@ -6,12 +6,17 @@ pub struct Bubble {
     pub hwnd: HWND,
     pub id: u64,
     pub reading: bool,
+    more_top: Option<i32>,
 }
+
+const FOOTER: i32 = 30;
 
 unsafe fn layout(hwnd: HWND, dc: HDC, width: i32, draw: bool) -> i32 {
     let px = |n| scale(n, GetDpiForWindow(hwnd).max(96) as i32);
     let label = paint::label(hwnd);
     let (head, body) = label.split_once('\n').unwrap_or(("", &label));
+    let (body, more) = body.split_once('\n').unwrap_or((body, ""));
+    let footer = if more.is_empty() { 0 } else { px(FOOTER) };
     if GetWindowLongPtrW(hwnd, GWLP_USERDATA) != 0 {
         let height = px(32);
         if draw {
@@ -64,8 +69,24 @@ unsafe fn layout(hwnd: HWND, dc: HDC, width: i32, draw: bool) -> i32 {
             let _ = SetTextColor(dc, paint::rgb(0x242b46));
             let mut area = RECT::default();
             let _ = GetClientRect(hwnd, &mut area);
-            bounds.bottom = area.bottom - px(8);
+            bounds.bottom = area.bottom - px(8) - footer;
             DrawTextW(dc, &mut data, &mut bounds, flags | DT_END_ELLIPSIS);
+            if !more.is_empty() {
+                paint::text(
+                    dc,
+                    RECT {
+                        left: px(16),
+                        right: width - px(16),
+                        top: area.bottom - footer,
+                        bottom: area.bottom - px(7),
+                    },
+                    more,
+                    px(13),
+                    600,
+                    0x435bb4,
+                    DT_RIGHT,
+                );
+            }
             if !head.is_empty() {
                 paint::text(
                     dc,
@@ -88,7 +109,7 @@ unsafe fn layout(hwnd: HWND, dc: HDC, width: i32, draw: bool) -> i32 {
     }
     let _ = SelectObject(dc, before);
     let _ = DeleteObject(font.into());
-    bounds.bottom.clamp(top + px(19), top + px(162)) + px(12)
+    bounds.bottom.clamp(top + px(19), top + px(162)) + px(12) + footer
 }
 
 unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -117,11 +138,28 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
 }
 
 impl Bubble {
+    pub fn more_at(&self, y: i32) -> bool {
+        self.more_top.is_some_and(|top| y >= top)
+    }
+
+    // 同一待答仅变更计数，保留窗口和悬停计时。
+    pub fn update_more(&self, more: &str) -> Result<()> {
+        unsafe {
+            let label = paint::label(self.hwnd);
+            if let (Some(_), Some((text, _))) = (self.more_top, label.rsplit_once('\n')) {
+                SetWindowTextW(self.hwnd, &HSTRING::from(format!("{text}\n{more}")))?;
+                let _ = RedrawWindow(Some(self.hwnd), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
+            }
+            Ok(())
+        }
+    }
+
     pub fn open(
         pet: &win::Pet,
         id: u64,
         heading: &str,
         body: &str,
+        more: &str,
         through: bool,
         compact: bool,
     ) -> Result<Self> {
@@ -151,7 +189,7 @@ impl Bubble {
             if through {
                 ex |= WS_EX_TRANSPARENT | WS_EX_LAYERED;
             }
-            let label = HSTRING::from(format!("{heading}\n{body}"));
+            let label = HSTRING::from(format!("{heading}\n{body}\n{more}"));
             let hwnd = CreateWindowExW(
                 ex,
                 name,
@@ -166,10 +204,11 @@ impl Bubble {
                 Some(module),
                 None,
             )?;
-            let result = Self {
+            let mut result = Self {
                 hwnd,
                 id,
                 reading: false,
+                more_top: None,
             };
             if through {
                 SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
@@ -185,6 +224,9 @@ impl Bubble {
             };
             let height = layout(hwnd, dc, width, false);
             ReleaseDC(Some(hwnd), dc);
+            if !more.is_empty() {
+                result.more_top = Some(height - scale(FOOTER, dpi));
+            }
             panel::place(hwnd, rect, work, width, height, dpi, 16)?;
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_UPDATENOW);

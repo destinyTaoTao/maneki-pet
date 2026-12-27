@@ -85,6 +85,12 @@ export function createDesktop(api: NativeApi) {
   function play(clip: string, auto = false) {
     if (actions.some(id=>id===clip)) send({kind:"play",clip,auto});
   }
+  function sendBubble(value: BubbleValue | null) {
+    send({kind:"bubble",id:bubbleId,text:plain(value?.text,220),
+      heading:plain(value?.waiting?.source || (value?.usage ? "额度提醒" : value?.mode==="important" ? "提醒" : ""),72),
+      more:plain(value?.waiting?.others?.label,48),
+      interactive:!!value?.waiting || !!value?.openUsage || value?.mode==="important"});
+  }
   const bubble = new CompanionBubble({
     render(value) {
       const wasReading = current?.waiting;
@@ -95,9 +101,8 @@ export function createDesktop(api: NativeApi) {
       if (wasReading && !value?.waiting) queueMicrotask(() => {
         if (!closed && !current?.waiting) waiting.setReading(false);
       });
-      send({kind:"bubble",id:++bubbleId,text:plain(value?.text,220),
-        heading:plain(value?.waiting?.source || (value?.usage ? "额度提醒" : value?.mode==="important" ? "提醒" : ""),72),
-        interactive:!!value?.waiting || !!value?.openUsage || value?.mode==="important"});
+      bubbleId++;
+      sendBubble(value);
       sync();
     },
     playAction(clip) { if (!presence.reduced && !presence.moving && expression === "idle") play(clip); },
@@ -122,18 +127,23 @@ export function createDesktop(api: NativeApi) {
     dance:()=>play("dance",true),stop:()=>send({kind:"stopAutomatic"}),
   });
 
+  const overviewLabel = (count:number) => count > 1 ? uiText.otherWaiting(count-1) : uiText.overview;
   const waiting = new WaitingNotices((event,count) => {
     if (!available() || count < 1) return false;
     const {host,projectName,summary} = event.payload;
     if (!observationHosts.includes(host as ObservationHost) || typeof projectName!=="string") return false;
     const target = waitingTarget(event.payload);
-    return bubble.showWaiting(event.eventId,plain(summary) || "正在等你回应",{
+    return bubble.showWaiting(event.eventId,plain(summary) || uiText.waitingFallback(projectName),{
       source:observationHostLabel[host as ObservationHost]+" · "+projectName,
-      label:"查看进度", activate:()=>target
+      label:uiText.viewWaiting, activate:()=>target
         ? menu.open(progress.locate(target),progress.progress) : menu.open(progress.progress,home),
-      others: {label:"查看全部",activate:()=>menu.open(progress.progress,home)},
+      others: {label:overviewLabel(count),activate:()=>menu.open(progress.overview,home)},
     });
-  },id=>bubble.dismiss(id));
+  },id=>bubble.dismiss(id),count=>{
+    if (!current?.waiting?.others) return;
+    current.waiting.others.label = overviewLabel(count);
+    sendBubble(current);
+  });
 
   const alerts = new Map<UsageProvider,UsageAlerts>();
   for (const provider of usageProviders) {
@@ -304,12 +314,12 @@ export function createDesktop(api: NativeApi) {
         observations++;
         clearTimeout(pending);
         pending=setTimeout(()=>{
-          if (menu.screen===progress.progress || menu.screen===progress.overview) menu.redraw();
+          if (menu.screen===progress.progress || menu.screen===progress.overview) menu.refresh();
         },250);
         break;
       case "assistant.changed":
         if (paired && payload.routine===true) void refreshDaily();
-        if (paired && menu.screen===progress.history && !menu.submitting) menu.redraw();
+        if (paired && menu.screen===progress.history) menu.refresh();
         break;
       default: if (paired && kind.startsWith("assistant.companion")) companion.onEvent(message);
     }
@@ -330,6 +340,11 @@ export function createDesktop(api: NativeApi) {
     if (closed) return;
     switch (data.action) {
       case "open": open(data.target); break;
+      case "presented":
+        if (typeof data.rev==="number" && typeof data.offset==="number" && typeof data.count==="number") {
+          menu.presented(data.rev,data.offset,data.count);
+        }
+        break;
       case "choose":
         if (typeof data.rev==="number" && typeof data.index==="number") {
           await menu.choose(data.rev,data.index,typeof data.input==="string" ? data.input : "");
@@ -374,7 +389,8 @@ export function createDesktop(api: NativeApi) {
           const value=current;
           value.openUsage?.();
           bubble.dismiss(value.utteranceId);
-          if (value.waiting) value.waiting.activate();
+          if (data.more===true && value.waiting?.others) value.waiting.others.activate();
+          else if (value.waiting) value.waiting.activate();
           else if (value.mode==="important") menu.open(progress.history,progress.progress);
         }
         break;
