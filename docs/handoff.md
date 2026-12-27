@@ -1,8 +1,22 @@
 # Maneki 小招 · 迭代交接
 
-2026-12-27 · Windows x64 · 日用安装版 `0.2.0-alpha.8`（`b4d0a65`） · 原生预览 `0.2.0-alpha.9`（`42f12ab`） · dsh 插件 `0.4.4`
+2026-12-27 · Windows x64 · 原生候选版 `0.2.0-alpha.10`（`21e4517`） · 日用安装版 `0.2.0-alpha.8`（`b4d0a65`） · dsh 插件 `0.4.4`
 
-先核对实际启动的程序与 `release.json` 里的提交号。原生预览目录后缀为 `-native-42f12ab`，测量结果见[同机对照](roadmap.md#alpha9-同机对照)。日用安装包后缀为 `-dogfood-b4d0a65`，包含[续约内存优化](roadmap.md#续约时的-runtime-内存)、[气泡与视频切换优化](roadmap.md#气泡与视频切换)和[同池多周期修正](roadmap.md#同池多周期)。`1c524bf` 与 `0144acc` 只用于历史对照。产品目标见[路线图](roadmap.md)，接口和权限见[架构](architecture.md)，提交规则见 [AGENTS.md](../AGENTS.md)。
+先核对实际运行路径、程序版本与 `release.json` 的提交号。候选包目录后缀为 `-dogfood-21e4517`，安装与短测见[路线图](roadmap.md#alpha10-安装包与实机交互)。升级与备份见[安装指南](install-windows.md)，接口和权限见[架构](architecture.md)，提交规则见 [AGENTS.md](../AGENTS.md)。
+
+## alpha.10 连续驻留
+
+1. 核对发行摘要，将候选包解到独立路径。按 [Windows 原生桌面](../README.md#windows-原生桌面--alpha10) 启动 `--native-trial`，用试用入口完成配对和[短时用量实测](#用量菜单的短时开销)。确认未启用自动额度查询。退出试用助理，再以同一路径、同一试用数据冷启动，固定角色与位置，关闭菜单和漫游。试用版独占回环端口 18110，日用版保持不变。
+2. 在 PowerShell 7 x64 中用 `Get-Process -Name maneki-*` 核对路径，将试用桌面与该端口监听进程的 ID 分别赋给 `$desktopId`、`$runtimeId`。下列命令从仓库根目录执行，启动后保留采样窗口。期间允许屏幕关闭，采样进程在测试期间请求系统保持清醒，不修改电源计划。退出或手动睡眠会影响本轮验收。
+
+```powershell
+$out = Join-Path $env:TEMP ("maneki-native-" + [guid]::NewGuid() + ".jsonl")
+./scripts/measure-native-soak.ps1 -DesktopId $desktopId -RuntimeId $runtimeId -OutputFile $out
+node scripts/summarize-native-soak.mjs $out
+```
+
+3. 每 30 秒记录进程树、窗口响应、服务健康、CPU 和句柄。默认 86,520 秒，预留首次回调和计时误差。中途可读取同一文件查看趋势。缺少结束记录、墙钟或单调计时或系统清醒时长任一不足 24 小时，汇总都会以失败状态退出。核对 `passed`、`reasons`、最大间隔、内存中位数和资源趋势。稳定段增长取最后 30 分钟与第 15 至 45 分钟私有内存中位数之差。异常中断后另起完整采样。
+4. 通过后再退出日用助理，备份两处数据与旧安装包。原位升级后核对桌面入口、角色、位置、启动项、既有配对和真实额度。启动时的旧偏好导入与待机采样分开记录。
 
 ## 原生预览与安装版同机对照
 
@@ -38,15 +52,19 @@ node scripts/summarize-windows-resources.mjs $out 150 2 --native
 
 ## 从哪里继续
 
-**原生预览已达到本机短测目标。** 在考虑替换日用版前，先复测不同 DPI、休眠恢复、长时间漫游与[用量刷新峰值](roadmap.md#alpha9-用量与瞬时开销)。之后逐项补齐气泡、提醒、托盘、设置和回到宿主，再按相同条件复测。当前预览复用已有配对和后台，不写入日用版偏好。
+**原生桌面已通过隔离短测。** 24 小时连续驻留和日用替换分别记录。不同 DPI 的物理屏幕、真实睡眠唤醒和多宿主的精确回跳仍需独立验收。不要在连续驻留期间主动使系统休眠。
 
 **优先核对真实宿主落点和长期使用。** 日用机已使用原始安装包完成 [alpha.7 → alpha.8 原位升级](roadmap.md#alpha8-日用机原位升级)，核对了开始菜单重启与真实额度切换。旧版的 [7 小时 30 分钟采样](roadmap.md#日用版阶段采样)单独保留。[alpha.8](roadmap.md#020-alpha8--常驻资源与用量可读性) 的对照使用独立用户数据、回环端口与应用标识。两版随包程序已通过[隔离升级](roadmap.md#alpha8-打包与隔离升级)。右键和托盘共用同一个桌宠窗口，原有的守夜入口改为「进度」。菜单与升级结果见[安装与交互复验](roadmap.md#alpha7-安装与交互复验)。
 
 1. 使用两条同仓库 Codex 线程和另一同名项目的 dsh 提问。先答 dsh，再中断一条 Codex，再答另一条。分别通过待答气泡、键盘和快捷键返回，核对实际被激活的窗口与宿主内部会话。用进度菜单显示的实际组合键，主键被占时会尝试备用键。记录被系统拒绝、目标不确定和误入窗口三种结果。
 2. 用干净 Windows 用户配置验证人工接入 3 分钟目标。从启动安装程序开始计时，包含结束页、宿主信任和首条待答。升级时先退出旧版并备份数据，在同一用户目录验证恢复，分别检查登录启动和卸载后的数据。
-3. [固定位置的 90 分钟对照](roadmap.md#固定位置下的-90-分钟对照)已覆盖纯空闲、快捷菜单和用量管理。保留全程短峰。[漫游与菜单对照](roadmap.md#漫游与菜单的等时对照)中，优化版在第 120 至 150 分钟的 55 个稳定时段样本均超过全树预算。优先复核气泡出现前后 WebView2 GPU 进程的私有内存，保留不触发气泡的同路径对照。另起完整的 24 小时和 72 小时采样，覆盖跨屏 DPI、全屏和物理睡眠唤醒。真实配额告急仍需日常环境验证。
+3. 额度刷新分别测冷读、缓存和强制刷新。保留启动和查询峰值，按实际子进程拆分。此前的[固定位置对照](roadmap.md#固定位置下的-90-分钟对照)、[漫游与菜单对照](roadmap.md#漫游与菜单的等时对照)使用 WebView2，仅作旧版参考。真实配额告急仍需日常环境验证。
 
 ## 现有实现与入口
+
+Windows alpha.10 从 [Tauri 集成](../apps/desktop/src-tauri/src/native_shell.rs) 启动 [Win32 窗口](../apps/desktop/native/src/viewer/daily.rs)。[显示客户端](../apps/desktop/native/host.mjs) 对接 Runtime，[桌面状态](../apps/desktop/src/native/desktop.ts) 驱动[进度](../apps/desktop/src/native/progress.ts)、[用量](../apps/desktop/src/native/quota.ts)、[设置](../apps/desktop/src/native/settings.ts)和[接入](../apps/desktop/src/native/connections.ts)。菜单和气泡的文字、布局、按键与命中需在原生窗口复核。
+
+下表为共享规则、旧版 WebView 桌面和其他平台的实现入口。
 
 | 范围 | 从这里开始 | 需要保持的行为 |
 | --- | --- | --- |
@@ -95,6 +113,12 @@ corepack pnpm -r test
 corepack pnpm --filter @maneki-pet/desktop tauri build --no-bundle
 cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --lib --release
 ```
+
+原生版另按 [README](../README.md#windows-原生桌面--alpha10) 准备固定版本的 libvpx、无损对照和 VP9 资源，运行原生测试。
+
+### 旧版 WebView 验收
+
+以下脚本依赖 WebView 控件或浏览器进程。原生版使用上文的[连续驻留](#alpha10-连续驻留)与[短时用量测量](#用量菜单的短时开销)。
 
 Windows 隔离安装复测用 `pnpm acceptance:windows prepare --headless`，确认测试后台独占本机 18100 端口。用 `node scripts/acceptance-watchdog-frames.mjs` 测首帧，加 `--dsh` 测待答，加 `--panel` 测单窗菜单与合成额度，加 `--menu` 测短时资源。最后才运行 `--first-menu`，它会结束已核对身份的测试后台，在独立空配置核对首次配对。用 `pnpm acceptance:windows finish` 完成卸载。不要在日常环境替换 Agent 配置。
 
