@@ -25,11 +25,25 @@ function open() {
     readMenu, system:vi.fn(),
   };
   const alerts = () => ({isEnabled:()=>false});
-  const { usage, providers } = quotaScreens(api, alerts);
+  const { usage, providers, single } = quotaScreens(api, alerts);
   const view = () => messages.at(-1);
   const pick = (text, input) => menu.choose(view().rev, view().rows.findIndex(row=>row.label.includes(text)),input);
-  return { api, view, pick, menu, usage, providers, messages };
+  return { api, view, pick, menu, usage, providers, messages, single };
 }
+
+it.each(["claude-code","codex"])("单独打开并刷新 %s 的提醒不会读取其他来源", async provider => {
+  const { menu, view, pick, api, single } = open();
+  menu.open(single(provider));
+  const ready = () => vi.waitFor(()=>expect(view()?.rows.some(row=>row.label==="刷新额度")).toBe(true));
+  await ready();
+  await pick("刷新额度");
+  await ready();
+  const base = "/v1/usage/"+provider;
+  const calls = api.exchange.mock.calls.map(([method,path])=>method+" "+path);
+  const cycle = ["GET "+base, ...(provider==="claude-code"?["GET /v1/clients"]:[])];
+  expect(calls).toEqual([...cycle,...cycle,...(provider==="codex"?["POST "+base+"/refresh"]:[])]);
+  menu.close();
+});
 
 it.each(["usage","providers"])("%s 必须经过明确的首次配对操作才可读数", async key => {
   const fixture = open();

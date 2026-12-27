@@ -40,7 +40,7 @@ export function usageRow(provider, view, now) {
   return row;
 }
 
-export async function readMenu(exchange, force, deliver, signal) {
+export async function readMenu(exchange, force, deliver, signal, only) {
   const emit = row => { if (!signal?.aborted) deliver(row); };
   let local = Promise.resolve();
   const read = (path, method = "GET") => {
@@ -84,8 +84,13 @@ export async function readMenu(exchange, force, deliver, signal) {
   }
   const optional = async () => {
     const { providers } = await read("/v1/usage/providers");
-    const configured = apiUsageProviders.filter(id => providers.some(p => p.provider === id && p.configured === true));
+    const configured = apiUsageProviders.filter(id => (!only || id === only) &&
+      providers.some(p => p.provider === id && p.configured === true));
     await Promise.all(configured.map(load));
   };
-  await Promise.all([...localUsageProviders.map(load), optional().catch(() => emit({ warning: t.briefSourcesFailed }))]);
+  const queries = localUsageProviders.filter(id => !only || id === only).map(load);
+  if (!only || apiUsageProviders.includes(only)) {
+    queries.push(optional().catch(() => emit({ warning: t.briefSourcesFailed })));
+  }
+  await Promise.all(queries);
 }

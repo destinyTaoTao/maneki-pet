@@ -27,7 +27,8 @@ export interface NativeApi {
   pair(): Promise<void>;
   reconnect(): void;
   exchange: Exchange;
-  readMenu(exchange: Exchange, force: boolean, emit: (row: Brief | {warning: string}) => void, signal: AbortSignal): Promise<void>;
+  readMenu(exchange: Exchange, force: boolean, emit: (row: Brief | {warning: string}) => void,
+    signal: AbortSignal, only?: UsageProvider): Promise<void>;
 }
 
 export function assistant<T>(api: NativeApi, path: string, body?: object, signal?: AbortSignal, method: Method = body ? "POST" : "GET") {

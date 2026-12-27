@@ -90,7 +90,7 @@ export function quotaScreens(api: NativeApi, alertFor: AlertFor) {
       if ("warning" in row) warning = row.warning;
       else { latest.set(row.provider, row); chosen.delete(row.provider); }
       render();
-    }, signal);
+    }, signal, only);
     refreshing = false;
     render();
   };

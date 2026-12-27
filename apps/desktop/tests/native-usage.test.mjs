@@ -81,6 +81,25 @@ it("刷新中先交付已有读数，失败时保留旧额度，Claude 仅查询
   ]);
 });
 
+it("从单个 API 来源进入刷新只查该平台，已移除的密钥也不会继续查询", async () => {
+  const calls = [];
+  let configured = true;
+  const exchange = async (method, path) => {
+    calls.push([method,path]);
+    if (path === "/v1/usage/providers") return { providers:[
+      {provider:"deepseek",configured}, {provider:"openrouter",configured:true},
+    ] };
+    return { status:"idle",snapshot:null };
+  };
+  const run = () => readMenu(exchange, true, ()=>{}, new AbortController().signal, "deepseek");
+  await run();
+  expect(calls).toEqual([["GET","/v1/usage/providers"],["GET","/v1/usage/deepseek"],["POST","/v1/usage/deepseek/refresh"]]);
+  configured = false;
+  calls.length = 0;
+  await run();
+  expect(calls).toEqual([["GET","/v1/usage/providers"]]);
+});
+
 it("先显示缓存，两个本地 CLI 串行刷新，关闭菜单取消尚未开始的查询", async () => {
   for (const close of [true, false]) {
     const abort = new AbortController();
