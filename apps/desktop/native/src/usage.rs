@@ -164,8 +164,18 @@ enum Reply {
     },
 }
 
+struct ReadingProcess(Child);
+
+impl Drop for ReadingProcess {
+    fn drop(&mut self) {
+        // Windows 下终止请求是异步的，Child 析构会释放进程句柄。菜单线程不等待退出。
+        let _ = self.0.kill();
+    }
+}
+
 struct Reader {
-    child: Child,
+    // 只用来持有读取进程。收起菜单时若启动还没结束，发送失败也会释放进程。
+    _process: Receiver<ReadingProcess>,
     updates: Receiver<Reply>,
     deadline: Instant,
 }
@@ -188,15 +198,27 @@ impl Reader {
         if force {
             cmd.arg("--refresh");
         }
-        let mut child = cmd.spawn()?;
+        Self::launch(move || cmd.spawn())
+    }
+
+    fn launch(start: impl FnOnce() -> io::Result<Child> + Send + 'static) -> io::Result<Self> {
+        let (keep, process) = mpsc::sync_channel(1);
         let (tx, updates) = mpsc::sync_channel(16);
-        let stream = child.stdout.take().expect("piped stdout");
         let reader = Self {
-            child,
+            _process: process,
             updates,
             deadline: Instant::now() + Duration::from_secs(21),
         };
         std::thread::Builder::new().spawn(move || {
+            let Ok(child) = start() else { return };
+            let mut child = ReadingProcess(child);
+            let Some(stream) = child.0.stdout.take() else {
+                return;
+            };
+            if keep.send(child).is_err() {
+                return;
+            }
+            drop(keep);
             for line in BufReader::new(stream.take(1024 * 1024)).lines().take(16) {
                 let Ok(line) = line else {
                     break;
@@ -209,13 +231,6 @@ impl Reader {
             }
         })?;
         Ok(reader)
-    }
-}
-
-impl Drop for Reader {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 
@@ -315,6 +330,76 @@ impl Usage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_the_menu_reaps_readers_even_when_spawn_finishes_late() {
+        use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows::Win32::System::Threading::{
+            OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+        };
+
+        // 只运行本测试可执行文件，不读用户配置或连接 Runtime。
+        const FLAG: &str = "MANEKI_TEST_READER_CHILD";
+        if std::env::var_os(FLAG).is_some() {
+            println!("\n{{\"pairingRequired\":true}}");
+            std::thread::sleep(Duration::from_secs(6));
+            return;
+        }
+        for late in [true, false] {
+            let (tx, rx) = mpsc::channel();
+            let (resume, start) = mpsc::channel();
+            let reader = Reader::launch(move || {
+                let child = Command::new(std::env::current_exe()?)
+                    .args([
+                        "--nocapture",
+                        "--exact",
+                        "usage::tests::closing_the_menu_reaps_readers_even_when_spawn_finishes_late",
+                    ])
+                    .env(FLAG, "1")
+                    .stdout(Stdio::piped())
+                    .creation_flags(0x08000000)
+                    .spawn()?;
+                tx.send(child.id()).unwrap();
+                start.recv_timeout(Duration::from_secs(3)).unwrap();
+                Ok(child)
+            }).unwrap();
+            let id = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            // SAFETY: 只持有自己测试子进程的等待权限。独立句柄排除 PID 复用。
+            let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, id).unwrap() };
+            assert_eq!(unsafe { WaitForSingleObject(handle, 0) }, WAIT_TIMEOUT);
+            if late {
+                drop(reader);
+                resume.send(()).unwrap();
+            } else {
+                resume.send(()).unwrap();
+                // 等待所有权实际转交给菜单再将其关闭。
+                assert!(matches!(
+                    reader.updates.recv_timeout(Duration::from_secs(3)),
+                    Ok(Reply::Pair { required: true })
+                ));
+                drop(reader);
+            }
+            let status = unsafe { WaitForSingleObject(handle, 2000) };
+            unsafe { CloseHandle(handle).unwrap() };
+            assert_eq!(status, WAIT_OBJECT_0);
+        }
+    }
+
+    #[test]
+    fn even_a_failed_process_launch_must_stay_off_the_menu_thread() {
+        let ui = std::thread::current().id();
+        let (tx, rx) = mpsc::channel();
+        let result = Reader::launch(move || {
+            tx.send(std::thread::current().id()).unwrap();
+            Err(io::ErrorKind::NotFound.into())
+        });
+        assert_ne!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), ui);
+        let reader = result.unwrap();
+        assert!(matches!(
+            reader.updates.recv_timeout(Duration::from_secs(3)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+    }
 
     #[test]
     fn start_at_tightest_cycle_all_then_reselect_after_reset() {
