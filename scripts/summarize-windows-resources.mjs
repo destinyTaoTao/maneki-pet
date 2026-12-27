@@ -54,18 +54,27 @@ function stats(rows, key) {
 
 function metrics(rows) {
   const cpu = rows.map(r => r.CpuPercent).filter(Number.isFinite);
+  // 首次采样、进程更替等情况下没有有效的差分，不把空档当作 0%。
+  const validSeconds = rows.reduce((t, r) => t + r.cpuSeconds, 0);
+  const weighted = rows.reduce((sum, r) => sum + (r.CpuPercent ?? 0) * r.cpuSeconds, 0);
   return {
     samples: rows.length, total: stats(rows, "TotalMiB"), runtime: stats(rows, "RuntimeMiB"),
+    desktop: stats(rows, "DesktopMiB"), webView2: stats(rows, "WebView2MiB"),
     ...(rows[0].WebView2GpuMiB !== undefined && {
       gpu: stats(rows, "WebView2GpuMiB"), renderer: stats(rows, "WebView2RendererMiB"),
     }),
-    cpu: { valid: cpu.length, mean: cpu.length ? round(cpu.reduce((a, b) => a + b, 0) / cpu.length) : null },
+    cpu: {
+      valid: cpu.length, mean: cpu.length ? round(cpu.reduce((a, b) => a + b, 0) / cpu.length) : null,
+      validSeconds: round(validSeconds), weightedMean: validSeconds > 0 ? round(weighted / validSeconds) : null,
+    },
+    atLeast100: rows.filter(r => r.TotalMiB >= 100).length,
     over300: rows.filter(r => r.TotalMiB > 300).length,
     runtimeOver75: rows.filter(r => r.RuntimeMiB > 75).length,
   };
 }
 
-export function summarizeResources(csv, duration = 86400, interval = 30) {
+export function summarizeResources(csv, duration = 86400, interval = 30, desktop = "webview") {
+  if (!["native", "webview"].includes(desktop)) throw new Error("请选择正确的桌面进程类型");
   if (!Number.isInteger(duration) || duration < 1 || duration > 604800 ||
       !Number.isInteger(interval) || interval < 2 || interval > 3600) throw new Error("请确认目标秒数和采样间隔");
   const rows = parseSamples(csv);
@@ -75,6 +84,7 @@ export function summarizeResources(csv, duration = 86400, interval = 30) {
   const hours = new Map();
   for (const [i, row] of rows.entries()) {
     const t = row.ElapsedSeconds;
+    row.cpuSeconds = i && Number.isFinite(row.CpuPercent) ? t - rows[i - 1].ElapsedSeconds : 0;
     if (i) {
       maxGapSeconds = Math.max(maxGapSeconds, t - rows[i - 1].ElapsedSeconds);
       if (row.Utc !== undefined) {
@@ -93,8 +103,9 @@ export function summarizeResources(csv, duration = 86400, interval = 30) {
     if (!hours.has(hour)) hours.set(hour, []);
     hours.get(hour).push(row);
   }
-  const incompleteTreeSamples = rows.filter(r => !r.DesktopMiB || !r.WebView2MiB ||
-    r.WebView2RendererMiB === 0 || !r.RuntimeProcesses || !r.RuntimeMiB).length;
+  // 不能从 WebView2 缺失自动推断为原生版，避免日用版渲染进程崩溃时误报通过。
+  const incompleteTreeSamples = rows.filter(r => !r.DesktopMiB || !r.RuntimeProcesses || !r.RuntimeMiB ||
+    (desktop === "native" ? r.WebView2MiB !== 0 : !r.WebView2MiB || r.WebView2RendererMiB === 0)).length;
   const peak = rows.reduce((a, b) => b.TotalMiB > a.TotalMiB ? b : a);
   return {
     peakSample: {
@@ -110,9 +121,12 @@ export function summarizeResources(csv, duration = 86400, interval = 30) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [, , path, duration = "86400", interval = "30"] = process.argv;
-  if (!path || process.argv.length > 5) throw new Error("请提供 CSV 文件和可选的目标秒数、间隔秒数");
-  const report = summarizeResources(readFileSync(path, "utf8"), Number(duration), Number(interval));
+  const [, , path, duration = "86400", interval = "30", mode] = process.argv;
+  if (!path || process.argv.length > 6 || (mode !== undefined && mode !== "--native")) {
+    throw new Error("请提供 CSV 文件和可选的目标秒数、间隔秒数，原生预览在末尾加 --native");
+  }
+  const report = summarizeResources(readFileSync(path, "utf8"), Number(duration), Number(interval),
+    mode === "--native" ? "native" : "webview");
   console.log(JSON.stringify(report, null, 2));
   if (!report.complete) process.exitCode = 1;
 }

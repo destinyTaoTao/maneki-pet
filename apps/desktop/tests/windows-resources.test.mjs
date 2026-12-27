@@ -8,6 +8,18 @@ const row = (seconds, total = 300, runtime = 32, cpu = "", count = 1) =>
 const csv = (...rows) => [header, ...rows, ""].join("\r\n");
 
 describe("Windows 进程树长测", () => {
+  it("原生预览必须显式选择，不能把日用版丢失 WebView 或预览漏计 Runtime 当成达标", () => {
+    const log = csv(row(0, 47), row(30, 47, 32, 0.1), row(45, 100, 85, 0.4));
+    expect(summarizeResources(log, 45, 30).complete).toBe(false);
+    expect(summarizeResources(log, 45, 30, "native")).toMatchObject({
+      complete: true, webView2: { peak: 0 }, desktop: { median: 15 }, atLeast100: 1,
+      cpu: { valid: 2, mean: 0.25, weightedMean: 0.2, validSeconds: 45 },
+    });
+    expect(summarizeResources(csv(row(0, 47), row(30)), 30, 30, "native").complete).toBe(false);
+    expect(summarizeResources(csv(row(0, 47), row(30, 15, 0, "", 0)), 30, 30, "native").complete).toBe(false);
+    expect(() => summarizeResources(log, 45, 30, "other")).toThrow();
+  });
+
   it("按实际采样时间统计，CPU 缺失不按零计，包含临界值和短尾段", () => {
     const log = csv(row(0), row(30.5, 301, 75, 0), row(60.6, 290, 76), row(75.5, 291, 31, 2));
     const report = summarizeResources("\ufeff" + log, 75, 30);

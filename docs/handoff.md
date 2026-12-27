@@ -4,6 +4,23 @@
 
 先确认实际启动的桌宠、插件与 `release.json` 里的提交号。同版本的本地试用包可能来自不同提交。最新目录后缀为 `-dogfood-b4d0a65`，包含[续约内存优化](roadmap.md#续约时的-runtime-内存)、[气泡与视频切换优化](roadmap.md#气泡与视频切换)和[同池多周期修正](roadmap.md#同池多周期)。`1c524bf` 与 `0144acc` 只用于历史对照。产品目标见[路线图](roadmap.md)，接口和权限见[架构](architecture.md)，提交规则见 [AGENTS.md](../AGENTS.md)。
 
+## 原生预览与安装版同机对照
+
+按 [README](../README.md#windows-原生渲染预览--alpha9) 启动预览。分开运行两个窗口，保留同一份本机 Runtime。安装版可用其 `--close-view` 关闭桌面而保留后台，测完从开始菜单重开日用版。请先确认没有需要响应的会话或提醒，避免测量期间错过通知。
+
+1. 用 `Get-Process -Name maneki-*` 核对进程路径、ID 和角色。使用同一显示器、缩放、角色和电源设置，等待初始画面稳定，关闭漫游和菜单，移开指针。不要把临时读取程序当作后台服务。
+2. 用下面的命令各采一次。用各自的窗口进程号替换 `$desktopId`，用后台服务的进程号替换 `$runtimeId`。两版都显式包含 Runtime。安装版汇总时去掉 `--native`。检查 `complete`、CPU 有效时长和按有效间隔加权的 `weightedMean`，另测开启漫游的情况。两秒一次采样会漏掉短时子进程，不能据此判断打开用量的瞬间峰值。
+
+```powershell
+$out = Join-Path $env:TEMP ("maneki-" + [guid]::NewGuid() + ".csv")
+./scripts/measure-windows-resources.ps1 -DesktopId $desktopId -RuntimeId $runtimeId -DurationSeconds 150 -IntervalSeconds 2 -WebViewBreakdown |
+  Export-Csv -LiteralPath $out -NoTypeInformation -NoClobber
+node scripts/summarize-windows-resources.mjs $out 150 2 --native
+./scripts/measure-visible-pet.ps1 -DesktopId $desktopId -Seconds 36
+```
+
+3. 最后一条命令需要 PowerShell 7，单独运行，测量期间会在角色下临时显示白底。它只在内存比较相邻采样中角色矩形的 RGB，至少 16 个像素发生变化算一次。不要移动窗口，避免遮挡或进入全屏。结果受显示器刷新率、采样间隙、气泡及其他动作影响。结合采样间隙和可见变化间隔判断卡顿，不能将读数当成显示驱动的完整呈现记录。
+
 ## 从哪里继续
 
 **优先核对真实宿主落点和长期使用。** 日用机已使用原始安装包完成 [alpha.7 → alpha.8 原位升级](roadmap.md#alpha8-日用机原位升级)，核对了开始菜单重启与真实额度切换。旧版的 [7 小时 30 分钟采样](roadmap.md#日用版阶段采样)单独保留。[alpha.8](roadmap.md#020-alpha8--常驻资源与用量可读性) 的对照使用独立用户数据、回环端口与应用标识。两版随包程序已通过[隔离升级](roadmap.md#alpha8-打包与隔离升级)。右键和托盘共用同一个桌宠窗口，原有的守夜入口改为「进度」。菜单与升级结果见[安装与交互复验](roadmap.md#alpha7-安装与交互复验)。
