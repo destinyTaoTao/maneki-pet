@@ -15,7 +15,6 @@ pub const GEOMETRY: u32 = WM_APP + 1;
 pub const RELEASED: u32 = WM_APP + 2;
 pub const MENU: u32 = WM_APP + 3;
 pub const DISMISS: u32 = WM_APP + 4;
-pub const TITLE: windows::core::PCWSTR = w!("小招 · 原生预览");
 
 pub fn reduced_motion() -> bool {
     let mut enabled = windows::core::BOOL(0);
@@ -135,7 +134,7 @@ impl Pet {
             let hwnd = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
                 class.lpszClassName,
-                TITLE,
+                crate::text::TITLE,
                 WS_POPUP,
                 0,
                 0,

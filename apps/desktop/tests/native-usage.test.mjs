@@ -1,9 +1,32 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { readMenu, usageRow } from "../native/usage.mjs";
 
 const now = 1_800_000_000_000;
 const window = (durationMinutes, usedPercent, resetsAt = null) => ({ durationMinutes, usedPercent, resetsAt });
 const sample = (...windows) => ({ status: "ready", plan: "Plus", snapshot: { observedAt: now, windows } });
+
+it("普通读数和刷新限时 10 秒，仅 Antigravity 刷新延长到 15 秒", async () => {
+  const deadlines = new Map();
+  const timer = vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => {
+    const { signal } = new AbortController();
+    deadlines.set(signal, ms);
+    return signal;
+  });
+  const calls = [];
+  try {
+    await readMenu(async (method, path, _body, options) => {
+      calls.push([method, path, deadlines.get(options.signal)]);
+      if (path === "/v1/usage/providers") return { providers: [{ provider: "glm", configured: true }] };
+      return sample(window(300, 12));
+    }, true, () => {});
+  } finally {
+    timer.mockRestore();
+  }
+  expect(calls).toHaveLength(8);
+  for (const [method, path, ms] of calls) {
+    expect(ms, method + " " + path).toBe(method === "POST" && path === "/v1/usage/antigravity/refresh" ? 15_000 : 10_000);
+  }
+});
 
 it("额度桥保留窗口顺序、余量、重置时刻与套餐，不泄露响应中的其他字段", () => {
   const data = sample(window(300, 8), window(10080, 96, now + 1), window(43200, 35));

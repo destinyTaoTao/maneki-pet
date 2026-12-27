@@ -99,7 +99,7 @@ END
     Copy-PreviewFile "$native/PREVIEW.zh-CN.md" 'PREVIEW.zh-CN.md'
     Copy-PreviewFile "$repo/LICENSE" 'LICENSE.txt'
     Copy-PreviewFile "$repo/apps/desktop/public/packs/ASSET-LICENSE.txt" 'ASSET-LICENSE.txt'
-    foreach ($entry in 'maneki-runtime.exe', 'usage.mjs', 'Node-LICENSE.txt') {
+    foreach ($entry in 'maneki-usage.exe', 'usage.mjs', 'Node-LICENSE.txt') {
         Copy-PreviewFile "$target/resources/$entry" "resources/$entry"
     }
     # 只复制编译进该版本的白名单，不打包输出目录中的其他文件。

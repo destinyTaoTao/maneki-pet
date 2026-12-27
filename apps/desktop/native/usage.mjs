@@ -41,8 +41,10 @@ export function usageRow(provider, view, now) {
 }
 
 export async function readMenu(exchange, force, emit) {
-  const read = (path, method = "GET") => exchange(method, path, undefined,
-    { maxBytes: 256 * 1024, signal: AbortSignal.timeout(method === "GET" ? 2500 : 15_000) });
+  const read = (path, method = "GET") => {
+    const timeout = method === "POST" && path === "/v1/usage/antigravity/refresh" ? 15_000 : 10_000;
+    return exchange(method, path, undefined, { maxBytes: 256 * 1024, signal: AbortSignal.timeout(timeout) });
+  };
   async function load(provider) {
     const path = "/v1/usage/" + provider;
     let cached;

@@ -3,13 +3,14 @@
 mod menu;
 mod motion;
 mod player;
+mod text;
 mod usage;
 mod viewer;
 mod win;
 
 use maneki_native::atlas::Request;
 use player::CHARACTERS;
-use windows::core::{w, Result};
+use windows::core::Result;
 use windows::Win32::Foundation::E_INVALIDARG;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -42,12 +43,7 @@ fn start() -> Result<()> {
 fn main() -> std::process::ExitCode {
     if start().is_err() {
         unsafe {
-            let _ = MessageBoxW(
-                None,
-                w!("原生预览暂时无法显示，请检查预览包和启动参数。"),
-                win::TITLE,
-                MB_OK | MB_ICONERROR,
-            );
+            let _ = MessageBoxW(None, text::START_FAILED, text::TITLE, MB_OK | MB_ICONERROR);
         }
         return std::process::ExitCode::FAILURE;
     }

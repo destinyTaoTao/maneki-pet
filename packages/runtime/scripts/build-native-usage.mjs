@@ -23,5 +23,5 @@ const result = await build({
 if (Object.keys(result.metafile.inputs).some(file => /(^|[\\/])node_modules[\\/]/.test(file))) {
   throw new Error("Native menu reader should only contain workspace code and Node builtins");
 }
-copyFileSync(process.execPath, join(dir, "maneki-runtime.exe"));
+copyFileSync(process.execPath, join(dir, "maneki-usage.exe"));
 copyFileSync(fileURLToPath(new URL("../notices/Node-v24.12.0-LICENSE", import.meta.url)), join(dir, "Node-LICENSE.txt"));

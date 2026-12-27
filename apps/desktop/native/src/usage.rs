@@ -1,4 +1,5 @@
 //! 读取程序只在用量菜单打开期间存在；窗口线程从不等待网络或 stdout。
+use crate::text;
 use serde::Deserialize;
 use std::io::{self, BufRead, BufReader, Read};
 use std::os::windows::process::CommandExt;
@@ -15,9 +16,6 @@ const PROVIDERS: [&str; 7] = [
     "deepseek",
     "openrouter",
 ];
-const LOADING: &str = "读取中…";
-const FAILED: &str = "暂时无法读取";
-const PAIR: &str = "请先在日用版完成配对";
 pub const PAGE_SIZE: usize = 3;
 
 fn millis() -> u64 {
@@ -56,6 +54,8 @@ struct Row {
     chosen: Option<usize>,
     #[serde(skip)]
     detail: bool,
+    #[serde(skip)]
+    pending: bool,
 }
 
 impl Row {
@@ -63,12 +63,13 @@ impl Row {
         Self {
             provider: provider.into(),
             name: name.into(),
-            hint: LOADING.into(),
+            hint: text::LOADING.into(),
             plan: String::new(),
             fresh_until: 0,
             windows: vec![],
             chosen: None,
             detail: false,
+            pending: true,
         }
     }
 
@@ -124,7 +125,7 @@ impl Row {
         let (ids, pos, expired) = self.choices(now);
         let window = &self.windows[ids[pos]];
         let old = if expired || self.fresh_until <= now {
-            "上次 · "
+            text::PREVIOUS
         } else {
             ""
         };
@@ -134,16 +135,22 @@ impl Row {
             format!("⇄  {}/{}   {}", pos + 1, ids.len(), window.note)
         } else if window.note.is_empty() {
             if self.detail {
-                "仅返回此项额度"
+                text::ONLY_ITEM
+            } else if window.remaining.is_none() {
+                match self.provider.as_str() {
+                    "openrouter" => text::SPENT,
+                    "deepseek" => text::BALANCE,
+                    _ => text::ONLY_ITEM,
+                }
             } else {
-                "剩余额度"
+                text::REMAINING
             }
             .to_string()
         } else {
             window.note.clone()
         };
         let when = if expired {
-            "已到重置时间，请刷新"
+            text::RESET
         } else {
             window.when.as_str()
         };
@@ -186,7 +193,7 @@ impl Reader {
             .parent()
             .ok_or(io::ErrorKind::NotFound)?
             .join("resources");
-        let mut cmd = Command::new(root.join("maneki-runtime.exe"));
+        let mut cmd = Command::new(root.join("maneki-usage.exe"));
         cmd.arg("--no-addons")
             .arg(root.join("usage.mjs"))
             .env_remove("NODE_OPTIONS")
@@ -207,7 +214,8 @@ impl Reader {
         let reader = Self {
             _process: process,
             updates,
-            deadline: Instant::now() + Duration::from_secs(21),
+            // 可选来源最慢路径依次读取配置、缓存和刷新结果，每次上限 10 秒。
+            deadline: Instant::now() + Duration::from_secs(33),
         };
         std::thread::Builder::new().spawn(move || {
             let Ok(child) = start() else { return };
@@ -244,7 +252,7 @@ pub struct Usage {
 
 impl Usage {
     pub fn new(force: bool) -> Self {
-        let rows = ["Codex", "Claude Code", "Antigravity"]
+        let rows = text::SOURCES
             .iter()
             .enumerate()
             .map(|(i, name)| Row::pending(PROVIDERS[i], name))
@@ -298,7 +306,10 @@ impl Usage {
                 }
                 Ok(Reply::Pair { required: true }) => {
                     for row in &mut self.rows {
-                        row.hint = PAIR.into();
+                        row.pending = false;
+                        row.plan.clear();
+                        row.windows.clear();
+                        row.hint = text::PAIR.into();
                     }
                 }
                 Ok(Reply::Warning { warning }) => self.warning = !warning.is_empty(),
@@ -311,8 +322,9 @@ impl Usage {
         if changed {
             self.next_update = u64::MAX;
             for row in &mut self.rows {
-                if self.reader.is_none() && row.hint == LOADING {
-                    row.hint = FAILED.into();
+                if self.reader.is_none() && row.pending {
+                    row.pending = false;
+                    row.hint = text::FAILED.into();
                 }
                 for deadline in std::iter::once(row.fresh_until)
                     .chain(row.windows.iter().filter_map(|w| w.resets_at))
@@ -421,6 +433,24 @@ mod tests {
         assert!(row.label(150).contains("5h  45%"));
         assert!(row.label(220).contains("月  87%"));
         assert!(row.label(500).contains("上次"));
+    }
+
+    #[test]
+    fn a_single_amount_is_not_a_remaining_percentage() {
+        let mut row: Row = serde_json::from_str(
+            r#"{"provider":"openrouter","name":"OpenRouter","freshUntil":200,
+            "windows":[{"value":"$2.50","period":"已用"}]}"#,
+        )
+        .unwrap();
+        for _ in 0..2 {
+            let label = row.label(100);
+            assert!(label.contains("已用  $2.50"));
+            assert!(!label.contains("剩余") && !label.contains('%'));
+            row.cycle(100);
+        }
+        row.provider = "deepseek".into();
+        row.windows[0].period = "可用".into();
+        assert!(row.label(100).contains("余额"));
     }
 
     #[test]

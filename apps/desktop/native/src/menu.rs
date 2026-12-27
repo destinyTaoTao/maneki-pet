@@ -1,5 +1,6 @@
 //! 原生临时菜单。标准按钮保留键盘、读屏名称和点击语义，外观由父窗统一绘制。
 mod paint;
+use crate::text::{self, LOOK_LABEL, NAMES, SHOWS, SHOW_LABEL};
 use crate::usage::{Usage, PAGE_SIZE};
 use crate::{player::CHARACTERS, win};
 use std::sync::OnceLock;
@@ -22,19 +23,8 @@ const USAGE: usize = 7;
 const REFRESH: usize = 8;
 const MORE: usize = 9;
 const FIRST_ROW: usize = 30;
-const LOOK_LABEL: &str = "换个伙伴";
-const SHOW_LABEL: &str = "互动动作";
 const FIRST_LOOK: usize = 10;
 const FIRST_SHOW: usize = 20;
-const NAMES: [&str; 3] = ["星夜小招", "桃桃猴", "青团龙"];
-const SHOWS: [(&str, &str); 6] = [
-    ("招招手", "wave"),
-    ("比心", "finger-heart"),
-    ("转个圈", "spin"),
-    ("伸懒腰", "stretch"),
-    ("跳支舞", "dance"),
-    ("打哈欠", "yawn"),
-];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
@@ -114,7 +104,7 @@ impl Menu {
             CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
                 name,
-                w!("小招"),
+                text::PET,
                 WS_POPUP | WS_CLIPCHILDREN,
                 rect.left,
                 rect.top,
@@ -203,7 +193,7 @@ impl Menu {
             Page::Home => (NAMES[self.character], 188),
             Page::Looks => (LOOK_LABEL, 200),
             Page::Moves => (SHOW_LABEL, 200),
-            Page::Usage => ("剩余额度", 332),
+            Page::Usage => (text::USAGE_TITLE, 332),
         };
         let rect = win::rect(self.pet)?;
         let center = crate::motion::Point {
@@ -244,13 +234,13 @@ impl Menu {
         }
         match page {
             Page::Home => {
-                self.add(USAGE, "查看用量", 14, 50, 120, 38)?;
+                self.add(USAGE, text::VIEW_USAGE, 14, 50, 120, 38)?;
                 self.add(
                     ROAM,
                     if self.roaming {
-                        "自由漫游   ·   开"
+                        text::ROAM_ON
                     } else {
-                        "自由漫游   ·   关"
+                        text::ROAM_OFF
                     },
                     142,
                     50,
@@ -259,14 +249,14 @@ impl Menu {
                 )?;
                 self.add(LOOK, LOOK_LABEL, 14, 96, 120, 38)?;
                 self.add(SHOW, SHOW_LABEL, 142, 96, 120, 38)?;
-                self.add(QUIT, "退出预览", 14, 142, 248, 32)?;
+                self.add(QUIT, text::EXIT, 14, 142, 248, 32)?;
             }
             Page::Usage => {
                 for i in 0..PAGE_SIZE {
                     self.add(FIRST_ROW + i, "", 14, 50 + i as i32 * 78, 248, 72)?;
                 }
-                self.add(REFRESH, "刷新", 14, 284, 120, 34)?;
-                self.add(MORE, "更多来源", 142, 284, 120, 34)?;
+                self.add(REFRESH, text::REFRESH, 14, 284, 120, 34)?;
+                self.add(MORE, text::MORE, 142, 284, 120, 34)?;
                 self.sync_usage();
             }
             Page::Looks => {
@@ -293,9 +283,9 @@ impl Menu {
             }
         }
         if page != Page::Home {
-            self.add(BACK, "返回", 170, 10, 54, 30)?;
+            self.add(BACK, text::BACK, 170, 10, 54, 30)?;
         }
-        self.add(CLOSE, "×", 230, 10, 32, 30)?;
+        self.add(CLOSE, text::CLOSE, 230, 10, 32, 30)?;
         unsafe {
             let _ = RedrawWindow(
                 Some(self.hwnd),
@@ -396,15 +386,15 @@ impl Menu {
             let text = match id {
                 REFRESH => Some(
                     if usage.reading() {
-                        "刷新中…"
+                        text::REFRESHING
                     } else if usage.warning {
-                        "重试"
+                        text::RETRY
                     } else {
-                        "刷新"
+                        text::REFRESH
                     }
                     .to_string(),
                 ),
-                MORE => usage.more().then(|| "更多来源  ›".to_string()),
+                MORE => usage.more().then(|| text::MORE.to_string()),
                 i if i >= FIRST_ROW => usage.label(i - FIRST_ROW),
                 _ => continue,
             };
