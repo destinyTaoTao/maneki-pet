@@ -30,6 +30,8 @@ pub struct Content {
     rev: u64,
     #[serde(default, rename = "keepPage")]
     keep_page: bool,
+    #[serde(default)]
+    quick: bool,
     title: String,
     back: bool,
     rows: Vec<Item>,
@@ -276,7 +278,8 @@ impl Panel {
         let dpi = unsafe { GetDpiForWindow(self.ui.pet) }.max(96) as i32;
         let px = |n| scale(n, dpi);
         let count = self.content.rows.len().min(64);
-        let quick = self.content.title == "小招" && count == 5 && !self.content.back;
+        let quick =
+            self.content.quick && count == 5 && !self.content.back && self.content.edit.is_none();
         let width = if quick { 300 } else { 296 };
         let field = self.content.edit.is_some();
         let header = if field { 86 } else { 48 };

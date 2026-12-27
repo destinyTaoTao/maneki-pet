@@ -108,12 +108,13 @@ impl Viewer {
                 if msg.message == WM_QUIT {
                     return Ok(());
                 }
+                if self.route(&msg) {
+                    continue;
+                }
                 if msg.hwnd == self.pet.0 {
                     if self.handle(&msg)? {
                         return Ok(());
                     }
-                } else if self.route(&msg) {
-                    continue;
                 } else if let Some(menu) = &mut self.menu {
                     if menu.route(&msg) {
                         continue;

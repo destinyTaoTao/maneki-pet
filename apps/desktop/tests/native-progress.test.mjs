@@ -71,6 +71,16 @@ it("结束的会话不能直达，缺少选择标识时不能提交忽略",async
   expect(view().rows.map(row=>row.label)).not.toContain("从列表移除");
 });
 
+it("快捷定位没有目标时回落到普通进度，从提醒记录返回不会自动跳转后来出现的会话",async()=>{
+  const { items,api,menu,pick,view }=open(true);
+  items[0].sessions=[];
+  await pick("提醒记录");
+  items[0].sessions=[session];
+  menu.back();
+  await vi.waitFor(()=>expect(view().rows?.some(row=>row.label.includes("订单"))).toBe(true),{timeout:500});
+  expect(api.system).not.toHaveBeenCalled();
+});
+
 it("快捷定位失败时可复制对应会话，不会在返回时再次尝试切窗",async()=>{
   const {api,menu,view}=open(true);
   api.system.mockResolvedValue(false);

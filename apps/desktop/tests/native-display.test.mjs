@@ -26,6 +26,7 @@ it("启动只读显示授权，工作状态和人机交互均暂停游走，断�
   event("expression.state",{state:"idle"});
   await desktop.input({action:"open",target:"home"});
   expect(last("page").rows).toHaveLength(5);
+  expect(last("page").quick).toBe(true);
   expect(last("display").available).toBe(false);
   await desktop.input({action:"close"});
   expect(last("display").available).toBe(true);

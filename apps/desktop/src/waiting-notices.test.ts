@@ -105,6 +105,18 @@ it("同一待答重复到达不会再招手，解除后下一轮仍然提示", (
   expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ eventId: "new" }), 1);
 });
 
+it("上一轮可见行的迟到回执不撤下同会话的新一轮待答", () => {
+  const show = vi.fn(() => false);
+  const notices = new WaitingNotices(show, vi.fn());
+  const target = {clientId:"cli", sourceId:"A", host:"dsh", sessionId:"one", phase:"waiting_input"} as const;
+  const next = event("next", 1);
+  notices.receive({...next,payload:{...next.payload,...target,selectionId:"new"}});
+  notices.presented([{...target,selectionId:"old"}, target]);
+  show.mockReturnValue(true);
+  notices.resumePending();
+  expect(show).toHaveBeenCalledTimes(2);
+});
+
 it("概览只消化实际显示的同来源待答，其余同名会话仍可提示", () => {
   const show = vi.fn(() => false);
   const notices = new WaitingNotices(show, vi.fn());

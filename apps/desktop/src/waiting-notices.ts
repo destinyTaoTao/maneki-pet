@@ -58,7 +58,8 @@ export class WaitingNotices {
   presented(targets: SessionTarget[]): void {
     for (const [key, { payload }] of this.pending) {
       if (targets.some(target => target.phase === "waiting_input" && target.clientId === payload.clientId &&
-          target.sourceId === payload.sourceId && target.host === payload.host && target.sessionId === payload.sessionId)) {
+          target.sourceId === payload.sourceId && target.host === payload.host && target.sessionId === payload.sessionId &&
+          (payload.selectionId === undefined || target.selectionId === payload.selectionId))) {
         this.pending.delete(key);
       }
     }

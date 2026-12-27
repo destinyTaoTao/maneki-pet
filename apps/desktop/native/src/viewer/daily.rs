@@ -255,10 +255,13 @@ impl Viewer {
             return true;
         }
         if let Some(b) = &self.daily.bubble {
-            if b.hwnd == msg.hwnd && (msg.message == WM_LBUTTONUP || msg.message == WM_RBUTTONUP) {
-                let y = (msg.lParam.0 >> 16) as i16 as i32;
+            if !self.daily.through() && b.key(self.pet.0, msg) {
+                self.daily.last_scan = None;
+                return true;
+            }
+            if let Some(more) = b.activate(msg) {
                 self.daily
-                    .send(json!({"action":"bubble","id":b.id,"more":b.more_at(y)}));
+                    .send(json!({"action":"bubble","id":b.id,"more":more}));
                 self.daily.bubble = None;
                 return true;
             }
@@ -344,15 +347,24 @@ impl Viewer {
             || self.drag.is_some()
             || !self.daily.available()
             || self.daily.manual
-            || now < self.rest
+            || (now < self.rest && !self.daily.peeked)
         {
             return Ok(());
         }
         let center = self.center();
-        let near = win::cursor()
-            .filter(|p| (p.x - center.x).abs().max((p.y - center.y).abs()) < self.surface.edge / 2);
+        let near = win::cursor().filter(|p| {
+            if mode == Mode::Peek {
+                near_peek(center, *p, self.surface.edge)
+            } else {
+                (p.x - center.x).abs().max((p.y - center.y).abs()) < self.surface.edge / 2
+            }
+        });
         if self.approach.blocks(near, now) || (near.is_some() && mode != Mode::Roam) {
+            let recover = mode == Mode::Peek && (self.daily.peeked || self.daily.slide.is_some());
             self.pause(now);
+            if recover {
+                self.recover()?;
+            }
             return Ok(());
         }
         if self.player.busy() || self.daily.in_motion() || self.daily.peeked {
@@ -441,7 +453,7 @@ impl Viewer {
                 self.daily.hovering = None;
             }
             if let Some(b) = &mut self.daily.bubble {
-                let reading = hover == Some(b.hwnd);
+                let reading = hover == Some(b.hwnd) || b.focused();
                 if b.reading != reading {
                     b.reading = reading;
                     let id = b.id;
@@ -487,9 +499,22 @@ impl Viewer {
     }
 }
 
+fn near_peek(center: Point, cursor: Point, edge: i32) -> bool {
+    (cursor.x - center.x).abs().max((cursor.y - center.y).abs()) <= edge / 2 + edge / 16
+}
+
 fn valid_state(clip: &str) -> bool {
     matches!(
         clip,
         "idle" | "thinking" | "working" | "waiting" | "celebrating" | "error" | "sleeping"
     )
+}
+
+#[test]
+fn approaching_a_peeking_pet_recovers_it_even_during_the_pause_between_legs() {
+    let center = Point { x: 9, y: 450 };
+    assert!(near_peek(center, Point { x: 158, y: 452 }, 336));
+    assert!(near_peek(center, Point { x: 180, y: 442 }, 336));
+    assert!(!near_peek(center, Point { x: 340, y: 420 }, 336));
+    assert!(!near_peek(center, Point { x: 11, y: 100 }, 336));
 }

@@ -180,7 +180,7 @@ export function createDesktop(api: NativeApi) {
     }},
     {label:uiText.dndLabel, value:(model.dnd===undefined?copy.syncing:model.dnd?copy.on:copy.off),pick:async()=>{await model.toggleDnd();page.close();}},
     {label:copy.settings,pick:()=>page.go(settings)},
-  ]);
+  ], {quick:true});
 
   function syncBadge() {
     const now = performance.now();
@@ -315,7 +315,7 @@ export function createDesktop(api: NativeApi) {
         observations++;
         clearTimeout(pending);
         pending=setTimeout(()=>{
-          if (menu.screen===progress.progress || menu.screen===progress.overview) menu.refresh();
+          if (progress.showingList(menu.screen)) menu.refresh();
         },250);
         break;
       case "assistant.changed":

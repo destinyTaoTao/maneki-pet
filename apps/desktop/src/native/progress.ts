@@ -94,22 +94,28 @@ export function progressScreens(api: NativeApi, connections: Screen, presented: 
     };
   }
 
-  const list = (overview: boolean, requested?: SessionTarget, jump = false): Screen => async page => {
-    if (!jump && !page.refreshing) page.show(copy.progress, [{label:copy.loading}]);
+  // 快捷键只在本次触发时定位一次，返回或刷新列表不能重放切窗。
+  const locate = (requested?: SessionTarget): Screen => async page => {
     const sources = await read(page.signal);
     if (page.signal.aborted) return;
     const selected = requested && findCurrentSession(sources,requested);
     const board = sessionBoard(sources,selected);
+    const first = requested ? board.rows.find(row => row.session === selected) : board.visible[0];
+    if (!first || first.rank > 1) return page.replace(requested ? stale : progress);
+    return focus(page, sessionTarget(first), details(first, board.rows, true));
+  };
+
+  const list = (overview: boolean, changed = false): Screen => async page => {
+    if (!page.refreshing) page.show(copy.progress, [{label:copy.loading}]);
+    const sources = await read(page.signal);
+    if (page.signal.aborted) return;
+    const board = sessionBoard(sources);
     const visible = overview ? board.rows.filter(r=>r.rank <= 1).slice(0,2) : board.visible;
-    const first = selected ? visible.find(row => row.session === selected) : !requested ? visible[0] : undefined;
-    if (jump && first && first.rank <= 1) {
-      return focus(page,sessionTarget(first),details(first, board.rows, true));
-    }
     const rows: Row[] = [];
-    if (requested && !selected) rows.push({label:copy.stale,detail:copy.latest});
+    if (changed && !page.refreshing) rows.push({label:copy.stale,detail:copy.latest});
     if (!visible.length) rows.push({ label: overview ? copy.noActive : copy.empty,
       detail: copy.connectHint, pick:() => page.go(connections) });
-    for (const {row,heading} of groupSessions(visible,grouping,selected)) {
+    for (const {row,heading} of groupSessions(visible,grouping)) {
       const {project,identifier} = sessionLocation(row,board.rows);
       const {host,session} = row;
       rows.push({
@@ -129,6 +135,7 @@ export function progressScreens(api: NativeApi, connections: Screen, presented: 
     rows.push({label:copy.history,pick:() => page.go(history)}, {label:copy.refresh,pick:page.reload});
     page.show(copy.count(board.waiting, board.active),rows);
   };
-  const progress: Screen = list(false);
-  return {progress, overview:list(true), locate:(target?:SessionTarget)=>list(false,target,true), history};
+  const progress = list(false), stale = list(false,true), overview = list(true);
+  return {progress, overview, locate, history,
+    showingList:(screen: Screen | undefined) => screen === progress || screen === stale || screen === overview};
 }

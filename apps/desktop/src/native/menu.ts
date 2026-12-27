@@ -14,7 +14,7 @@ export type Screen = (page: Page) => void | Promise<void>;
 export interface Page {
   readonly signal: AbortSignal;
   readonly refreshing: boolean;
-  show(title: string, rows: Row[], edit?: Edit): void;
+  show(title: string, rows: Row[], options?: Edit | { quick: true }): void;
   go(screen: Screen): void;
   replace(screen: Screen): void;
   reload(): void;
@@ -98,12 +98,14 @@ export class NativeMenu {
     const page: Page = {
       signal,
       refreshing,
-      show: (title, rows, edit) => {
+      show: (title, rows, options) => {
         if (signal.aborted) return;
+        const edit = options && "hint" in options ? options : undefined;
         this.rows = rows.slice(0, 64);
         this.edit = edit;
         this.send({
           kind: "page", rev: ++this.rev, title: plain(title, 48), back: this.stack.length > 1,
+          ...(options && "quick" in options && { quick:true }),
           ...(refreshing && { keepPage: true }),
           rows: this.rows.map(({ label, value, detail, pick }) => ({
             label: plain(label) + (value ? "\t" + plain(value, 64) : ""),
@@ -116,7 +118,8 @@ export class NativeMenu {
       replace: next => {
         if (!signal.aborted) {
           this.stack.pop();
-          this.push(next);
+          if (this.screen === next) this.redraw();
+          else this.push(next);
         }
       },
       reload: () => { if (!signal.aborted) this.redraw(); },
