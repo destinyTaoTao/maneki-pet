@@ -8,6 +8,21 @@ const row = (seconds, total = 300, runtime = 32, cpu = "", count = 1) =>
 const csv = (...rows) => [header, ...rows, ""].join("\r\n");
 
 describe("Windows 进程树长测", () => {
+  it("Win32 短测兼容带读取失败计数的导出，缺读和非法计数均不能通过", () => {
+    const sample = [
+      header.replace('"DesktopMiB"', '"MissedReads","DesktopMiB"'),
+      '"0","3","52","0","15.387","0","35.375","1",',
+      '"2.012","3","52.1","0","15.387","0","35.475","1","0.073"',
+    ].join("\r\n");
+    expect(summarizeResources(sample, 2, 2, "native")).toMatchObject({
+      complete: true, cpuComplete: true, samples: 2, total: { peak: 52.1 },
+    });
+    for (const count of ["1", "0.1", "", "-1"]) {
+      const incomplete = sample.replace('"52.1","0"', '"52.1","' + count + '"');
+      expect(() => summarizeResources(incomplete, 2, 2, "native")).toThrow();
+    }
+  });
+
   it("原生预览必须显式选择，不能把日用版丢失 WebView 或预览漏计 Runtime 当成达标", () => {
     const log = csv(row(0, 47), row(30, 47, 32, 0.1), row(45, 100, 85, 0.4));
     expect(summarizeResources(log, 45, 30).complete).toBe(false);

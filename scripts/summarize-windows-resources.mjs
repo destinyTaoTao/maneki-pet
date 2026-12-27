@@ -9,7 +9,9 @@ const round = value => Math.round(value * 1000) / 1000;
 function parseSamples(csv) {
   const lines = csv.replace(/^\uFEFF/, "").trimEnd().split(/\r?\n/);
   const header = lines.shift().split(",").map(v => v.replace(/^"([^"]+)"$/, "$1"));
-  const required = header.some(k => roles.includes(k)) ? [...columns, ...roles] : columns;
+  const required = [...columns];
+  if (header.some(k => roles.includes(k))) required.push(...roles);
+  if (header.includes("MissedReads")) required.push("MissedReads");
   if (!lines.length || !required.every(k => header.includes(k)) ||
       header.length !== new Set(header).size || header.some(k => k !== "Utc" && !required.includes(k))) {
     throw new Error("缺少采样数据或列名不匹配");
@@ -28,6 +30,8 @@ function parseSamples(csv) {
         continue;
       }
       if (!value && key === "CpuPercent") continue;
+      // Win32 与连续驻留共用采样器。历史 CSV 没有这一列，新数据必须全程无缺读。
+      if (key === "MissedReads" && value !== "0") invalid();
       if (!/^\d+(?:\.\d+)?$/.test(value) || !Number.isFinite(Number(value))) invalid();
       row[key] = Number(value);
     }
