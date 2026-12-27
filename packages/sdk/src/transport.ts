@@ -1,9 +1,12 @@
-type LocalMethod = "GET" | "POST" | "PUT" | "DELETE";
+import type { WeatherPlace } from "@maneki-pet/core";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { Agent, request, type IncomingHttpHeaders, type IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 import { basename } from "node:path";
+
+type LocalMethod = "GET" | "POST" | "PUT" | "DELETE";
+const citySearch = "/v1/assistant/weather/search";
 
 export class ManekiClientError extends Error {
   constructor(message: string, readonly status?: number) {
@@ -71,7 +74,7 @@ export function readPairedCredential(path: string): PairedCredential {
   }
 }
 
-async function readJson(response: IncomingMessage, maxBytes: number): Promise<Record<string, unknown>> {
+async function readJson(response: IncomingMessage, maxBytes: number): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of response) {
@@ -85,10 +88,27 @@ async function readJson(response: IncomingMessage, maxBytes: number): Promise<Re
   } catch {
     throw new ManekiClientError("Runtime 响应格式无效");
   }
-  if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-    return parsed as Record<string, unknown>;
+  return parsed;
+}
+
+function record(value: unknown): Record<string, unknown> {
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
   }
   throw new ManekiClientError("Runtime 响应格式无效");
+}
+
+function cityList(value: unknown): WeatherPlace[] {
+  if (!Array.isArray(value) || value.length > 5) throw new ManekiClientError("Runtime 响应格式无效");
+  return value.map(row => {
+    const { id, name, region, country } = record(row);
+    if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0 ||
+        typeof name !== "string" || typeof region !== "string" || typeof country !== "string" ||
+        [name, region, country].some(text => text.length > 64 || /[\p{Cc}\p{Cf}]/u.test(text))) {
+      throw new ManekiClientError("Runtime 响应格式无效");
+    }
+    return { id, name, region, country };
+  });
 }
 
 function sendOnAgent(
@@ -121,13 +141,15 @@ function sendOnAgent(
 
 // 需要向后兼容的上报可在同连接的身份校验完成后再确定可选字段。
 type TransportPayload = object | ((headers: Readonly<IncomingHttpHeaders>) => object);
+type ExchangeOptions = { signal?: AbortSignal; maxBytes?: number; expectedStatuses?: number[] };
 
 export interface TransportExchange {
+  (method: "POST", path: typeof citySearch, payload?: TransportPayload, options?: ExchangeOptions): Promise<WeatherPlace[]>;
   (
     method: LocalMethod,
     path: string,
     payload?: TransportPayload,
-    options?: { signal?: AbortSignal; maxBytes?: number; expectedStatuses?: number[] },
+    options?: ExchangeOptions,
   ): Promise<Record<string, unknown>>;
   credential(): PairedCredential;
 }
@@ -145,12 +167,14 @@ export function createTransport(options: ManekiClientOptions): TransportExchange
     return Number(portText);
   };
 
-  const exchange = async (
+  function exchange(method: "POST", path: typeof citySearch, payload?: TransportPayload, opts?: ExchangeOptions): Promise<WeatherPlace[]>;
+  function exchange(method: LocalMethod, path: string, payload?: TransportPayload, opts?: ExchangeOptions): Promise<Record<string, unknown>>;
+  async function exchange(
     method: LocalMethod,
     path: string,
     payload?: TransportPayload,
-    callOptions?: { signal?: AbortSignal; maxBytes?: number; expectedStatuses?: number[] },
-  ): Promise<Record<string, unknown>> => {
+    callOptions?: ExchangeOptions,
+  ): Promise<Record<string, unknown> | WeatherPlace[]> {
     const cred = readPairedCredential(options.tokenFile);
     const port = resolvePort(cred);
     const signal = callOptions?.signal
@@ -167,7 +191,7 @@ export function createTransport(options: ManekiClientOptions): TransportExchange
         healthRes.response.destroy();
         throw new ManekiClientError(`Runtime 健康检查失败 (HTTP ${healthRes.response.statusCode})`, healthRes.response.statusCode);
       }
-      const health = await readJson(healthRes.response, 4096);
+      const health = record(await readJson(healthRes.response, 4096));
       const tokenHash = createHash("sha256").update(cred.token, "utf8").digest("hex");
       const expected = createHmac("sha256", Buffer.from(tokenHash, "hex"))
         .update(JSON.stringify(["maneki-client-proof-v2", cred.clientId, challenge, cred.instanceId, port]))
@@ -198,18 +222,17 @@ export function createTransport(options: ManekiClientOptions): TransportExchange
       const expectedStatuses = callOptions?.expectedStatuses ?? (method === "GET" ? [200] : [200, 202]);
       const body = await readJson(opRes.response, callOptions?.maxBytes ?? 640 * 1024);
       if (!expectedStatuses.includes(opRes.response.statusCode ?? 0)) {
-        const code = typeof body.error === "string" ? body.error : `HTTP ${opRes.response.statusCode}`;
+        const { error } = record(body);
+        const code = typeof error === "string" ? error : `HTTP ${opRes.response.statusCode}`;
         throw new ManekiClientError(`Runtime 拒绝请求 (${code})`, opRes.response.statusCode);
       }
-      return body;
+      return method === "POST" && path === citySearch ? cityList(body) : record(body);
     } catch (error) {
       if (error instanceof ManekiClientError) throw error;
       throw new ManekiClientError(signal.aborted ? "请求 Runtime 超时或已取消" : "无法连接本机 Maneki Runtime");
     } finally {
       agent.destroy();
     }
-  };
-
-  exchange.credential = () => readPairedCredential(options.tokenFile);
-  return exchange;
+  }
+  return Object.assign(exchange, {credential: () => readPairedCredential(options.tokenFile)});
 }

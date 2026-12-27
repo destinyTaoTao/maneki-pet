@@ -16,6 +16,25 @@ afterEach(async () => {
 });
 
 describe("Maneki v2 unified SDK", () => {
+  it("仅已授权的城市搜索接受地点列表，响应不含原始坐标", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "maneki-sdk-weather-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const runtime = await startRuntime({ configDir: dir, port: 0 });
+    cleanups.push(() => runtime.stop());
+    await clientCredential(dir, runtime.port, "assistant-client", "desktop-assistant", "desktop,assistant,settings,express,briefing", true);
+    const assistant = createTransport({ tokenFile: join(dir, "assistant-client.json") });
+    const request = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({
+      results: [{id: 123, name: "测试", admin1: "北区", country:"中国", latitude: 30, longitude: 120}],
+    }));
+    try {
+      await expect(assistant("POST", "/v1/assistant/weather/search", {name:"测试"})).resolves.toEqual([
+        {id:123, name:"测试", region:"北区", country:"中国"},
+      ]);
+      await expect(assistant("POST", "/v1/assistant/weather/search", {name:"x"})).rejects.toMatchObject({status:400});
+      expect(request).toHaveBeenCalledTimes(1);
+    } finally { request.mockRestore(); }
+  }, 15_000);
+
   it("配置读写与删除仍校验同一连接和桌面权限，不返回密钥", async () => {
     const dir = mkdtempSync(join(tmpdir(), "maneki-sdk-native-"));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
