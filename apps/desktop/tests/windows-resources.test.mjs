@@ -12,7 +12,7 @@ describe("Windows 进程树长测", () => {
     const log = csv(row(0, 47), row(30, 47, 32, 0.1), row(45, 100, 85, 0.4));
     expect(summarizeResources(log, 45, 30).complete).toBe(false);
     expect(summarizeResources(log, 45, 30, "native")).toMatchObject({
-      complete: true, webView2: { peak: 0 }, desktop: { median: 15 }, atLeast100: 1,
+      complete: true, cpuComplete: true, webView2: { peak: 0 }, desktop: { median: 15 }, atLeast100: 1,
       cpu: { valid: 2, mean: 0.25, weightedMean: 0.2, validSeconds: 45 },
     });
     expect(summarizeResources(csv(row(0, 47), row(30)), 30, 30, "native").complete).toBe(false);
@@ -24,11 +24,19 @@ describe("Windows 进程树长测", () => {
     const log = csv(row(0), row(30.5, 301, 75, 0), row(60.6, 290, 76), row(75.5, 291, 31, 2));
     const report = summarizeResources("\ufeff" + log, 75, 30);
     expect(report).toMatchObject({
-      complete: true, samples: 4, elapsedSeconds: 75.5, missed: 0,
+      complete: true, cpuComplete: false, samples: 4, elapsedSeconds: 75.5, missed: 0,
       cpu: { valid: 2, mean: 1 }, over300: 1, runtimeOver75: 1,
       total: { median: 295.5, p95: 301, peak: 301 }, runtime: { peak: 76 },
     });
     expect(report.gpu).toBeUndefined();
+  });
+
+  it("进程更替时可完整采到内存，但不能将未知的 CPU 统计为零", () => {
+    const report = summarizeResources(csv(row(0, 47), row(2, 47)), 2, 2, "native");
+    expect(report).toMatchObject({
+      complete: true, cpuComplete: false,
+      cpu: { valid: 0, validSeconds: 0, weightedMean: null },
+    });
   });
 
   it("识别按小时的增长、额外管理进程和 WebView2 分项，小时边界不重复计入", () => {

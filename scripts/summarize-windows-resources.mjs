@@ -107,13 +107,14 @@ export function summarizeResources(csv, duration = 86400, interval = 30, desktop
   const incompleteTreeSamples = rows.filter(r => !r.DesktopMiB || !r.RuntimeProcesses || !r.RuntimeMiB ||
     (desktop === "native" ? r.WebView2MiB !== 0 : !r.WebView2MiB || r.WebView2RendererMiB === 0)).length;
   const peak = rows.reduce((a, b) => b.TotalMiB > a.TotalMiB ? b : a);
+  const complete = elapsedSeconds >= duration && !missed && !wallClockGaps && !incompleteTreeSamples;
   return {
     peakSample: {
       elapsedSeconds: peak.ElapsedSeconds, processes: peak.Processes, totalMiB: peak.TotalMiB,
       desktopMiB: peak.DesktopMiB, runtimeMiB: peak.RuntimeMiB, webView2MiB: peak.WebView2MiB,
       otherMiB: Math.max(0, round(peak.TotalMiB - peak.DesktopMiB - peak.RuntimeMiB - peak.WebView2MiB)),
     },
-    complete: elapsedSeconds >= duration && !missed && !wallClockGaps && !incompleteTreeSamples,
+    complete, cpuComplete: complete && rows.every((r, i) => i === 0 || r.cpuSeconds > 0),
     elapsedSeconds, maxGapSeconds: round(maxGapSeconds), missed, wallClockGaps, incompleteTreeSamples,
     extraRuntimeSamples: rows.filter(r => r.RuntimeProcesses > 1).length,
     ...metrics(rows), hours: Array.from(hours, ([hour, group]) => ({ hour, ...metrics(group) })),

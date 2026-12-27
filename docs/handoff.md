@@ -21,6 +21,19 @@ node scripts/summarize-windows-resources.mjs $out 150 2 --native
 
 3. 最后一条命令需要 PowerShell 7，单独运行，测量期间会在角色下临时显示白底。它只在内存比较相邻采样中角色矩形的 RGB，至少 16 个像素发生变化算一次。不要移动窗口，避免遮挡或进入全屏。结果受显示器刷新率、采样间隙、气泡及其他动作影响。结合采样间隙和可见变化间隔判断卡顿，不能将读数当成显示驱动的完整呈现记录。
 
+### 用量菜单的短时开销
+
+先关闭菜单，等上次读取结束。在 PowerShell 7 x64 单独运行以下命令，看到采样提示后再打开用量。分别做一次只读新鲜缓存、一次手动刷新，记录本轮是否实际拉起宿主 CLI。脚本只采样，操作由测试者完成。
+
+```powershell
+./scripts/measure-usage-burst.ps1 -DesktopId $desktopId -RuntimeId $runtimeId -Seconds 20 -Verbose |
+  ConvertTo-Json -Depth 4
+```
+
+- 只统计两个指定进程及其子树。通过创建时间校验父子关系，保留已观察到的进程句柄，到结束时读取累计 CPU。新进程从创建起计时，原有进程扣除初值。`CpuMs` 为内核态和用户态合计，`CpuPercent` 按采样实际时长和逻辑处理器数折算。
+- `Groups` 按直接子进程归类，组内包含控制台等辅助进程。`DirectChildren` 是直接子进程数，`Seen` 包含后代，`AliveAtEnd` 是结束时仍在运行的数量。原生预览的 `Reader` 应在完成后归零。`AtTotalPeakMiB` 给出整树最高一次读数的分项，不要相加各组独立峰值。
+- 核对 `MaxGapMs`、`MissedReads` 和实际操作次数。短于两次快照间隙的进程仍可能漏采，进程内存也非原子读取，结果只表示观察到的峰值。长测的 `complete` 表示采样时段与进程树完整，`cpuComplete` 另外要求所有相邻区间都有有效差分。
+
 ## 从哪里继续
 
 **优先核对真实宿主落点和长期使用。** 日用机已使用原始安装包完成 [alpha.7 → alpha.8 原位升级](roadmap.md#alpha8-日用机原位升级)，核对了开始菜单重启与真实额度切换。旧版的 [7 小时 30 分钟采样](roadmap.md#日用版阶段采样)单独保留。[alpha.8](roadmap.md#020-alpha8--常驻资源与用量可读性) 的对照使用独立用户数据、回环端口与应用标识。两版随包程序已通过[隔离升级](roadmap.md#alpha8-打包与隔离升级)。右键和托盘共用同一个桌宠窗口，原有的守夜入口改为「进度」。菜单与升级结果见[安装与交互复验](roadmap.md#alpha7-安装与交互复验)。
