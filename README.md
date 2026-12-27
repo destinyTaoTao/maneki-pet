@@ -42,6 +42,8 @@ Copy-Item -LiteralPath apps/desktop/native/target/release/maneki-native.exe -Des
 
 用量读取程序沿用安装版的 Node 24.12.0 x64 构建要求，运行时通过已有配对连接到日用版的 Runtime。预览不创建配对。带 ⇄ 的行可以点击轮换。
 
+要打包已提交的预览，在工作区构建完成后用 PowerShell 7 运行 `./scripts/package-native-windows.ps1`。需要 Windows SDK 和 MSVC x64 工具链。脚本重建图集和读取程序、运行原生测试，输出未签名的独立文件夹、ZIP 和校验文件到 `dist/releases/`。使用时完整解压，打开 `maneki-native.exe`。[预览用法](apps/desktop/native/PREVIEW.zh-CN.md) · [同机测量](docs/handoff.md#原生预览与安装版同机对照)
+
 ## 从源码启动
 
 需要 Node.js 22+、Corepack、FFmpeg 和 ffprobe（用于校验素材），以及 Windows 上构建 Tauri 所需的 Rust MSVC 工具链、Visual Studio C++ Build Tools 和 WebView2。在仓库根目录运行：
