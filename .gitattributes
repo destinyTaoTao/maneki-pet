@@ -1,3 +1,5 @@
 * text=auto eol=lf
 *.bat text eol=crlf
 *.cmd text eol=crlf
+# 此上游文件末尾带空行，保留原字节以核对 SHA-256。
+apps/desktop/native/notices/libvpx-LICENSE.txt text eol=lf whitespace=-blank-at-eof

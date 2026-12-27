@@ -11,6 +11,21 @@ use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDL
 use windows::Win32::System::Com::*;
 
 mod display;
+#[cfg(feature = "vp9")]
+mod vp9;
+#[cfg(feature = "vp9")]
+use vp9::decode;
+#[cfg(feature = "vp9")]
+const INDEX_RAW: &str = include_str!("../target/vp9-index.json");
+#[cfg(not(feature = "vp9"))]
+const INDEX_RAW: &str = include_str!("../target/native-index.json");
+const EXTENSION: &str = if cfg!(feature = "vp9") { "vp9" } else { "png" };
+#[cfg(test)]
+const TEST_ROOT: &str = if cfg!(feature = "vp9") {
+    "target/vp9"
+} else {
+    "target/atlas"
+};
 pub use display::Display;
 
 const SIDE: u32 = 384;
@@ -48,14 +63,11 @@ type Index = BTreeMap<String, BTreeMap<String, Entry>>;
 
 fn index() -> &'static Index {
     static INDEX: OnceLock<Index> = OnceLock::new();
-    INDEX.get_or_init(|| {
-        serde_json::from_str(include_str!("../target/native-index.json"))
-            .expect("构建期图集索引无效")
-    })
+    INDEX.get_or_init(|| serde_json::from_str(INDEX_RAW).expect("构建期图集索引无效"))
 }
 
-fn read_verified(root: &Path, key: &Request, entry: &Entry) -> Option<Vec<u8>> {
-    let path = root.join(format!("{}.{}.png", key.character, key.clip));
+fn read_verified(root: &Path, key: &Request, entry: &Entry, extension: &str) -> Option<Vec<u8>> {
+    let path = root.join(format!("{}.{}.{extension}", key.character, key.clip));
     if fs::symlink_metadata(root).ok()?.file_attributes() & REPARSE != 0
         || fs::symlink_metadata(&path).ok()?.file_attributes() & REPARSE != 0
     {
@@ -66,15 +78,15 @@ fn read_verified(root: &Path, key: &Request, entry: &Entry) -> Option<Vec<u8>> {
     if !info.is_file() || info.len() != entry.bytes || entry.bytes > 20 * 1024 * 1024 {
         return None;
     }
-    let mut png = Vec::with_capacity(entry.bytes as usize);
-    file.take(entry.bytes + 1).read_to_end(&mut png).ok()?;
-    if png.len() as u64 != entry.bytes {
+    let mut bytes = Vec::with_capacity(entry.bytes as usize);
+    file.take(entry.bytes + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 != entry.bytes {
         return None;
     }
     let mut digest = [0u8; 32];
     // SAFETY: 系统 SHA-256 伪句柄，无密钥。输入和输出在同步调用期间有效。
     unsafe {
-        BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, &png, &mut digest)
+        BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, &bytes, &mut digest)
             .ok()
             .ok()?
     };
@@ -82,7 +94,7 @@ fn read_verified(root: &Path, key: &Request, entry: &Entry) -> Option<Vec<u8>> {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
-    (hex == entry.sha256).then_some(png)
+    (hex == entry.sha256).then_some(bytes)
 }
 
 // 只存每行有内容的连续区间。长尾巴、星光与身体之间的透明区不占像素缓存。
@@ -148,7 +160,7 @@ pub struct Clip {
 #[test]
 fn high_dpi_only_magnifies_the_presented_frame() {
     let request = Request::new("starlight-neko", "idle", 1120, false);
-    let clip = load(Path::new("target/atlas"), &request).unwrap();
+    let clip = load(Path::new(TEST_ROOT), &request).unwrap();
     assert!(clip.area <= (SIDE * SIDE) as usize);
     assert!(clip.pixels.len() * 4 < 20 * 1024 * 1024);
     let mut display = Display::new(request.edge).unwrap();
@@ -227,17 +239,21 @@ pub fn load(root: &Path, key: &Request) -> Option<Clip> {
     {
         return None;
     }
-    let png = read_verified(root, key, entry)?;
+    let data = read_verified(root, key, entry, EXTENSION)?;
     // SAFETY: 每个解码任务在自己的 MTA 线程上完成，所有 WIC 对象均先于字节和 COM 释放。
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
-        let result = decode(&png, entry.frames, key);
+        let result = decode(&data, entry.frames, key);
         CoUninitialize();
         result
     }
 }
 
-unsafe fn decode(png: &[u8], frames: u32, key: &Request) -> Option<Clip> {
+#[cfg(not(feature = "vp9"))]
+use self::decode_png as decode;
+
+#[cfg(any(test, not(feature = "vp9")))]
+unsafe fn decode_png(png: &[u8], frames: u32, key: &Request) -> Option<Clip> {
     let factory: IWICImagingFactory =
         CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
     let stream = factory.CreateStream().ok()?;
@@ -267,26 +283,37 @@ unsafe fn decode(png: &[u8], frames: u32, key: &Request) -> Option<Clip> {
     let scale = factory.CreateBitmapScaler().ok()?;
     // 放大时保留半透明边缘参与插值，在最终显示尺寸上判定穿透。
     let edge = key.edge.min(SIDE);
-    let min_alpha = if key.edge > SIDE { 1 } else { HIT_ALPHA };
     let width = COLUMNS * edge;
     scale
         .Initialize(&convert, width, rows * edge, WICBitmapInterpolationModeFant)
         .ok()?;
-    let mut strip = vec![0u32; (width * edge) as usize];
-    let mut result = Vec::with_capacity(frames as usize);
-    // 同一动作的像素连续存放，避免每个源帧反复扩容后在 Windows 堆中留下小块空闲内存。
-    let mut pixels = Vec::with_capacity((edge * edge * frames / 4) as usize);
-    for y in 0..rows {
+    collect_frames(frames, key, |y, bytes| {
         let area = WICRect {
             X: 0,
             Y: (y * edge) as i32,
             Width: width as i32,
             Height: edge as i32,
         };
-        // SAFETY: strip 是有效、独占的 u32 缓冲，字节视图只用于此次写入。
-        let bytes =
-            std::slice::from_raw_parts_mut(strip.as_mut_ptr().cast::<u8>(), strip.len() * 4);
-        scale.CopyPixels(&area, width * 4, bytes).ok()?;
+        scale.CopyPixels(&area, width * 4, bytes).ok()
+    })
+}
+
+fn collect_frames(
+    frames: u32,
+    key: &Request,
+    mut read: impl FnMut(u32, &mut [u8]) -> Option<()>,
+) -> Option<Clip> {
+    let edge = key.edge.min(SIDE);
+    let min_alpha = if key.edge > SIDE { 1 } else { HIT_ALPHA };
+    let mut strip = vec![0u32; (COLUMNS * edge * edge) as usize];
+    let mut result = Vec::with_capacity(frames as usize);
+    let mut pixels = Vec::with_capacity((edge * edge * frames / 4) as usize);
+    for y in 0..frames / COLUMNS {
+        // SAFETY: strip 是有效、独占的 u32 缓冲，字节视图仅用于本次写入。
+        let bytes = unsafe {
+            std::slice::from_raw_parts_mut(strip.as_mut_ptr().cast::<u8>(), strip.len() * 4)
+        };
+        read(y, bytes)?;
         for column in 0..COLUMNS {
             result.push(Frame::from_strip(
                 &strip,
@@ -305,4 +332,60 @@ unsafe fn decode(png: &[u8], frames: u32, key: &Request) -> Option<Clip> {
         area: (edge * edge) as usize,
         display_edge: key.edge,
     })
+}
+
+#[cfg(all(test, feature = "vp9"))]
+#[test]
+fn all_frames_match_the_lossless_reference() {
+    let reference: Index = serde_json::from_slice(
+        &fs::read("target/native-index.json").expect("请先运行 prepare-native.mjs 生成无损对照组"),
+    )
+    .unwrap();
+    let mut expected = vec![0; (SIDE * SIDE) as usize];
+    let mut actual = expected.clone();
+    let mut total = 0;
+    let mut worst = 0.0_f64;
+    let mut max_alpha = 0;
+    assert_eq!(reference.len(), index().len());
+    for (name, clips) in index() {
+        assert_eq!(reference[name].len(), clips.len());
+        for (id, entry) in clips {
+            let key = Request::new(name, id, SIDE, false);
+            let original = &reference[name][id];
+            assert_eq!(original.frames, entry.frames);
+            let png = read_verified(Path::new("target/atlas"), &key, original, "png").unwrap();
+            // SAFETY: 对照组使用与生产加载器相同的线程内 WIC 生命周期。
+            let baseline = unsafe {
+                CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
+                let clip = decode_png(&png, original.frames, &key);
+                CoUninitialize();
+                clip.unwrap()
+            };
+            let candidate = load(Path::new(TEST_ROOT), &key).unwrap();
+            for frame in 0..entry.frames as usize {
+                total += 1;
+                assert!(baseline.paint(frame, &mut expected));
+                assert!(candidate.paint(frame, &mut actual));
+                let (mut count, mut difference, mut hits) = (0, 0_u64, 0);
+                for (&p, &q) in expected.iter().zip(&actual) {
+                    if p | q == 0 {
+                        continue;
+                    }
+                    count += 1;
+                    hits += u32::from((p == 0) != (q == 0));
+                    max_alpha = max_alpha.max((p >> 24).abs_diff(q >> 24));
+                    for shift in [0, 8, 16] {
+                        difference += ((p >> shift) as u8).abs_diff((q >> shift) as u8) as u64;
+                    }
+                }
+                let mean = difference as f64 / (3. * count as f64);
+                worst = worst.max(mean);
+                assert!(hits == 0 && max_alpha <= 1 && mean < 2.0,
+                    "{name}.{id} frame {frame}: hit diff {hits}, max alpha diff {max_alpha}, mean RGB diff {mean}");
+            }
+        }
+    }
+    println!(
+        "{total} frames, worst visible RGB MAE {worst:.5}, maximum alpha difference {max_alpha}"
+    );
 }

@@ -257,11 +257,16 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const TEST_ROOT: &str = if cfg!(feature = "vp9") {
+        "target/vp9"
+    } else {
+        "target/atlas"
+    };
 
     #[test]
     fn reduced_motion_holds_the_first_frame_but_allows_requested_actions() {
         let mut player = Player::new(
-            Path::new("target/atlas"),
+            Path::new(TEST_ROOT),
             Request::new(CHARACTERS[0], "idle", 224, false),
         );
         player.reduce_motion(true);
@@ -290,7 +295,7 @@ mod tests {
     #[test]
     fn dpi_changes_preserve_loading_and_active_responses_then_use_the_latest_size() {
         let mut player = Player::new(
-            Path::new("target/atlas"),
+            Path::new(TEST_ROOT),
             Request::new(CHARACTERS[0], "idle", 224, false),
         );
         let end = Instant::now() + Duration::from_secs(10);
@@ -323,7 +328,7 @@ mod tests {
     #[test]
     fn taps_never_cancel_a_character_or_dpi_switch_and_queue_once() {
         let mut player = Player::new(
-            Path::new("target/atlas"),
+            Path::new(TEST_ROOT),
             Request::new(CHARACTERS[0], "idle", 224, false),
         );
         player.select(CHARACTERS[1], 224);
@@ -366,7 +371,7 @@ mod tests {
     #[test]
     fn a_late_decode_cannot_replace_a_newer_choice_or_restart_a_cancelled_walk() {
         let mut player = Player::new(
-            Path::new("target/atlas"),
+            Path::new(TEST_ROOT),
             Request::new(CHARACTERS[0], "idle", 224, false),
         );
         player.select(CHARACTERS[1], 224);

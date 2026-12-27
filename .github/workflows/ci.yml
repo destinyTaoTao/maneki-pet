@@ -30,6 +30,18 @@ jobs:
           rustup default stable-x86_64-pc-windows-msvc
       - run: corepack pnpm install --frozen-lockfile
       - run: corepack pnpm -r build
+      - name: Cache Windows static codec packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: libvpx-x64-msvc-${{ hashFiles('scripts/prepare-libvpx.ps1') }}
+      - name: Build the pinned native codec and prepare original VP9 packets
+        shell: pwsh
+        run: |
+          $env:VCPKG_DEFAULT_BINARY_CACHE = Join-Path $env:RUNNER_TEMP 'vcpkg-cache'
+          New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+          ./scripts/prepare-libvpx.ps1
+          node apps/desktop/scripts/prepare-native.mjs --vp9
       - run: corepack pnpm -r typecheck
       # Windows 跑批时，多个文件会同时启动真实 Node、Git Bash 和 FFmpeg。
       # 只限制跨文件并行度；同一测试内的并发连接、超时和断言保持不变。
@@ -47,4 +59,5 @@ jobs:
           Add-Type -Path ./scripts/usage-probe.cs
           node apps/desktop/scripts/prepare-native.mjs &&
           node packages/runtime/scripts/build-native-usage.mjs &&
-          cargo test --release --locked --manifest-path apps/desktop/native/Cargo.toml
+          cargo test --release --locked --manifest-path apps/desktop/native/Cargo.toml &&
+          cargo test --release --locked --features vp9 --manifest-path apps/desktop/native/Cargo.toml

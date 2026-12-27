@@ -32,7 +32,15 @@ fn start() -> Result<()> {
     }
     let root = std::env::current_exe()
         .ok()
-        .and_then(|p| p.parent().map(|p| p.join("atlas")))
+        .and_then(|p| {
+            p.parent().map(|p| {
+                p.join(if cfg!(feature = "vp9") {
+                    "vp9"
+                } else {
+                    "atlas"
+                })
+            })
+        })
         .ok_or(E_INVALIDARG)?;
     let pet = win::Pet::create()?;
     let key = Request::new(&character, "idle", win::edge(pet.0), false);

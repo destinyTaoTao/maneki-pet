@@ -1,9 +1,15 @@
 [package]
 name = "maneki-native"
 version = "0.2.0-alpha.9"
-description = "Maneki Windows native rendering preview"
+description = "Maneki Windows native desktop"
 edition = "2021"
 publish = false
+
+[features]
+vp9 = ["dep:cc"]
+
+[build-dependencies]
+cc = { version = "=1.10.0", optional = true }
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

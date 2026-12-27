@@ -26,6 +26,17 @@ Maneki（小招）是 Windows 上的多 Agent 桌宠。右键小招就能看任�
 
 本机试用的范围和已验证项目见[路线图](docs/roadmap.md#020-alpha7--桌宠快捷菜单)。
 
+## Windows 原生解码 · alpha.10
+
+Windows x64 使用固定的 [libvpx 1.17.0](https://github.com/webmproject/libvpx/tree/v1.17.0) 静态库。声明、专利条款和 x86inc 许可见 [notices](apps/desktop/native/notices/)。原 WebM 的彩色与透明度帧直接提取，无二次有损编码。构建机需要 PowerShell 7、Git、MSVC、Windows SDK、FFmpeg 和 ffprobe。首次构建会从固定版本的 vcpkg 拉取并编译依赖。完成工作区构建后在仓库根目录运行以下命令验证两条解码路径。
+
+```powershell
+./scripts/prepare-libvpx.ps1
+node apps/desktop/scripts/prepare-native.mjs --vp9
+node apps/desktop/scripts/prepare-native.mjs
+cargo test --release --locked --features vp9 --manifest-path apps/desktop/native/Cargo.toml
+```
+
 ## Windows 原生渲染预览 · alpha.9
 
 独立预览使用 Rust 和 Win32，保留日用安装版。一次[同机对照](docs/roadmap.md#alpha9-同机对照)中，含共享后台的待机私有内存中位数从 264.0 降至 49.4 MiB，两版待机动画均接近每秒 30 次可见变化。预览功能范围较小，主动刷新额度可能短时启动占用较高的宿主 CLI。
