@@ -43,6 +43,8 @@ jobs:
       - name: Verify Windows native renderer
         shell: pwsh
         run: |
+          Add-Type -Path ./scripts/pet-probe.cs
+          Add-Type -Path ./scripts/usage-probe.cs
           node apps/desktop/scripts/prepare-native.mjs &&
           node packages/runtime/scripts/build-native-usage.mjs &&
           cargo test --release --locked --manifest-path apps/desktop/native/Cargo.toml

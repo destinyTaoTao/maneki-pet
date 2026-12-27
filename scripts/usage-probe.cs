@@ -47,6 +47,7 @@ namespace Maneki {
         sealed class Member {
             public SafeProcessHandle Handle;
             public string Group;
+            public bool Runtime;
             public long Created, Base;
             public bool Alive => WaitForSingleObject(Handle, 0) switch {
                 0 => false, 258 => true,
@@ -70,22 +71,34 @@ namespace Maneki {
             public Dictionary<string, Cost> Groups = new Dictionary<string, Cost>();
         }
 
-        public static Report Measure(int desktop, int runtime, int seconds) {
+        public static Report Measure(int desktop, int runtime, int seconds) =>
+            Collect(desktop, runtime, seconds, 0, null);
+
+        // 短测保留进程句柄到最后，已退出子进程的 CPU 时间不会随 PID 消失。
+        public static List<object> Series(int desktop, int runtime, int seconds, int interval) {
+            if (interval < 2 || interval > 3600) throw new ArgumentOutOfRangeException(nameof(interval));
+            var rows = new List<object>();
+            var report = Collect(desktop, runtime, seconds, interval, rows);
+            if (report.MissedReads != 0) throw new InvalidOperationException("存在未能读取的进程，不能确认完整开销。");
+            return rows;
+        }
+
+        static Report Collect(int desktop, int runtime, int seconds, int interval, List<object> rows) {
             using var d = Process.GetProcessById(desktop);
             using var r = Process.GetProcessById(runtime);
             if (IntPtr.Size != 8 || (d.ProcessName != "maneki-native" && d.ProcessName != "maneki-desktop")
-                || r.ProcessName != "maneki-runtime" || seconds < 1 || seconds > 60)
+                || r.ProcessName != "maneki-runtime" || seconds < 1 || seconds > (rows == null ? 60 : 300))
                 throw new ArgumentException("请使用 64 位 PowerShell 并确认桌面与后台进程。");
 
             var report = new Report();
             var members = new Dictionary<int, Member>();
             var since = DateTime.UtcNow.ToFileTimeUtc();
             var clock = Stopwatch.StartNew();
-            bool Register(int pid, string group, long earliest, long latest) {
+            bool Register(int pid, string group, long earliest, long latest, bool isRuntime = false) {
                 var h = OpenProcess(0x101000, false, pid); // SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
                 try {
                     if (h.IsInvalid) { report.MissedReads++; return false; }
-                    var member = new Member { Handle = h, Group = group };
+                    var member = new Member { Handle = h, Group = group, Runtime = isRuntime };
                     long cpu = member.Cpu(out _);
                     if (member.Created < earliest || member.Created > latest) return false;
                     if (member.Created <= since) member.Base = cpu;
@@ -100,9 +113,9 @@ namespace Maneki {
 
             try {
                 long ds = d.StartTime.ToFileTimeUtc(), rs = r.StartTime.ToFileTimeUtc();
-                if (!Register(desktop, "Desktop", ds, ds) || !Register(runtime, "Runtime", rs, rs))
+                if (!Register(desktop, "Desktop", ds, ds) || !Register(runtime, "Runtime", rs, rs, true))
                     throw new InvalidOperationException("进程已更换或无法读取。");
-                double last = 0;
+                double last = 0, first = 0, previousCpu = 0;
                 while (true) {
                     var graph = Children();
                     var parents = new Queue<int>(members.Keys);
@@ -124,7 +137,8 @@ namespace Maneki {
                                     default: group = "Other"; break;
                                 }
                             }
-                            if (Register(entry.Pid, group, parent.Created, end)) {
+                            bool runtimeName = entry.Name.Equals("maneki-runtime.exe", StringComparison.OrdinalIgnoreCase);
+                            if (Register(entry.Pid, group, parent.Created, end, runtimeName)) {
                                 if (id == desktop || id == runtime) report.Groups[group].DirectChildren++;
                                 parents.Enqueue(entry.Pid);
                             }
@@ -134,9 +148,13 @@ namespace Maneki {
                     if (!members[desktop].Alive || !members[runtime].Alive)
                         throw new InvalidOperationException("指定的桌面或后台进程已退出。");
                     var sample = new Dictionary<string, double>();
-                    double total = 0;
+                    double total = 0, ticks = 0;
+                    int live = 0, runtimes = 0;
                     foreach (var p in members.Values) {
+                        if (rows != null) ticks += p.Cpu(out _);
                         if (!p.Alive) continue;
+                        if (p.Runtime) runtimes++;
+                        live++;
                         if (!K32GetProcessMemoryInfo(p.Handle, out var mem, Marshal.SizeOf<Memory>())) {
                             report.MissedReads++;
                             continue;
@@ -154,6 +172,25 @@ namespace Maneki {
                     report.Samples++;
                     double now = clock.Elapsed.TotalMilliseconds;
                     report.MaxGapMs = Math.Max(report.MaxGapMs, now - last);
+                    if (rows != null) {
+                        if (report.Samples == 1) first = now;
+                        double elapsed = (now - first) / 1000;
+                        double? cpu = report.Samples == 1 ? (double?)null :
+                            Math.Round(100 * (ticks - previousCpu) / TimeSpan.TicksPerMillisecond / (now - last) / Environment.ProcessorCount, 3);
+                        rows.Add(new {
+                            ElapsedSeconds = Math.Round(elapsed, 3), Processes = live, TotalMiB = Math.Round(total, 3),
+                            DesktopMiB = Math.Round(sample["Desktop"], 3), WebView2MiB = Math.Round(sample.GetValueOrDefault("WebView2"), 3),
+                            RuntimeMiB = Math.Round(sample["Runtime"], 3), RuntimeProcesses = runtimes, CpuPercent = cpu
+                        });
+                        last = now;
+                        previousCpu = ticks;
+                        if (elapsed >= seconds) break;
+                        // 与慢速采样器一样，跨过的时间段只记缺口，不补造读数。
+                        double next = Math.Min(seconds, interval * (1 + Math.Floor(elapsed / interval)));
+                        double wait = first + next * 1000 - clock.Elapsed.TotalMilliseconds;
+                        if (wait > 0) Thread.Sleep((int)Math.Ceiling(wait));
+                        continue;
+                    }
                     last = now;
                     if (now >= seconds * 1000) break;
                     Thread.Sleep(10);

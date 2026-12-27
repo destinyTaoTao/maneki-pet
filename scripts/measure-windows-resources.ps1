@@ -6,11 +6,25 @@ param(
     [ValidateRange(1, 2147483647)] [int] $RuntimeId,
     [ValidateRange(0, 604800)] [int] $DurationSeconds = 0,
     [ValidateRange(2, 3600)] [int] $IntervalSeconds = 30,
-    [switch] $WebViewBreakdown
+    [switch] $WebViewBreakdown,
+    [switch] $Win32Counters
 )
 
 $ErrorActionPreference = 'Stop'
 if ([Environment]::OSVersion.Platform -ne 'Win32NT') { throw '此脚本仅支持 Windows。' }
+
+# 短测直接读取进程句柄，避免在高频对照时枚举所有 WMI 属性。长测仍使用原来的流式输出。
+if ($Win32Counters) {
+    if ($PSVersionTable.PSVersion.Major -lt 7 -or ![Environment]::Is64BitProcess) { throw '请使用 64 位 PowerShell 7。' }
+    if (!$DesktopId -or !$RuntimeId -or $WebViewBreakdown -or $DurationSeconds -lt 1 -or $DurationSeconds -gt 300) {
+        throw 'Win32 对照需指定桌面与后台 PID 和 1–300 秒时长，不支持 WebViewBreakdown。'
+    }
+    if (!('Maneki.UsageProbe' -as [type])) {
+        Add-Type -Path (Join-Path $PSScriptRoot 'usage-probe.cs')
+    }
+    [Maneki.UsageProbe]::Series($DesktopId, $RuntimeId, $DurationSeconds, $IntervalSeconds)
+    return
+}
 
 function Find-ManekiRoot($Processes, $Name, $RequestedId, $Option) {
     $matchesFound = @($Processes | Where-Object {

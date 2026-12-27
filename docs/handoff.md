@@ -9,17 +9,19 @@
 按 [README](../README.md#windows-原生渲染预览--alpha9) 启动预览。分开运行两个窗口，保留同一份本机 Runtime。安装版可用其 `--close-view` 关闭桌面而保留后台，测完从开始菜单重开日用版。请先确认没有需要响应的会话或提醒，避免测量期间错过通知。
 
 1. 用 `Get-Process -Name maneki-*` 核对进程路径、ID 和角色。使用同一显示器、缩放、角色和电源设置，等待初始画面稳定，关闭漫游和菜单，移开指针。不要把临时读取程序当作后台服务。
-2. 用下面的命令各采一次。用各自的窗口进程号替换 `$desktopId`，用后台服务的进程号替换 `$runtimeId`。两版都显式包含 Runtime。安装版汇总时去掉 `--native`。检查 `complete`、CPU 有效时长和按有效间隔加权的 `weightedMean`，另测开启漫游的情况。两秒一次采样会漏掉短时子进程，不能据此判断打开用量的瞬间峰值。
+2. 用下面的命令各采一次。用各自的窗口进程号替换 `$desktopId`，用后台服务的进程号替换 `$runtimeId`。两版都显式包含 Runtime。安装版汇总时去掉 `--native`。检查 `complete`、`cpuComplete`、CPU 有效时长和按有效间隔加权的 `weightedMean`，另测开启漫游的情况。
 
 ```powershell
 $out = Join-Path $env:TEMP ("maneki-" + [guid]::NewGuid() + ".csv")
-./scripts/measure-windows-resources.ps1 -DesktopId $desktopId -RuntimeId $runtimeId -DurationSeconds 150 -IntervalSeconds 2 -WebViewBreakdown |
+./scripts/measure-windows-resources.ps1 -DesktopId $desktopId -RuntimeId $runtimeId -DurationSeconds 150 -IntervalSeconds 2 -Win32Counters |
   Export-Csv -LiteralPath $out -NoTypeInformation -NoClobber
 node scripts/summarize-windows-resources.mjs $out 150 2 --native
 ./scripts/measure-visible-pet.ps1 -DesktopId $desktopId -Seconds 36
 ```
 
 3. 最后一条命令需要 PowerShell 7，单独运行，测量期间会在角色下临时显示白底。它只在内存比较相邻采样中角色矩形的 RGB，至少 16 个像素发生变化算一次。不要移动窗口，避免遮挡或进入全屏。结果受显示器刷新率、采样间隙、气泡及其他动作影响。结合采样间隙和可见变化间隔判断卡顿，不能将读数当成显示驱动的完整呈现记录。
+
+4. 短测使用 PowerShell 7 x64 的 `-Win32Counters`。按创建时间核对进程，保留已观察到的进程句柄，退出后也计入 CPU。时长限 1–300 秒，结束时一次输出。需要更长时间或隔离安装版时去掉该选项，改用原有的 WMI 流式采样。只有 WMI 支持加 `-WebViewBreakdown` 区分浏览器进程角色。WMI 在进程更替时跳过无法计算的 CPU 区间。两种模式的 2 秒间隔均可能漏掉短时子进程，不能据此判断打开用量的瞬时峰值。
 
 ### 用量菜单的短时开销
 
