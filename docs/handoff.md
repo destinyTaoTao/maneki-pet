@@ -1,10 +1,16 @@
 # Maneki 小招 · 迭代交接
 
-2026-12-27 · Windows x64 · 原生候选版 `0.2.0-alpha.10`（`21e4517`） · 日用安装版 `0.2.0-alpha.8`（`b4d0a65`） · dsh 插件 `0.4.4`
+2026-12-27 · Windows x64 · 原生候选版 `0.2.0-alpha.10`（`4ed5191`） · 日用安装版 `0.2.0-alpha.8`（`b4d0a65`） · dsh 插件 `0.4.4`
 
-先核对实际运行路径、程序版本与 `release.json` 的提交号。候选包目录后缀为 `-dogfood-21e4517`，安装与短测见[路线图](roadmap.md#alpha10-安装包与实机交互)。升级与备份见[安装指南](install-windows.md)，接口和权限见[架构](architecture.md)，提交规则见 [AGENTS.md](../AGENTS.md)。
+先核对实际运行路径、程序版本与 `release.json` 的提交号。候选包目录后缀为 `-dogfood-4ed5191`，安装与短测见[路线图](roadmap.md#alpha10-安装包与实机交互)。升级与备份见[安装指南](install-windows.md)，接口和权限见[架构](architecture.md)，提交规则见 [AGENTS.md](../AGENTS.md)。
 
 ## alpha.10 连续驻留
+
+本轮已停止隔离采样与两小时自动陪伴测试，两项均未达到验收时长。下次重新冷启动同一候选包，使用未占用的新文件名连续运行满 24 小时。不要把历史采样拼接成一次长测。独立暖机测试可在另一个终端执行，使用临时数据库，不连接日用服务。
+
+```powershell
+pwsh -NoProfile -Command '$env:MANEKI_REAL_WARMUP="1"; pnpm --filter @maneki-pet/runtime exec vitest run tests/companion-real-warmup.test.ts'
+```
 
 1. 核对发行摘要，将候选包解到独立路径。按 [Windows 原生桌面](../README.md#windows-原生桌面--alpha10) 启动 `--native-trial`，用试用入口完成配对和[短时用量实测](#用量菜单的短时开销)。确认未启用自动额度查询。退出试用助理，再以同一路径、同一试用数据冷启动，固定角色与位置，关闭菜单和漫游。试用版独占回环端口 18110，日用版保持不变。
 2. 在 PowerShell 7 x64 中用 `Get-Process -Name maneki-*` 核对路径，将试用桌面与该端口监听进程的 ID 分别赋给 `$desktopId`、`$runtimeId`。下列命令从仓库根目录执行，启动后保留采样窗口。期间允许屏幕关闭，采样进程在测试期间请求系统保持清醒，不修改电源计划。退出或手动睡眠会影响本轮验收。
