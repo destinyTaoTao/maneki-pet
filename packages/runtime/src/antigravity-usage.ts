@@ -338,6 +338,12 @@ export async function runAgyCommand(
   return new Promise((resolve) => {
     const child = spawn(binary, args, {
       cwd: homedir(),
+      // 不修改登录环境，也不覆盖用户已设的 Go 运行参数。
+      env: process.platform === "win32" ? {
+        ...process.env,
+        GOMEMLIMIT: process.env.GOMEMLIMIT ?? "96MiB",
+        GOMAXPROCS: process.env.GOMAXPROCS ?? "2",
+      } : process.env,
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -422,8 +428,28 @@ export async function readAntigravityUsageFromBinary(
   return { windows: [], reason: "network_error" };
 }
 
+export function runLocalAgyUsage(
+  binary: string,
+  signal: AbortSignal,
+  platform: NodeJS.Platform = process.platform,
+  run: typeof runAgyCommand = runAgyCommand,
+): Promise<AntigravityReadResult> {
+  return readAntigravityUsageFromBinary(binary, signal, READ_TIMEOUT_MS, async (file, args, stop, budget = READ_TIMEOUT_MS) => {
+    if (platform !== "win32" || args[0] !== "usage") return run(file, args, stop, budget);
+    const deadline = performance.now() + budget;
+    const result = await run(file, ["--no-server", ...args], stop, budget);
+    if (result.timedOut || result.authRequired || stop.aborted || !result.exitCode) return result;
+    // 旧版可能既没有 --no-server 也没有 usage。仅不认识该选项时重试普通子命令。
+    if (!/(?:unknown|unrecognized|not defined|unsupported)[^\r\n]{0,80}\bno-server\b/i.test(result.stderr + "\n" + result.stdout)) {
+      return result;
+    }
+    const remaining = Math.floor(deadline - performance.now());
+    return remaining > 0 ? run(file, args, stop, remaining) : { ...result, timedOut: true };
+  });
+}
+
 async function readLocalAntigravityUsage(signal: AbortSignal): Promise<AntigravityReadResult> {
   const binary = resolveAgyBinary();
   if (!binary) return { windows: [], reason: "not_installed" };
-  return readAntigravityUsageFromBinary(binary, signal);
+  return runLocalAgyUsage(binary, signal);
 }

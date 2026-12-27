@@ -80,3 +80,28 @@ it("刷新中先交付已有读数，失败时保留旧额度，Claude 仅查询
     "/v1/usage/antigravity/refresh", "/v1/usage/codex/refresh", "/v1/usage/glm/refresh",
   ]);
 });
+
+it("先显示缓存，两个本地 CLI 串行刷新，关闭菜单取消尚未开始的查询", async () => {
+  for (const close of [true, false]) {
+    const abort = new AbortController();
+    const rows = [];
+    const started = [];
+    let active = 0;
+    let peak = 0;
+    await readMenu(async (method, path) => {
+      if (path.endsWith("/providers")) return { providers: [] };
+      if (method === "POST") {
+        started.push(path);
+        peak = Math.max(peak, ++active);
+        await new Promise(resolve => setTimeout(resolve, 5));
+        if (close) abort.abort();
+        active--;
+      }
+      return sample(window(300, method === "POST" ? 82 : 64));
+    }, true, row => rows.push(row), abort.signal);
+    expect(peak).toBe(1);
+    expect(started).toHaveLength(close ? 1 : 2);
+    expect(new Set(rows.slice(0, 3).map(row => row.provider)).size).toBe(3);
+    expect(rows).toHaveLength(close ? 3 : 5);
+  }
+});

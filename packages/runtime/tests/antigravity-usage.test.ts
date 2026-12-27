@@ -6,9 +6,42 @@ import {
   parseAntigravityUsageText,
   readAntigravityUsageFromBinary,
   runAgyCommand,
+  runLocalAgyUsage,
 } from "../src/antigravity-usage.js";
 
 describe("Antigravity 订阅额度读取与解析", () => {
+  it("Windows 用内嵌服务读取，只有不识别 no-server 才降级，旧版共用原截止时间", async () => {
+    const args: string[][] = [];
+    const budgets: number[] = [];
+    const signal = new AbortController().signal;
+    const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+    try {
+      const run: typeof runAgyCommand = async (_bin, flags, _signal, timeout) => {
+        args.push(flags);
+        budgets.push(timeout!);
+        clock.mockReturnValue(100 + args.length * 300);
+        const stderr = args.length === 1 ? "unknown flag: --no-server" : "usage failed";
+        return { stdout: "", stderr, exitCode: 2, authRequired: false, timedOut: false };
+      };
+      await runLocalAgyUsage("agy.exe", signal, "win32", run);
+      expect(args).toEqual([["--no-server", "usage", "--json"], ["usage", "--json"]]);
+      expect(budgets).toEqual([12_000, 11_700]);
+      await runLocalAgyUsage("agy.exe", signal, "win32", run);
+      expect(args).toHaveLength(3);
+      await runLocalAgyUsage("agy", signal, "darwin", run);
+      expect(args.at(-1)).toEqual(["usage", "--json"]);
+    } finally { clock.mockRestore(); }
+  });
+
+  it("单次查询只调整子进程内存预算，保留用户设置", async () => {
+    const before = process.env.GOMEMLIMIT;
+    const script = "process.stdout.write(JSON.stringify([process.env.GOMEMLIMIT,process.env.GOMAXPROCS]))";
+    const result = await runAgyCommand(process.execPath, ["-e", script], new AbortController().signal);
+    const win = process.platform === "win32";
+    expect(JSON.parse(result.stdout)).toEqual([before ?? (win ? "96MiB" : null), process.env.GOMAXPROCS ?? (win ? "2" : null)]);
+    expect(process.env.GOMEMLIMIT).toBe(before);
+  });
+
   it("旧版回退仅使用剩余时间，超时即使有完整的部分输出也不计成成功", async () => {
     const budgets: number[] = [];
     const clock = vi.spyOn(performance, "now").mockReturnValue(100);

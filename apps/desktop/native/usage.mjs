@@ -40,10 +40,16 @@ export function usageRow(provider, view, now) {
   return row;
 }
 
-export async function readMenu(exchange, force, emit) {
+export async function readMenu(exchange, force, deliver, signal) {
+  const emit = row => { if (!signal?.aborted) deliver(row); };
+  let local = Promise.resolve();
   const read = (path, method = "GET") => {
     const timeout = method === "POST" && path === "/v1/usage/antigravity/refresh" ? 15_000 : 10_000;
-    return exchange(method, path, undefined, { maxBytes: 256 * 1024, signal: AbortSignal.timeout(timeout) });
+    signal?.throwIfAborted();
+    const deadline = AbortSignal.timeout(timeout);
+    return exchange(method, path, undefined, {
+      maxBytes: 256 * 1024, signal: signal ? AbortSignal.any([deadline, signal]) : deadline,
+    });
   };
   async function load(provider) {
     const path = "/v1/usage/" + provider;
@@ -55,7 +61,15 @@ export async function readMenu(exchange, force, emit) {
           cached = view;
           emit(usageRow(provider, cached, Date.now()));
         }
-        view = await read(path + "/refresh", "POST");
+        const refresh = () => read(path + "/refresh", "POST");
+        if (localUsageProviders.includes(provider)) {
+          // 读取缓存和普通 API 不排队，只串行启动本机 CLI，失败后继续下一项。
+          const next = local.then(refresh);
+          local = next.then(() => {}, () => {});
+          view = await next;
+        } else {
+          view = await refresh();
+        }
       }
       const row = usageRow(provider, view, Date.now());
       if (provider === "claude-code" && view.status === "idle" && !row.windows.length) {
