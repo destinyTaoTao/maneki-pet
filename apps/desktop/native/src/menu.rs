@@ -1,5 +1,7 @@
 //! 原生临时菜单。标准按钮保留键盘、读屏名称和点击语义，外观由父窗统一绘制。
+pub mod bubble;
 mod paint;
+pub mod panel;
 use crate::text::{self, LOOK_LABEL, NAMES, SHOWS, SHOW_LABEL};
 use crate::usage::{Usage, PAGE_SIZE};
 use crate::{player::CHARACTERS, win};
@@ -84,6 +86,17 @@ fn scale(n: i32, dpi: i32) -> i32 {
 
 impl Menu {
     pub fn open(pet: &win::Pet, character: &str, roaming: bool) -> Result<Self> {
+        let mut menu = Self::create(pet, character, roaming)?;
+        menu.layout(Page::Home)?;
+        unsafe {
+            let _ = ShowWindow(menu.hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(menu.hwnd);
+            menu.focus_first();
+        }
+        Ok(menu)
+    }
+
+    fn create(pet: &win::Pet, character: &str, roaming: bool) -> Result<Self> {
         let rect = win::rect(pet.0)?;
         let name = w!("ManekiNativeMenu");
         let hwnd = unsafe {
@@ -120,7 +133,7 @@ impl Menu {
             .iter()
             .position(|c| *c == character)
             .unwrap_or_default();
-        let mut menu = Self {
+        Ok(Self {
             hwnd,
             pet: pet.0,
             controls: Vec::new(),
@@ -129,14 +142,7 @@ impl Menu {
             roaming,
             hover: HWND::default(),
             usage: None,
-        };
-        menu.layout(Page::Home)?;
-        unsafe {
-            let _ = ShowWindow(hwnd, SW_SHOW);
-            let _ = SetForegroundWindow(hwnd);
-            menu.focus_first();
-        }
-        Ok(menu)
+        })
     }
 
     pub fn id(&self) -> isize {
@@ -357,7 +363,9 @@ impl Menu {
                     let controls: Vec<_> = self
                         .controls
                         .iter()
-                        .filter(|(_, h)| IsWindowVisible(*h).as_bool())
+                        .filter(|(_, h)| {
+                            IsWindowVisible(*h).as_bool() && IsWindowEnabled(*h).as_bool()
+                        })
                         .collect();
                     let count = controls.len();
                     if count == 0 {

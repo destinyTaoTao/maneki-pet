@@ -1,6 +1,6 @@
 //! HWND、DIB 与定时器仅归 UI 线程所有。回调不借用播放状态，避免同步消息重入。
+use crate::atlas::{Clip, Display};
 use crate::motion::{Area, Point};
-use maneki_native::atlas::{Clip, Display};
 use std::time::Duration;
 use windows::core::{w, Result};
 use windows::Win32::Foundation::*;
@@ -114,12 +114,47 @@ pub fn cursor() -> Option<Point> {
     Some(Point { x: p.x, y: p.y })
 }
 
+pub fn native_edges(center: Point) -> (bool, bool) {
+    let Ok(display) = monitor(Some(center)) else {
+        return (false, false);
+    };
+    let is_outer = |x| unsafe {
+        MonitorFromPoint(POINT { x, y: center.y }, MONITOR_DEFAULTTONULL).is_invalid()
+    };
+    let r = display.rcMonitor;
+    (is_outer(r.left.saturating_sub(1)), is_outer(r.right))
+}
+
+pub fn foreground(pet: &Pet) -> Option<(i32, i32, i32)> {
+    unsafe {
+        let active = GetForegroundWindow();
+        if active.is_invalid()
+            || active == pet.0
+            || active == GetShellWindow()
+            || IsIconic(active).as_bool()
+            || !IsWindowVisible(active).as_bool()
+            || MonitorFromWindow(active, MONITOR_DEFAULTTONULL)
+                != MonitorFromWindow(pet.0, MONITOR_DEFAULTTONEAREST)
+        {
+            return None;
+        }
+        let bounds = rect(active).ok()?;
+        Some((bounds.left, bounds.top, bounds.right))
+    }
+}
+
 pub struct Pet(pub HWND);
 
 impl Pet {
     pub fn create() -> Result<Self> {
         unsafe {
-            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
+            // 日用版在 Tauri 的进程内，不能再次设置进程级 DPI 策略。
+            if SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+                .0
+                .is_null()
+            {
+                return Err(windows::core::Error::from_thread());
+            }
             let instance = HINSTANCE(GetModuleHandleW(None)?.0);
             let class = WNDCLASSW {
                 hInstance: instance,
@@ -134,7 +169,7 @@ impl Pet {
             let hwnd = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
                 class.lpszClassName,
-                crate::text::TITLE,
+                crate::text::PET,
                 WS_POPUP,
                 0,
                 0,
@@ -152,6 +187,30 @@ impl Pet {
     pub fn show(&self) {
         unsafe {
             let _ = ShowWindow(self.0, SW_SHOWNOACTIVATE);
+        }
+    }
+
+    pub fn style(&self, top: bool, through: bool) -> Result<()> {
+        unsafe {
+            let old = GetWindowLongPtrW(self.0, GWL_EXSTYLE);
+            let transparent = WS_EX_TRANSPARENT.0 as isize;
+            let new = if through {
+                old | transparent
+            } else {
+                old & !transparent
+            };
+            if old != new {
+                SetWindowLongPtrW(self.0, GWL_EXSTYLE, new);
+            }
+            SetWindowPos(
+                self.0,
+                Some(if top { HWND_TOPMOST } else { HWND_NOTOPMOST }),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER,
+            )
         }
     }
 

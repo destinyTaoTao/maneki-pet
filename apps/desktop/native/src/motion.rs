@@ -1,4 +1,6 @@
 use std::time::{Duration, Instant};
+mod travel;
+pub use travel::{Inertia, Mode, Slide};
 
 pub fn frame_at(elapsed: Duration, hz: u64) -> u64 {
     (elapsed.as_nanos() * u128::from(hz) / 1_000_000_000) as u64
@@ -148,6 +150,47 @@ impl Approach {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_motion_respects_dpi_edges_neighbors_and_visible_feet() {
+        let area = Area::new((-1920, -90, 0, 990), 336);
+        let from = Point { x: -1680, y: 30 };
+        assert_eq!(area.bottom, 681);
+        assert_eq!(area.peek(from, false, false), from);
+        assert_eq!(area.peek(from, false, true).x, area.right + 159);
+        assert_eq!(area.peek(from, true, true).x, area.left - 159);
+        assert_eq!(area.perch(from, Some((-1700, 410, -900))).y, 101);
+        assert_eq!(area.perch(from, Some((-1700, -60, -900))).y, area.bottom);
+        let edge = Point {
+            x: area.right,
+            y: area.bottom,
+        };
+        let leg = area.patrol(edge, true).unwrap();
+        assert!(leg.left());
+        assert_eq!(leg.at(leg.duration).y, area.bottom);
+    }
+
+    #[test]
+    fn flick_and_bounce_settle_without_crossing_the_screen_or_catching_up_after_sleep() {
+        let field = Area::new((0, 0, 1360, 780), 224);
+        for bounce in [true, false] {
+            let mut motion = Inertia::new(Point { x: 600, y: 400 }, (12., -4.), field, bounce);
+            let (mut position, _) = motion.step(Duration::from_secs(3600));
+            assert!((position.x - 600).abs() < 145);
+            let mut done = false;
+            for _ in 0..360 {
+                (position, done) = motion.step(Duration::from_millis(16));
+                assert_eq!(field.clamp(position), position);
+                if done {
+                    break;
+                }
+            }
+            assert!(done);
+            if bounce {
+                assert_eq!(position.y, field.bottom);
+            }
+        }
+    }
 
     #[test]
     fn a_hundred_nanosecond_clock_can_choose_all_four_directions() {

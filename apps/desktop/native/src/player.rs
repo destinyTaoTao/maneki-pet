@@ -1,6 +1,6 @@
-//! 常驻只有待机帧。切换时保留旧画面直到新资源就绪，同时至多一个解码任务和一个候选请求。
+//! 只常驻当前循环状态。切换时保留旧画面直到新资源就绪，同时至多一个解码任务和一个候选请求。
+use crate::atlas::{self, Clip, Request};
 use crate::motion::{frame_at, next_frame, Leg};
-use maneki_native::atlas::{self, Clip, Request};
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -18,6 +18,7 @@ struct Active {
 }
 
 struct Wanted {
+    base: bool,
     key: Request,
     leg: Option<Leg>,
 }
@@ -57,7 +58,11 @@ impl Player {
             idle: None,
             home: key.clone(),
             active: None,
-            wanted: Some(Wanted { key, leg: None }),
+            wanted: Some(Wanted {
+                key,
+                leg: None,
+                base: true,
+            }),
             loading: None,
             since: Instant::now(),
             painted: None,
@@ -70,6 +75,14 @@ impl Player {
 
     pub fn ready(&self) -> bool {
         self.idle.is_some()
+    }
+    pub fn matches(&self, character: &str, clip: &str) -> bool {
+        let next = self
+            .wanted
+            .as_ref()
+            .filter(|w| w.base)
+            .map_or(&self.home, |w| &w.key);
+        next.character == character && next.clip == clip
     }
     pub fn reduce_motion(&mut self, reduced: bool) {
         if self.reduced != reduced {
@@ -97,7 +110,9 @@ impl Player {
         self.leg().is_some() || self.wanted.as_ref().is_some_and(|w| w.leg.is_some())
     }
     pub fn stop(&mut self, now: Instant) {
-        self.wanted = None;
+        if !self.wanted.as_ref().is_some_and(|w| w.base) {
+            self.wanted = None;
+        }
         self.queued = None;
         if self.active.take().is_some() {
             self.since = now;
@@ -106,24 +121,30 @@ impl Player {
     }
 
     pub fn select(&mut self, character: &str, edge: u32) {
+        self.expression(character, "idle", edge);
+    }
+
+    pub fn expression(&mut self, character: &str, clip: &str, edge: u32) {
         self.queued = None;
         self.resize_after_action = None;
         self.taps = 0;
         self.wanted = Some(Wanted {
-            key: Request::new(character, "idle", edge, false),
+            base: true,
+            key: Request::new(character, clip, edge, false),
             leg: None,
         });
     }
 
     pub fn resize(&mut self, edge: u32) {
         self.resize_after_action = None;
-        if let Some(next) = self.wanted.as_mut().filter(|w| w.key.clip == "idle") {
+        if let Some(next) = self.wanted.as_mut().filter(|w| w.base) {
             next.key.edge = edge;
         } else if (self.active.is_some() || self.wanted.is_some()) && !self.travelling() {
             // 短动作加载中或播放中跨屏，播完再按最后一块屏幕的 DPI 载入待机。
             self.resize_after_action = (edge != self.edge()).then_some(edge);
         } else if edge != self.edge() {
             self.wanted = Some(Wanted {
+                base: true,
                 key: Request {
                     edge,
                     ..self.home.clone()
@@ -134,7 +155,7 @@ impl Player {
     }
 
     pub fn play(&mut self, clip: &str, leg: Option<Leg>) {
-        if self.wanted.as_ref().is_some_and(|w| w.key.clip == "idle") {
+        if self.wanted.as_ref().is_some_and(|w| w.base) {
             if leg.is_none() {
                 self.queued = Some(Response::Action(clip.into()));
             }
@@ -146,7 +167,11 @@ impl Player {
             self.edge(),
             leg.as_ref().is_some_and(Leg::left),
         );
-        self.wanted = Some(Wanted { key, leg });
+        self.wanted = Some(Wanted {
+            key,
+            leg,
+            base: false,
+        });
     }
 
     pub fn tap(&mut self) {
@@ -179,7 +204,7 @@ impl Player {
                 let Some(clip) = result else {
                     return Change::Failed;
                 };
-                if key.clip == "idle" {
+                if wanted.base {
                     self.home = key;
                     self.idle = Some(clip);
                     self.active = None;
@@ -262,6 +287,45 @@ mod tests {
     } else {
         "target/atlas"
     };
+
+    #[test]
+    fn task_states_loop_and_survive_motion_interruptions_and_action_playback() {
+        let mut player = Player::new(
+            Path::new(TEST_ROOT),
+            Request::new(CHARACTERS[0], "idle", 224, false),
+        );
+        let end = Instant::now() + Duration::from_secs(10);
+        let wait = |player: &mut Player| {
+            while player.update(Instant::now()) != Change::Started {
+                assert!(Instant::now() < end);
+                thread::sleep(Duration::from_millis(4));
+            }
+        };
+        wait(&mut player);
+        player.expression(CHARACTERS[1], "working", 224);
+        player.stop(Instant::now());
+        player.resize(280);
+        wait(&mut player);
+        assert_eq!(
+            player.home,
+            Request::new(CHARACTERS[1], "working", 280, false)
+        );
+        assert_eq!(
+            player.update(Instant::now() + Duration::from_secs(8)),
+            Change::None
+        );
+        player.play("wave", None);
+        wait(&mut player);
+        assert_eq!(
+            player.update(Instant::now() + Duration::from_secs(8)),
+            Change::Arrived
+        );
+        assert_eq!(player.home.clip, "working");
+        player.expression(CHARACTERS[1], "waiting", 280);
+        player.expression(CHARACTERS[1], "idle", 280);
+        wait(&mut player);
+        assert_eq!(player.home.clip, "idle");
+    }
 
     #[test]
     fn reduced_motion_holds_the_first_frame_but_allows_requested_actions() {
