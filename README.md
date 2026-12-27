@@ -10,23 +10,27 @@ Maneki（小招）是 Windows 上的多 Agent 桌宠。右键小招就能看任�
   <img width="156" alt="青团龙，金角和青玉云纹外套" src="apps/desktop/public/variants/dragon.png" />
 </p>
 
-**先用桌宠，按需连接。** 打开小招就能互动。右键小招或聚焦后按 **Shift+F10**，在「进度、用量、来一句、勿扰、设置」中选择。所有操作都在小招头顶展开。按 Esc 逐层返回，点 × 收起。
+**先用桌宠，按需连接。** 打开小招就能互动。右键小招或聚焦后按 **Shift+F10**，在「进度、用量、来一句、勿扰、设置」中选择。菜单会根据可用空间在小招附近展开。按 Esc 逐层返回，点 × 收起。
 
-**用量。** 每个来源一行，默认显示剩余比例最低的有效额度和重置时间。来源有提供时显示会员等级。点带 `⇄` 的行依次切换 5h、周、月或模型额度，重新打开恢复默认。点 `•••` 查看详情，点「管理」开关提醒或添加平台。没有返回的套餐或周期不会补猜。首次查看若缺本机凭证，点「允许本机配对」后读取，不改动 Agent 配置。
+**用量。** 每个来源一行，默认显示剩余比例最低的有效额度和重置时间。来源有提供时显示会员等级。点带 `1/2` 等周期序号的行依次切换 5h、周、月或模型额度，重新打开恢复默认。点「来源与提醒」调整顺序、开关告急提示或添加平台。没有返回的套餐或周期不会补猜。首次查看若缺本机凭证，点「配对本机助手」后读取，不改动 Agent 配置。
 
-**进度。** 原先的「守夜」收进了这个菜单，优先列出谁在等你回复。可选接入 Claude Code、Codex、Gemini CLI、GitHub Copilot CLI、Cursor、OpenCode 2、dsh 或 ZCode。需要会话提醒时，从「设置 → 连接」展开对应宿主，查看本机状态和接入方法。详见[安装版接入指南](docs/install-windows.md)。
+**进度。** 原先的「守夜」收进了这个菜单，优先列出谁在等你回复。可选接入 Claude Code、Codex、Gemini CLI、GitHub Copilot CLI、Cursor、OpenCode 2、dsh 或 ZCode。需要会话提醒时，从「设置 → 连接 Agent」展开对应宿主，查看本机状态和接入方法。详见[安装版接入指南](docs/install-windows.md)。
 
 ## Windows 首次试用
 
-本轮面向 Windows x64，桌面版 `0.2.0-alpha.8`，dsh 插件 `0.4.4`。使用本机试用包时先按[安装指南](docs/install-windows.md)核对校验文件。插件单独安装。默认保留命令 Hook，桌宠不会替你确认操作。
+本轮面向 Windows x64，桌面版 `0.2.0-alpha.10`，dsh 插件 `0.4.4`。使用本机试用包时先按[安装指南](docs/install-windows.md)核对校验文件。插件单独安装。默认保留命令 Hook，桌宠不会替你确认操作。
 
-1. 从开始菜单或安装完成页打开小招。右键点「设置」切换星夜小招、桃桃猴或青团龙。点「日常 → 游走 → 自由漫游」，收起菜单，小招空闲时会自己走动。
+1. 从开始菜单或安装完成页打开小招。右键点「设置 → 形象与动作」切换星夜小招、桃桃猴或青团龙。点「日常陪伴 → 桌面游走 → 自由漫游」，收起菜单，小招空闲时会自己走动。
 2. 右键点「用量」。Codex 使用已登录的本机 CLI，Claude Code 需单独启用终端状态栏上报。用量和会话进度相互独立。
-3. 需要进度时，按「设置 → 连接」里的提示接入实际使用的 Agent，再让它运行一次需要你选择的任务。等小招招手，点待答气泡或按 **Ctrl+Alt+M**，回到原宿主回答。没有唯一窗口时，从「进度」核对项目和会话。
+3. 需要进度时，按「设置 → 连接 Agent」里的提示接入实际使用的 Agent，再让它运行一次需要你选择的任务。等小招招手，点待答气泡或按 **Ctrl+Alt+M**，回到原宿主回答。没有唯一窗口时，从「进度」核对项目和会话。
 
-本机试用的范围和已验证项目见[路线图](docs/roadmap.md#020-alpha7--桌宠快捷菜单)。
+本机试用的范围和已验证项目见[路线图](docs/roadmap.md)。
 
-## Windows 原生解码 · alpha.10
+## Windows 原生桌面 · alpha.10
+
+角色、气泡和菜单都由 Rust / Win32 绘制。Tauri 负责托盘、全局快捷键与安装管理。日常使用不启动 WebView2，升级时可能短暂打开隐藏的 WebView 导入旧偏好。原安装与偏好的备份、回退方法见[安装指南](docs/install-windows.md)。
+
+使用已构建的 `maneki-desktop.exe --native-trial` 可单独试跑，使用独立数据目录与回环端口 `18110`。试用实例不登记启动项、不更改宿主接入。退出试用时只操作对应实例的托盘。
 
 Windows x64 使用固定的 [libvpx 1.17.0](https://github.com/webmproject/libvpx/tree/v1.17.0) 静态库。声明、专利条款和 x86inc 许可见 [notices](apps/desktop/native/notices/)。原 WebM 的彩色与透明度帧直接提取，无二次有损编码。构建机需要 PowerShell 7、Git、MSVC、Windows SDK、FFmpeg 和 ffprobe。首次构建会从固定版本的 vcpkg 拉取并编译依赖。完成工作区构建后在仓库根目录运行以下命令验证两条解码路径。
 
@@ -59,18 +63,19 @@ Copy-Item -LiteralPath apps/desktop/native/target/release/maneki-native.exe -Des
 
 ## 从源码启动
 
-需要 Node.js 22+、Corepack、FFmpeg 和 ffprobe（用于校验素材），以及 Windows 上构建 Tauri 所需的 Rust MSVC 工具链、Visual Studio C++ Build Tools 和 WebView2。在仓库根目录运行：
+Windows 安装版固定使用 Node.js 24.12.0 x64，另需 Corepack、PowerShell 7、FFmpeg、ffprobe、Rust MSVC 工具链、Windows SDK 和 Visual Studio C++ Build Tools。在仓库根目录运行下列命令。
 
 ```powershell
 corepack pnpm install --frozen-lockfile
 corepack pnpm -r build
+./scripts/prepare-libvpx.ps1
 corepack pnpm --filter @maneki-pet/desktop tauri build --no-bundle
 .\apps\desktop\src-tauri\target\release\maneki-desktop.exe
 ```
 
 三套角色媒体随仓库提供，常规构建无需重新生成。星夜小招的离线配方见[星夜原画](apps/desktop/recipes/starlight-neko)。桃桃猴与青团龙使用[分镜原画](apps/desktop/recipes/star-guardians)和[离线合成脚本](apps/desktop/scripts/build-star-guardians.mjs)。本机准备好构建后的 core、Playwright、Chromium 与 FFmpeg 后，可设置 `MANEKI_PLAYWRIGHT` 指向 Playwright 包，执行 `node apps/desktop/scripts/build-star-guardians.mjs`。三位角色的[出游分镜](apps/desktop/recipes/roaming)由 `node apps/desktop/scripts/build-roaming.mjs` 合成，保留[上一版](apps/desktop/recipes/animals-delivery-v3.json)的全部状态、动作和头像。两个脚本都只写入 `renders` 下的独立目录。复核画面后再同步媒体和[发布指纹](apps/desktop/recipes/animals-delivery-v4.json)。[第一版](apps/desktop/recipes/animals-v1)和[第二版](apps/desktop/recipes/animals-v2)仅留档。
 
-当前源码预览版本为 `0.2.0-alpha.8`。从旧预览切换前，先通过旧桌宠托盘退出后台，再成套运行当前桌宠和 Runtime。
+当前源码预览版本为 `0.2.0-alpha.10`。从旧预览切换前，先通过旧桌宠托盘退出后台，再成套运行当前桌宠和 Runtime。
 
 想试试多会话，可以接入 [Codex](#一键接入-agent) 和 [dsh](#dsh)，在两个项目里并行工作。
 
