@@ -38,14 +38,24 @@ if (
     "Windows preview packaging requires Node 24.12.0 x64; TypeScript-only builds are unaffected.",
   );
 const triple = "x86_64-pc-windows-msvc";
-const resourcesDir = join(desktopTauri, "resources");
-const binariesDir = join(desktopTauri, "binaries");
+// 布局测试独占空目录，不允许与 NSIS 构建同时写入桌面资源。
+let output = desktopTauri;
+if (process.argv.length > 2) {
+  if (process.argv.length !== 4 || process.argv[2] !== "--test-layout" || !process.argv[3]) {
+    throw new Error("Expected --test-layout <empty directory>");
+  }
+  output = resolve(process.argv[3]);
+  if (readdirSync(output).length) throw new Error("Test layout must be empty");
+}
+const resourcesDir = join(output, "resources");
+const binariesDir = join(output, "binaries");
 
 mkdirSync(resourcesDir, { recursive: true });
 mkdirSync(binariesDir, { recursive: true });
 copyFileSync(join(runtimeRoot, "native/instance-lock/maneki-instance-lock.node"), join(resourcesDir, "maneki-instance-lock.node"));
 
 const buildOptions = {
+  absWorkingDir: runtimeRoot,
   bundle: true,
   platform: "node",
   format: "esm",
@@ -95,7 +105,7 @@ copyFileSync(
 );
 const roots = new Set();
 for (const input of Object.keys({ ...runtime.metafile.inputs, ...nativeHost.metafile.inputs, ...cli.metafile.inputs })) {
-  let candidate = dirname(resolve(input));
+  let candidate = dirname(resolve(runtimeRoot, input));
   if (!candidate.includes("node_modules")) continue;
   while (dirname(candidate) !== candidate) {
     const metadata = join(candidate, "package.json");

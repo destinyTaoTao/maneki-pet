@@ -8,7 +8,6 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 const exec = promisify(execFile);
 const runtimeRoot = join(import.meta.dirname, "..");
-const tauriRoot = join(runtimeRoot, "../../apps/desktop/src-tauri");
 const dirs: string[] = [];
 const children: ChildProcess[] = [];
 let layout: string;
@@ -18,7 +17,9 @@ function directory() { const dir = mkdtempSync(join(tmpdir(), "maneki-发行 lay
 
 describe.skipIf(process.platform !== "win32")("Windows bundled Node native lock layout", () => {
   beforeAll(async () => {
-    await exec(process.execPath, [join(runtimeRoot, "scripts/build-runtime-bundle.mjs")], { timeout: 30_000, windowsHide: true });
+    const tauriRoot = directory();
+    await exec(process.execPath, [join(runtimeRoot, "scripts/build-runtime-bundle.mjs"), "--test-layout", tauriRoot], { timeout: 30_000, windowsHide: true });
+    expect(existsSync(join(tauriRoot, "resources/maneki-native-host.mjs"))).toBe(true);
     layout = directory(); node = join(layout, "maneki-runtime.exe"); cli = join(layout, "resources/maneki-runtime-bundle.js");
     mkdirSync(join(layout, "resources"));
     copyFileSync(join(tauriRoot, "binaries/maneki-runtime-x86_64-pc-windows-msvc.exe"), node);
