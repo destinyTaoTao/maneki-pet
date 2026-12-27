@@ -123,26 +123,33 @@ describe("WS 一次性票据鉴权", () => {
     const shell = (await pair.json() as { token: string }).token;
     const clients = await Promise.all([runtime.rootToken, shell, clientToken].map(async (token) =>
       connect(url, JSON.stringify({ type: "auth", ticket: await issueTicket(base, token) }))));
-    await expect.poll(() => clients.every(client => client.messages.some(m => m.type === "ready"))).toBe(true);
-    runtime.observations.reportEvent(clientId, { host: "codex", sessionId: "local", projectName: "demo", phase: "waiting_input" });
-    const selectionId = runtime.observations.snapshot()[0]?.sessions[0]?.selectionId;
-    expect(selectionId).toBeTruthy();
-    expect((await post("/v1/dnd", { enabled: true })).status).toBe(200);
-    runtime.observations.acknowledge({ clientId, sourceId: "hook-codex", host: "codex", sessionId: "local", sequence: 1,
-      selectionId: runtime.observations.snapshot()[0]?.sessions[0]?.selectionId });
-    runtime.feed.publish("expression.say", { text: "end" });
-    const kinds = (client: ClientEvents) => client.messages.map(m => (m.event as { kind?: string })?.kind);
-    await expect.poll(() => clients.every(c => kinds(c).includes("expression.say"))).toBe(true);
-    expect(clients.map(c => kinds(c).filter(kind => kind?.startsWith("observations.")))).toEqual([
-      ["observations.waiting", "observations.waiting_cleared"],
-      ["observations.waiting", "observations.waiting_cleared"], [],
-    ]);
-    for (const client of clients.slice(0, 2)) {
-      const notice = client.messages.find(m => (m.event as { kind?: string })?.kind === "observations.waiting");
-      expect(notice?.event).toMatchObject({ payload: { selectionId } });
+    try {
+      await expect.poll(() => clients.every(client => client.messages.some(m => m.type === "ready"))).toBe(true);
+      runtime.observations.reportEvent(clientId, { host: "codex", sessionId: "local", projectName: "demo", phase: "waiting_input" });
+      const selectionId = runtime.observations.snapshot()[0]?.sessions[0]?.selectionId;
+      expect(selectionId).toBeTruthy();
+      expect((await post("/v1/dnd", { enabled: true })).status).toBe(200);
+      runtime.observations.acknowledge({ clientId, sourceId: "hook-codex", host: "codex", sessionId: "local", sequence: 1,
+        selectionId });
+      runtime.feed.publish("expression.say", { text: "end" });
+      const kinds = (client: ClientEvents) => client.messages.map(m => (m.event as { kind?: string })?.kind);
+      await expect.poll(() => clients.every(c => kinds(c).includes("expression.say"))).toBe(true);
+      expect(clients.map(c => kinds(c).filter(kind => kind?.startsWith("observations.")))).toEqual([
+        ["observations.waiting", "observations.waiting_cleared"],
+        ["observations.waiting", "observations.waiting_cleared"], [],
+      ]);
+      for (const client of clients.slice(0, 2)) {
+        const notice = client.messages.find(m => (m.event as { kind?: string })?.kind === "observations.waiting");
+        const cleared = client.messages.find(m => (m.event as { kind?: string })?.kind === "observations.waiting_cleared");
+        const identity = { clientId, sourceId: "hook-codex", host: "codex", sessionId: "local" };
+        expect(notice?.event).toMatchObject({ payload: { ...identity, selectionId } });
+        expect(cleared?.event).toMatchObject({ payload: identity });
+      }
+    } finally {
+      for (const client of clients) socketOf(client).close();
     }
-    for (const client of clients) socketOf(client).close();
-  });
+    // 加上建库、配对、三张票据和勿扰写入的时间。握手和两次事件轮询仍使用原截止时间。
+  }, 15_000);
 
   it("先发布回到空闲再发布完成标记，等待、勿扰和冷却期不庆祝，外部消息不能伪造标记", async () => {
     const { runtime, clientId } = await makeRuntime();
