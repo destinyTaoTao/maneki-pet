@@ -209,7 +209,7 @@ notify = ["node", "C:/src/maneki-pet/packages/cli/dist/main.js", "hook", "codex"
 
 在「用量」中还能查看其他平台的读数。
 
-- **Google Antigravity** 在本机安装并登录官方 `agy` CLI（终端执行 `agy login`）后，Runtime 自动通过 `agy usage --json`（兼容旧版 `agy -p /usage --output-format json`）读取 Gemini 与第三方模型配额池。不探测未文档化端口，不读取私有凭证文件。
+- **Google Antigravity** 在本机安装并登录官方 `agy` CLI（终端执行 `agy login`）后，Windows 优先通过 `agy --no-server usage --json` 读取各配额池，兼容旧版 `agy usage --json` 与 `agy -p /usage --output-format json`。用量查询进程默认跳过 CLI 后台更新检查，尊重已有 `AGY_CLI_DISABLE_AUTO_UPDATE` 设置。小招不探测未文档化端口，不读取私有凭证文件。
 - **Kimi Code / 智谱 GLM（Z.ai） / DeepSeek / OpenRouter** 在「管理 → 添加更多平台」中选择平台，填入官方 API 密钥（可选国内站/海外站自动识别，DeepSeek 支持自定义目标余额）。密钥仅保存在本机 Runtime 的私有配置文件，只发往对应官方 HTTPS 域名。未配置前不会发出任何网络请求。
 
 ### ZCode

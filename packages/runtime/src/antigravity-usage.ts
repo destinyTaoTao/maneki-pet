@@ -338,9 +338,10 @@ export async function runAgyCommand(
   return new Promise((resolve) => {
     const child = spawn(binary, args, {
       cwd: homedir(),
-      // 不修改登录环境，也不覆盖用户已设的 Go 运行参数。
+      // 只读额度查询无需启动 CLI 更新任务。只设置本次子进程的默认值。
       env: process.platform === "win32" ? {
         ...process.env,
+        AGY_CLI_DISABLE_AUTO_UPDATE: process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? "true",
         GOMEMLIMIT: process.env.GOMEMLIMIT ?? "96MiB",
         GOMAXPROCS: process.env.GOMAXPROCS ?? "2",
       } : process.env,

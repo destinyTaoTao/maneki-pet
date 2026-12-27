@@ -119,7 +119,7 @@ omit_tools_from = ["direct", "deferred", "code_mode"]
 
 右键小招或托盘点「用量」。首次缺少本机助手凭证时，可点「配对本机助手」。这一步将桌宠与本机后台配对，不会改动 Agent 配置。每行默认显示剩余比例最低的有效额度、重置时间和来源提供的会员等级。「上次」表示旧读数。点有多个周期的行依次看 5h、周、月或模型额度，重开恢复默认。只展示来源提供的项目，金额单独显示。点「来源与提醒」调整顺序、设置告急提醒或增加来源。再次打开优先读取缓存，「刷新额度」会按需串行启动宿主查询，等待期间仍可操作桌宠。Esc 逐层返回，× 直接收起。
 
-- **本机来源** 中的 Codex CLI 显示当前登录环境的额度。Claude Code 依赖独立的终端状态栏上报（在安装目录执行 `.\maneki.cmd setup-claude-usage`）。Google Antigravity 在本机安装并登录官方 `agy` CLI（`agy login`）后，通过 `agy usage --json` 的无服务模式 读取各配额池。
+- **本机来源** 中的 Codex CLI 显示当前登录环境的额度。Claude Code 依赖独立的终端状态栏上报（在安装目录执行 `.\maneki.cmd setup-claude-usage`）。Google Antigravity 在本机安装并登录官方 `agy` CLI（`agy login`）后，小招优先用 `agy --no-server usage --json` 读取各配额池。仅查询时默认跳过 CLI 的后台更新检查，不改终端中的更新设置。
 - **官方 API 平台按需开启**，在「用量 → 来源与提醒」选择 Kimi Code、智谱 GLM / Z.ai、DeepSeek 或 OpenRouter，保存官方 API 密钥后才向对应官方 HTTPS 接口查询，密钥仅存本机 Runtime 私有文件，不回显给前端。
 
 Claude Code 授权已撤销时，先确认确实需要重新接入，将旧的 `%APPDATA%\com.manekipet.desktop\runtime\clients\claude-code-usage.json` 移至本机安全位置，再重新运行接入命令。不要分享该凭证。每个来源都可单独开启余量提醒，同一有效窗口剩余 10% 或更少时提醒一次。同一批多个窗口合并为一条提醒。多个来源在 3 秒内先后告急时，共用一条气泡，点击后只查看告急来源，多个来源一起告急时打开用量总览。重置或读数过期后气泡撤下，旧读数不触发提醒。

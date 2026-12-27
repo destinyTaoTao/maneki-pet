@@ -33,13 +33,33 @@ describe("Antigravity 订阅额度读取与解析", () => {
     } finally { clock.mockRestore(); }
   });
 
-  it("单次查询只调整子进程内存预算，保留用户设置", async () => {
+  it("内存与并行度预算只作用于子进程，保留用户设置", async () => {
     const before = process.env.GOMEMLIMIT;
     const script = "process.stdout.write(JSON.stringify([process.env.GOMEMLIMIT,process.env.GOMAXPROCS]))";
     const result = await runAgyCommand(process.execPath, ["-e", script], new AbortController().signal);
     const win = process.platform === "win32";
     expect(JSON.parse(result.stdout)).toEqual([before ?? (win ? "96MiB" : null), process.env.GOMAXPROCS ?? (win ? "2" : null)]);
     expect(process.env.GOMEMLIMIT).toBe(before);
+  });
+
+  it("仅 Windows 用量子进程默认跳过自动更新，用户的显式设置优先", async () => {
+    const key = "AGY_CLI_DISABLE_AUTO_UPDATE";
+    const query = async () => {
+      const script = "process.stdout.write(process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? 'unset')";
+      const result = await runAgyCommand(process.execPath, ["-e", script], new AbortController().signal);
+      expect(result.exitCode).toBe(0);
+      return result.stdout;
+    };
+    try {
+      vi.stubEnv(key, undefined);
+      expect(await query()).toBe(process.platform === "win32" ? "true" : "unset");
+      expect(process.env[key]).toBeUndefined();
+      vi.stubEnv(key, "false");
+      expect(await query()).toBe("false");
+      expect(process.env[key]).toBe("false");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("旧版回退仅使用剩余时间，超时即使有完整的部分输出也不计成成功", async () => {
