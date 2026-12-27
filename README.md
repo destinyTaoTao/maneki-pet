@@ -28,7 +28,9 @@ Maneki（小招）是 Windows 上的多 Agent 桌宠。右键小招就能看任�
 
 ## Windows 原生渲染预览 · alpha.9
 
-独立验证窗口，保留日用安装版。完成下方依赖安装和工作区构建后，在 Windows x64 上运行以下命令。FFmpeg 需包含 libvpx VP9 解码器。
+独立预览使用 Rust 和 Win32，保留日用安装版。一次[同机对照](docs/roadmap.md#alpha9-同机对照)中，含共享后台的待机私有内存中位数从 264.0 降至 49.4 MiB，两版待机动画均接近每秒 30 次可见变化。预览功能范围较小，主动刷新额度可能短时启动占用较高的宿主 CLI。
+
+完成下方依赖安装和工作区构建后，在 Windows x64 上运行以下命令。FFmpeg 需包含 libvpx VP9 解码器。
 
 ```powershell
 node apps/desktop/scripts/prepare-native.mjs

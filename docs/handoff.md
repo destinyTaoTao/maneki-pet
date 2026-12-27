@@ -1,8 +1,8 @@
 # Maneki 小招 · 迭代交接
 
-2026-12-27 · Windows x64 · 已安装 `0.2.0-alpha.8`（`b4d0a65`） · dsh 插件 `0.4.4` · 本机试用
+2026-12-27 · Windows x64 · 日用安装版 `0.2.0-alpha.8`（`b4d0a65`） · 原生预览 `0.2.0-alpha.9`（`42f12ab`） · dsh 插件 `0.4.4`
 
-先确认实际启动的桌宠、插件与 `release.json` 里的提交号。同版本的本地试用包可能来自不同提交。最新目录后缀为 `-dogfood-b4d0a65`，包含[续约内存优化](roadmap.md#续约时的-runtime-内存)、[气泡与视频切换优化](roadmap.md#气泡与视频切换)和[同池多周期修正](roadmap.md#同池多周期)。`1c524bf` 与 `0144acc` 只用于历史对照。产品目标见[路线图](roadmap.md)，接口和权限见[架构](architecture.md)，提交规则见 [AGENTS.md](../AGENTS.md)。
+先核对实际启动的程序与 `release.json` 里的提交号。原生预览目录后缀为 `-native-42f12ab`，测量结果见[同机对照](roadmap.md#alpha9-同机对照)。日用安装包后缀为 `-dogfood-b4d0a65`，包含[续约内存优化](roadmap.md#续约时的-runtime-内存)、[气泡与视频切换优化](roadmap.md#气泡与视频切换)和[同池多周期修正](roadmap.md#同池多周期)。`1c524bf` 与 `0144acc` 只用于历史对照。产品目标见[路线图](roadmap.md)，接口和权限见[架构](architecture.md)，提交规则见 [AGENTS.md](../AGENTS.md)。
 
 ## 原生预览与安装版同机对照
 
@@ -37,6 +37,8 @@ node scripts/summarize-windows-resources.mjs $out 150 2 --native
 - 核对 `MaxGapMs`、`MissedReads` 和实际操作次数。短于两次快照间隙的进程仍可能漏采，进程内存也非原子读取，结果只表示观察到的峰值。长测的 `complete` 表示采样时段与进程树完整，`cpuComplete` 另外要求所有相邻区间都有有效差分。
 
 ## 从哪里继续
+
+**原生预览已达到本机短测目标。** 在考虑替换日用版前，先复测不同 DPI、休眠恢复、长时间漫游与[用量刷新峰值](roadmap.md#alpha9-用量与瞬时开销)。之后逐项补齐气泡、提醒、托盘、设置和回到宿主，再按相同条件复测。当前预览复用已有配对和后台，不写入日用版偏好。
 
 **优先核对真实宿主落点和长期使用。** 日用机已使用原始安装包完成 [alpha.7 → alpha.8 原位升级](roadmap.md#alpha8-日用机原位升级)，核对了开始菜单重启与真实额度切换。旧版的 [7 小时 30 分钟采样](roadmap.md#日用版阶段采样)单独保留。[alpha.8](roadmap.md#020-alpha8--常驻资源与用量可读性) 的对照使用独立用户数据、回环端口与应用标识。两版随包程序已通过[隔离升级](roadmap.md#alpha8-打包与隔离升级)。右键和托盘共用同一个桌宠窗口，原有的守夜入口改为「进度」。菜单与升级结果见[安装与交互复验](roadmap.md#alpha7-安装与交互复验)。
 
