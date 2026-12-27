@@ -68,9 +68,10 @@ impl Area {
                 p + d
             }
         };
+        // Windows 系统时间以 100 ns 为粒度，不能拿最低两位作为方向。
         let to = Point {
-            x: offset(from.x, self.left, self.right, dx, seed & 1 != 0),
-            y: offset(from.y, self.top, self.bottom, rise, seed & 2 != 0),
+            x: offset(from.x, self.left, self.right, dx, seed % 97 < 48),
+            y: offset(from.y, self.top, self.bottom, rise, seed % 127 < 63),
         };
         let distance = f64::from(dx).hypot(f64::from(to.y - from.y)) / scale;
         let steps = (distance / if run { 86. } else { 62. }).round().max(1.);
@@ -147,6 +148,21 @@ impl Approach {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hundred_nanosecond_clock_can_choose_all_four_directions() {
+        let room = Area::new((0, 0, 3840, 2160), 336);
+        let start = Point { x: 1600, y: 920 };
+        let mut choices = std::collections::HashSet::new();
+        for tick in 1..400 {
+            let leg = room.plan(start, false, tick * 100).unwrap();
+            let end = leg.at(leg.duration);
+            if end.y != start.y {
+                choices.insert((end.x < start.x, end.y < start.y));
+            }
+        }
+        assert_eq!(choices.len(), 4);
+    }
 
     #[test]
     fn time_selects_source_frame_without_rounding_drift_or_a_catch_up_burst() {

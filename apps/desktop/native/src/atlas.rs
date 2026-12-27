@@ -157,7 +157,7 @@ impl Clip {
 
 pub fn load(root: &Path, key: &Request) -> Option<Clip> {
     let entry = index().get(&key.character)?.get(&key.clip)?;
-    if !(112..=672).contains(&key.edge)
+    if !(112..=1120).contains(&key.edge)
         || !(3..=120).contains(&entry.frames)
         || entry.frames % COLUMNS != 0
     {

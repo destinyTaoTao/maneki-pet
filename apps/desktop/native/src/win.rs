@@ -15,11 +15,32 @@ pub const GEOMETRY: u32 = WM_APP + 1;
 pub const RELEASED: u32 = WM_APP + 2;
 pub const MENU: u32 = WM_APP + 3;
 pub const DISMISS: u32 = WM_APP + 4;
+pub const TITLE: windows::core::PCWSTR = w!("小招 · 原生预览");
+
+pub fn reduced_motion() -> bool {
+    let mut enabled = windows::core::BOOL(0);
+    // 读取失败时保持安静，仅保留用户主动点播。
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(std::ptr::from_mut(&mut enabled).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_err()
+            || !enabled.as_bool()
+    }
+}
+
+pub fn context_key(msg: &MSG) -> bool {
+    let key = VIRTUAL_KEY(msg.wParam.0 as u16);
+    matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN)
+        && (key == VK_APPS || (key == VK_F10 && unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0))
+}
 
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_ERASEBKGND => LRESULT(1),
-        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_DPICHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_CAPTURECHANGED => {
             let event = if msg == WM_CAPTURECHANGED {
                 RELEASED
@@ -39,7 +60,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 
 pub fn edge(hwnd: HWND) -> u32 {
     let dpi = unsafe { GetDpiForWindow(hwnd) };
-    ((224 * dpi.max(96) + 48) / 96).min(672)
+    ((224 * dpi.max(96) + 48) / 96).min(1120)
 }
 
 pub fn rect(hwnd: HWND) -> Result<RECT> {
@@ -112,9 +133,9 @@ impl Pet {
                 return Err(windows::core::Error::from_thread());
             }
             let hwnd = CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
                 class.lpszClassName,
-                w!("小招 · 原生预览"),
+                TITLE,
                 WS_POPUP,
                 0,
                 0,

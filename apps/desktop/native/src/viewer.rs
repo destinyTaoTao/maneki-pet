@@ -12,6 +12,18 @@ struct Drag {
     moved: bool,
 }
 
+impl Drag {
+    fn rebase(&mut self, old: Point, here: Point, from: i32, to: i32) -> Point {
+        let next = Point {
+            x: here.x - (here.x - old.x) * to / from,
+            y: here.y - (here.y - old.y) * to / from,
+        };
+        self.origin = next;
+        self.pressed = here;
+        next
+    }
+}
+
 pub struct Viewer {
     menu: Option<Menu>,
     pet: Pet,
@@ -24,6 +36,8 @@ pub struct Viewer {
     rest: Instant,
     approach: Approach,
     last_tick: Instant,
+    reduced: bool,
+    visible: bool,
 }
 
 impl Viewer {
@@ -47,9 +61,11 @@ impl Viewer {
             rest: now + Duration::from_secs(2),
             approach: Approach::default(),
             last_tick: now,
+            reduced: win::reduced_motion(),
+            visible: false,
         };
+        viewer.player.reduce_motion(viewer.reduced);
         viewer.tick(now)?;
-        viewer.pet.show();
         Ok(viewer)
     }
 
@@ -77,11 +93,15 @@ impl Viewer {
             }
             let now = Instant::now();
             self.tick(now)?;
-            timer.wait(
-                self.player
-                    .next(now)
-                    .saturating_duration_since(Instant::now()),
-            )?;
+            if self.reduced && !self.player.busy() && self.menu.is_none() {
+                timer.wait(Duration::from_secs(60))?;
+            } else {
+                timer.wait(
+                    self.player
+                        .next(now)
+                        .saturating_duration_since(Instant::now()),
+                )?;
+            }
         }
     }
 
@@ -144,7 +164,7 @@ impl Viewer {
             win::RELEASED => {
                 self.drag = None;
             }
-            WM_RBUTTONUP => {
+            _ if msg.message == WM_RBUTTONUP || win::context_key(msg) => {
                 self.pause(now);
                 self.drag = None;
                 self.pet.capture(false);
@@ -155,6 +175,8 @@ impl Viewer {
             win::GEOMETRY => {
                 self.pause(now);
                 self.menu = None;
+                self.reduced = win::reduced_motion();
+                self.player.reduce_motion(self.reduced);
                 let edge = win::edge(self.pet.0);
                 self.position = win::area(self.center(), self.surface.edge)?.clamp(self.position);
                 self.pet.move_to(self.position)?;
@@ -190,7 +212,12 @@ impl Viewer {
     }
 
     fn roam(&mut self, now: Instant) -> Result<()> {
-        if !self.roaming || self.drag.is_some() || self.menu.is_some() || now < self.rest {
+        if !self.roaming
+            || self.reduced
+            || self.drag.is_some()
+            || self.menu.is_some()
+            || now < self.rest
+        {
             return Ok(());
         }
         let center = self.center();
@@ -227,34 +254,73 @@ impl Viewer {
             Change::Started if self.player.edge() != self.surface.edge as u32 => {
                 let center = self.center();
                 let edge = self.player.edge() as i32;
-                self.position = win::area(center, edge)?.clamp(Point {
-                    x: center.x - edge / 2,
-                    y: center.y - edge / 2,
-                });
+                let next = match (self.drag.as_mut(), win::cursor()) {
+                    (Some(held), Some(here)) => {
+                        held.rebase(self.position, here, self.surface.edge, edge)
+                    }
+                    _ => Point {
+                        x: center.x - edge / 2,
+                        y: center.y - edge / 2,
+                    },
+                };
+                self.position = win::area(center, edge)?.clamp(next);
                 self.surface = Surface::new(self.player.edge())?;
-                self.drag = None;
-                self.pet.capture(false);
             }
             Change::Arrived if moving => {
                 self.next_run = !self.next_run;
-                let pause = seed() % 1000;
+                let pause = seed() % 997;
                 self.rest = now + Duration::from_millis(2600 + 9500 * pause * pause / 1_000_000);
                 if pause >= 500 {
                     self.player
                         .play(if self.next_run { "scout" } else { "skip" }, None);
                 }
             }
+            Change::Failed if !self.player.ready() => {
+                return Err(windows::Win32::Foundation::E_FAIL.into())
+            }
             Change::Failed => self.pause(now),
             _ => (),
         }
-        if let Some((clip, frame)) = self.player.frame(now) {
-            self.surface
-                .present(&self.pet, self.position, clip, frame)?;
+        let shown = if let Some((clip, frame)) = self.player.frame(now) {
+            self.surface.present(&self.pet, self.position, clip, frame)
         } else if self.position != before {
-            self.pet.move_to(self.position)?;
+            self.pet.move_to(self.position)
+        } else {
+            return Ok(());
+        };
+        if let Err(error) = shown {
+            if !moving && !self.player.travelling() {
+                return Err(error);
+            }
+            self.pause(now);
+            self.position = win::rect(self.pet.0)
+                .map(|r| Point {
+                    x: r.left,
+                    y: r.top,
+                })
+                .unwrap_or(before);
+        } else if !self.visible {
+            self.pet.show();
+            self.visible = true;
         }
         Ok(())
     }
+}
+
+#[test]
+fn resizing_keeps_the_pressed_point_on_the_same_part_of_the_character() {
+    let mut drag = Drag {
+        origin: Point { x: -400, y: 0 },
+        pressed: Point { x: -344, y: 56 },
+        moved: true,
+    };
+    let cursor = Point { x: 100, y: 500 };
+    assert_eq!(
+        drag.rebase(Point { x: 44, y: 444 }, cursor, 224, 336),
+        Point { x: 16, y: 416 }
+    );
+    assert_eq!(drag.pressed, cursor);
+    assert!(drag.moved);
 }
 
 fn seed() -> u64 {

@@ -35,7 +35,7 @@ fn start() -> Result<()> {
         .ok_or(E_INVALIDARG)?;
     let pet = win::Pet::create()?;
     let key = Request::new(&character, "idle", win::edge(pet.0), false);
-    let player = player::Player::new(&root, key).ok_or(E_INVALIDARG)?;
+    let player = player::Player::new(&root, key);
     viewer::Viewer::open(pet, player, roam)?.run()
 }
 
@@ -44,8 +44,8 @@ fn main() -> std::process::ExitCode {
         unsafe {
             let _ = MessageBoxW(
                 None,
-                w!("无法启动小招，请检查原生预览包是否完整、启动参数是否有效。"),
-                w!("小招 · 原生预览"),
+                w!("原生预览暂时无法显示，请检查预览包和启动参数。"),
+                win::TITLE,
                 MB_OK | MB_ICONERROR,
             );
         }

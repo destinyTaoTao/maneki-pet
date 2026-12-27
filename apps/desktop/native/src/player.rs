@@ -25,13 +25,20 @@ struct Wanted {
 pub struct Player {
     root: PathBuf,
     home: Request,
-    idle: Clip,
+    idle: Option<Clip>,
     active: Option<Active>,
     wanted: Option<Wanted>,
     loading: Option<(Request, JoinHandle<Option<Clip>>)>,
     since: Instant,
     painted: Option<u64>,
     taps: usize,
+    queued: Option<Response>,
+    reduced: bool,
+}
+
+enum Response {
+    Tap,
+    Action(String),
 }
 
 #[derive(Debug, PartialEq)]
@@ -43,19 +50,30 @@ pub enum Change {
 }
 
 impl Player {
-    pub fn new(root: &Path, key: Request) -> Option<Self> {
-        let idle = atlas::load(root, &key)?;
-        Some(Self {
+    pub fn new(root: &Path, key: Request) -> Self {
+        Self {
             root: root.into(),
-            idle,
-            home: key,
+            idle: None,
+            home: key.clone(),
             active: None,
-            wanted: None,
+            wanted: Some(Wanted { key, leg: None }),
             loading: None,
             since: Instant::now(),
             painted: None,
             taps: 0,
-        })
+            queued: None,
+            reduced: false,
+        }
+    }
+
+    pub fn ready(&self) -> bool {
+        self.idle.is_some()
+    }
+    pub fn reduce_motion(&mut self, reduced: bool) {
+        if self.reduced != reduced {
+            self.painted = None;
+        }
+        self.reduced = reduced;
     }
 
     pub fn character(&self) -> &str {
@@ -65,7 +83,7 @@ impl Player {
         self.home.edge
     }
     pub fn busy(&self) -> bool {
-        self.active.is_some() || self.wanted.is_some()
+        self.active.is_some() || self.wanted.is_some() || self.queued.is_some()
     }
     pub fn leg(&self) -> Option<&Leg> {
         self.active.as_ref()?.leg.as_ref()
@@ -75,6 +93,7 @@ impl Player {
     }
     pub fn stop(&mut self, now: Instant) {
         self.wanted = None;
+        self.queued = None;
         if self.active.take().is_some() {
             self.since = now;
             self.painted = None;
@@ -82,6 +101,8 @@ impl Player {
     }
 
     pub fn select(&mut self, character: &str, edge: u32) {
+        self.queued = None;
+        self.taps = 0;
         self.wanted = Some(Wanted {
             key: Request::new(character, "idle", edge, false),
             leg: None,
@@ -103,6 +124,12 @@ impl Player {
     }
 
     pub fn play(&mut self, clip: &str, leg: Option<Leg>) {
+        if self.wanted.as_ref().is_some_and(|w| w.key.clip == "idle") {
+            if leg.is_none() {
+                self.queued = Some(Response::Action(clip.into()));
+            }
+            return;
+        }
         let key = Request::new(
             self.character(),
             clip,
@@ -113,6 +140,10 @@ impl Player {
     }
 
     pub fn tap(&mut self) {
+        if self.busy() {
+            self.queued = Some(Response::Tap);
+            return;
+        }
         let idx = CHARACTERS
             .iter()
             .position(|id| *id == self.character())
@@ -140,7 +171,7 @@ impl Player {
                 };
                 if key.clip == "idle" {
                     self.home = key;
-                    self.idle = clip;
+                    self.idle = Some(clip);
                     self.active = None;
                 } else {
                     self.active = Some(Active {
@@ -151,6 +182,13 @@ impl Player {
                 self.since = now;
                 self.painted = None;
                 return Change::Started;
+            }
+        }
+        if self.active.is_none() && self.wanted.is_none() {
+            match self.queued.take() {
+                Some(Response::Tap) => self.tap(),
+                Some(Response::Action(name)) => self.play(&name, None),
+                None => (),
             }
         }
         if let (None, Some(wanted)) = (&self.loading, &self.wanted) {
@@ -179,13 +217,18 @@ impl Player {
     }
 
     pub fn frame(&mut self, now: Instant) -> Option<(&Clip, usize)> {
-        let index = frame_at(self.elapsed(now), 30);
+        let idle = self.idle.as_ref()?;
+        let index = if self.reduced && self.active.is_none() {
+            0
+        } else {
+            frame_at(self.elapsed(now), 30)
+        };
         if self.painted == Some(index) {
             return None;
         }
         self.painted = Some(index);
         Some((
-            self.active.as_ref().map_or(&self.idle, |a| &a.clip),
+            self.active.as_ref().map_or(idle, |a| &a.clip),
             index as usize,
         ))
     }
@@ -201,12 +244,83 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reduced_motion_holds_the_first_frame_but_allows_requested_actions() {
+        let mut player = Player::new(
+            Path::new("target/atlas"),
+            Request::new(CHARACTERS[0], "idle", 224, false),
+        );
+        player.reduce_motion(true);
+        let end = Instant::now() + Duration::from_secs(10);
+        while !player.ready() && Instant::now() < end {
+            player.update(Instant::now());
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(player.frame(Instant::now()).unwrap().1, 0);
+        assert!(player
+            .frame(Instant::now() + Duration::from_secs(2))
+            .is_none());
+        player.tap();
+        while player.update(Instant::now()) != Change::Started && Instant::now() < end {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            player
+                .frame(Instant::now() + Duration::from_millis(100))
+                .unwrap()
+                .1
+                >= 3
+        );
+    }
+
+    #[test]
+    fn taps_never_cancel_a_character_or_dpi_switch_and_queue_once() {
+        let mut player = Player::new(
+            Path::new("target/atlas"),
+            Request::new(CHARACTERS[0], "idle", 224, false),
+        );
+        player.select(CHARACTERS[1], 224);
+        player.update(Instant::now());
+        player.resize(336);
+        for _ in 0..5 {
+            player.tap();
+        }
+        let mut started = 0;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut now = Instant::now();
+        while player.busy() && Instant::now() < deadline {
+            if player.update(now) == Change::Started {
+                started += 1;
+            }
+            thread::sleep(Duration::from_millis(5));
+            now += Duration::from_millis(100);
+        }
+        assert_eq!(player.character(), CHARACTERS[1]);
+        assert_eq!(player.edge(), 336);
+        assert_eq!(
+            started, 2,
+            "first show the new character, then one response"
+        );
+        assert!(!player.busy());
+        for _ in 0..5 {
+            player.tap();
+        }
+        started = 0;
+        while player.busy() && Instant::now() < deadline {
+            if player.update(now) == Change::Started {
+                started += 1;
+            }
+            thread::sleep(Duration::from_millis(5));
+            now += Duration::from_millis(100);
+        }
+        assert_eq!(started, 2, "an active response plus a single queued reply");
+    }
+
+    #[test]
     fn a_late_decode_cannot_replace_a_newer_choice_or_restart_a_cancelled_walk() {
         let mut player = Player::new(
             Path::new("target/atlas"),
             Request::new(CHARACTERS[0], "idle", 224, false),
-        )
-        .unwrap();
+        );
         player.select(CHARACTERS[1], 224);
         player.update(Instant::now());
         player.select(CHARACTERS[2], 280);
