@@ -2,6 +2,17 @@ import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+export function verifyNativePayload(root, index, copies) {
+  verifyNativeFiles(join(root, "vp9"), index);
+  for (const [path, sha256] of Object.entries(copies)) {
+    const file = join(root, path);
+    if (!lstatSync(file).isFile() ||
+        createHash("sha256").update(readFileSync(file)).digest("hex") !== sha256) {
+      throw Error("Native resource mismatch: " + path);
+    }
+  }
+}
+
 export function verifyNativeFiles(root, index) {
   const names = ["starlight-neko","momo-monkey","taro-dragon"];
   if (Object.keys(index).length !== names.length || !names.every(name => Object.keys(index[name] ?? {}).length === 27)) {

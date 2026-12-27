@@ -12,6 +12,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { pnpmInvocation } from "./lib/pnpm-invocation.mjs";
+import { verifyNativePayload } from "../apps/desktop/scripts/lib/native-files.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (path) => JSON.parse(readFileSync(join(root, path), "utf8"));
@@ -29,6 +30,10 @@ export async function releaseInputs() {
   if (
     desktop.version !== version ||
     runtime.version !== version ||
+    !readFileSync(
+      join(root, "apps/desktop/native/Cargo.toml"),
+      "utf8",
+    ).includes(`version = "${version}"`) ||
     !readFileSync(
       join(root, "apps/desktop/src-tauri/Cargo.toml"),
       "utf8",
@@ -91,6 +96,20 @@ async function main() {
   ]);
   const { verifyDesktopDistribution } = await import("../apps/desktop/scripts/lib/builtin-packs.mjs");
   verifyDesktopDistribution(join(root, "apps/desktop/dist"));
+  const base = join(root, "apps/desktop/src-tauri");
+  const copies = {
+    ...read("apps/desktop/src-tauri/tauri.conf.json").bundle.resources,
+    ...read("apps/desktop/src-tauri/tauri.windows.conf.json").bundle.resources,
+  };
+  const hashes = Object.fromEntries(Object.entries(copies)
+    .filter(([, target]) => target !== "vp9/")
+    .map(([source, target]) => [target, hash(join(base, source))]));
+  hashes["maneki-runtime.exe"] = hash(join(base, "binaries/maneki-runtime-x86_64-pc-windows-msvc.exe"));
+  verifyNativePayload(
+    join(base, "target/release"),
+    read("apps/desktop/native/target/vp9-index.json"),
+    hashes,
+  );
   if (getSourceCommit() !== sourceCommit) throw new Error("Source commit changed during build");
   mkdirSync(dirname(destination), { recursive: true });
   mkdirSync(destination);
