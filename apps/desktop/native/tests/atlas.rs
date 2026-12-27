@@ -1,0 +1,83 @@
+use maneki_native::atlas::{load, Request};
+use std::path::Path;
+
+#[test]
+fn idle_is_transparent_clickable_and_keeps_the_original_frame_rate() {
+    let request = Request::new("starlight-neko", "idle", 336, false);
+    let clip = load(Path::new("target/atlas"), &request).unwrap();
+    assert_eq!(clip.frame_count(), 108);
+    let mut frame = vec![u32::MAX; 336 * 336];
+    clip.paint(0, &mut frame);
+    assert_eq!(frame[0], 0);
+    assert_eq!(frame[336 * 336 - 1], 0);
+    assert!(frame[168 * 336 + 168] >> 24 > 240);
+    assert!(frame.iter().any(|&p| (16..230).contains(&(p >> 24))));
+    let original = frame.clone();
+    clip.paint(27, &mut frame);
+    assert_ne!(original, frame);
+    clip.paint(108, &mut frame);
+    assert_eq!(original, frame);
+}
+
+#[test]
+fn all_approved_characters_and_clips_decode_and_wrap() {
+    let index: serde_json::Value =
+        serde_json::from_str(include_str!("../target/native-index.json")).unwrap();
+    for id in ["starlight-neko", "momo-monkey", "taro-dragon"] {
+        let pack = index[id].as_object().unwrap();
+        assert_eq!(pack.len(), 27);
+        for (name, entry) in pack {
+            let request = Request::new(id, name, 224, false);
+            let clip = load(Path::new("target/atlas"), &request).expect(name);
+            assert_eq!(
+                clip.frame_count(),
+                entry["frames"].as_u64().unwrap() as usize
+            );
+            let mut frame = vec![0u32; 224 * 224];
+            for i in 0..clip.frame_count() {
+                assert!(clip.paint(i, &mut frame));
+                assert!(frame.iter().any(|&p| p >> 24 >= 240));
+                assert_eq!(frame[0], 0);
+                assert_eq!(frame[224 * 224 - 1], 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn changing_dpi_cannot_write_a_stale_frame_and_mirroring_includes_the_silhouette() {
+    let mut request = Request::new("momo-monkey", "walk", 280, false);
+    let right = load(Path::new("target/atlas"), &request).unwrap();
+    request.left = true;
+    let left = load(Path::new("target/atlas"), &request).unwrap();
+    let mut a = vec![0; 280 * 280];
+    let mut b = a.clone();
+    assert!(right.paint(7, &mut a));
+    assert!(left.paint(7, &mut b));
+    for line in a.chunks_mut(280) {
+        line.reverse();
+    }
+    assert_eq!(a, b);
+    assert!(!right.paint(0, &mut b[..224 * 224]));
+    assert_eq!(a, b);
+}
+
+#[test]
+fn reject_arbitrary_paths_and_corrupt_bytes_before_decode() {
+    use std::fs;
+    let root = Path::new("target/atlas");
+    let mut key = Request::new("starlight-neko", "../idle", 224, false);
+    assert!(load(root, &key).is_none());
+    key.clip = "walk".to_string();
+    let name = "starlight-neko.walk.png";
+    let mut data = fs::read(root.join(name)).unwrap();
+    let len = data.len();
+    // 修改文件尾部，即使解码器容忍损坏也必须拒绝。
+    data[len - 1] ^= 1;
+    let dir = std::env::temp_dir().join(format!("maneki-atlas-test-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join(name), &data).unwrap();
+    assert!(load(&dir, &key).is_none());
+    fs::remove_file(dir.join(name)).unwrap();
+    fs::remove_dir(dir).unwrap();
+}

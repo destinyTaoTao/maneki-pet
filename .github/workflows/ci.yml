@@ -40,3 +40,8 @@ jobs:
       - run: corepack pnpm --filter @maneki-pet/desktop generate:icons
       - run: node packages/runtime/scripts/build-runtime-bundle.mjs
       - run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+      - name: Verify Windows native renderer
+        shell: pwsh
+        run: |
+          node apps/desktop/scripts/prepare-native.mjs &&
+          cargo test --release --locked --manifest-path apps/desktop/native/Cargo.toml
