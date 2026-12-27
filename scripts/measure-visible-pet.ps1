@@ -9,13 +9,16 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $p = Get-Process -Id $DesktopId
-if ($p.ProcessName -notin 'maneki-native','maneki-desktop' -or !$p.MainWindowHandle) {
+if ($p.ProcessName -notin 'maneki-native','maneki-desktop') {
     throw '请指定可见的 Maneki 主窗口进程。'
 }
 if (-not ('Maneki.PetProbe' -as [type])) {
     Add-Type -Path (Join-Path $PSScriptRoot 'pet-probe.cs')
 }
-$frames = [Maneki.PetProbe]::Measure($p.MainWindowHandle, $DesktopId, $p.ProcessName -eq 'maneki-native', $Seconds)
+$window = [Maneki.PetProbe]::NativePet($DesktopId)
+$native = $window -ne [IntPtr]::Zero
+if (!$native) { $window = $p.MainWindowHandle }
+$frames = [Maneki.PetProbe]::Measure($window, $DesktopId, $native, $Seconds)
 $gaps = @()
 $polls = @()
 $last = $null
@@ -33,6 +36,7 @@ function Get-ManekiPercentile($Values, $Percentile) {
 }
 [pscustomobject]@{
     Desktop = $p.ProcessName
+    Native = $native
     Edge = $frames[0].Edge
     DurationSeconds = [math]::Round($frames[-1].Ms / 1000, 3)
     ScreenSamples = $frames.Count

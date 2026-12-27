@@ -83,11 +83,18 @@ namespace Maneki {
             return rows;
         }
 
-        static Report Collect(int desktop, int runtime, int seconds, int interval, List<object> rows) {
+        // 长测逐行写入磁盘，按同一组原始进程句柄取样，不累计保留整天的样本。
+        public static Report Observe(int desktop, int runtime, int seconds, int interval, Action<object> write) {
+            if (interval < 5 || interval > 60) throw new ArgumentOutOfRangeException(nameof(interval));
+            return Collect(desktop, runtime, seconds, interval, null, write ?? throw new ArgumentNullException(nameof(write)));
+        }
+
+        static Report Collect(int desktop, int runtime, int seconds, int interval, List<object> rows, Action<object> write = null) {
+            if (write == null && rows != null) write = rows.Add;
             using var d = Process.GetProcessById(desktop);
             using var r = Process.GetProcessById(runtime);
             if (IntPtr.Size != 8 || (d.ProcessName != "maneki-native" && d.ProcessName != "maneki-desktop")
-                || r.ProcessName != "maneki-runtime" || seconds < 1 || seconds > (rows == null ? 60 : 300))
+                || r.ProcessName != "maneki-runtime" || seconds < 1 || seconds > (rows != null ? 300 : write == null ? 60 : 25*3600))
                 throw new ArgumentException("请使用 64 位 PowerShell 并确认桌面与后台进程。");
 
             var report = new Report();
@@ -151,7 +158,7 @@ namespace Maneki {
                     double total = 0, ticks = 0;
                     int live = 0, runtimes = 0;
                     foreach (var p in members.Values) {
-                        if (rows != null) ticks += p.Cpu(out _);
+                        if (write != null) ticks += p.Cpu(out _);
                         if (!p.Alive) continue;
                         if (p.Runtime) runtimes++;
                         live++;
@@ -172,13 +179,14 @@ namespace Maneki {
                     report.Samples++;
                     double now = clock.Elapsed.TotalMilliseconds;
                     report.MaxGapMs = Math.Max(report.MaxGapMs, now - last);
-                    if (rows != null) {
+                    if (write != null) {
                         if (report.Samples == 1) first = now;
                         double elapsed = (now - first) / 1000;
                         double? cpu = report.Samples == 1 ? (double?)null :
                             Math.Round(100 * (ticks - previousCpu) / TimeSpan.TicksPerMillisecond / (now - last) / Environment.ProcessorCount, 3);
-                        rows.Add(new {
+                        write(new {
                             ElapsedSeconds = Math.Round(elapsed, 3), Processes = live, TotalMiB = Math.Round(total, 3),
+                            MissedReads = report.MissedReads,
                             DesktopMiB = Math.Round(sample["Desktop"], 3), WebView2MiB = Math.Round(sample.GetValueOrDefault("WebView2"), 3),
                             RuntimeMiB = Math.Round(sample["Runtime"], 3), RuntimeProcesses = runtimes, CpuPercent = cpu
                         });

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 
 // 在角色后面放置临时纯白底，排除透过透明区看到的编辑器光标等变化。
 // DwmFlush 为屏幕采样提供时钟。它不保证每次都采到一个合成帧，必须同时报告采样间隙。
@@ -21,6 +22,25 @@ namespace Maneki {
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out int process);
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Rect r);
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+        delegate bool WindowCallback(IntPtr window, IntPtr arg);
+        [DllImport("user32.dll")] static extern bool EnumWindows(WindowCallback visit, IntPtr arg);
+        [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr hwnd, StringBuilder name, int size);
+
+        // 主窗口可能是工具窗，也可能已切换到菜单。只根据进程和原生角色窗口类判断。
+        public static IntPtr NativePet(int pid) {
+            var result = IntPtr.Zero;
+            var name = new StringBuilder(128);
+            EnumWindows((hwnd, arg) => {
+                GetWindowThreadProcessId(hwnd, out int owner);
+                if (owner == pid && IsWindowVisible(hwnd) && GetClassNameW(hwnd, name, name.Capacity) > 0 &&
+                    name.ToString() == "ManekiNativePet") {
+                    result = hwnd;
+                    return false;
+                }
+                return true;
+            }, IntPtr.Zero);
+            return result;
+        }
         [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr CreateWindowExW(int ex, string cls, string title, uint style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
         [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
         [DllImport("user32.dll")] static extern bool UpdateWindow(IntPtr hwnd);
