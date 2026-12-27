@@ -1,0 +1,192 @@
+use std::time::{Duration, Instant};
+
+pub fn frame_at(elapsed: Duration, hz: u64) -> u64 {
+    (elapsed.as_nanos() * u128::from(hz) / 1_000_000_000) as u64
+}
+
+pub fn next_frame(elapsed: Duration, hz: u64) -> Duration {
+    Duration::from_nanos(((frame_at(elapsed, hz) + 1) * 1_000_000_000).div_ceil(hz))
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Point {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[derive(Clone, Copy)]
+pub struct Area {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    edge: i32,
+}
+
+impl Area {
+    pub fn new((left, top, right, bottom): (i32, i32, i32, i32), edge: i32) -> Self {
+        // 旧壳的 30 px 脚底留白中有 12 px 在视频矩形之外。
+        let bottom = bottom - edge + (18 * edge + 112) / 224;
+        Self {
+            left,
+            top,
+            right: (right - edge).max(left),
+            bottom: bottom.max(top),
+            edge,
+        }
+    }
+    pub fn clamp(&self, p: Point) -> Point {
+        Point {
+            x: p.x.clamp(self.left, self.right),
+            y: p.y.clamp(self.top, self.bottom),
+        }
+    }
+    pub fn plan(&self, start: Point, run_next: bool, seed: u64) -> Option<Leg> {
+        let from = self.clamp(start);
+        let scale = f64::from(self.edge) / 224.0;
+        let room = f64::from((from.x - self.left).max(self.right - from.x)) / scale;
+        if room < 80. || self.top >= self.bottom {
+            return None;
+        }
+        let run = run_next && room >= 300.;
+        let dx = if run {
+            360. + (seed % 401) as f64
+        } else {
+            145. + (seed % 181) as f64
+        };
+        let dx = (dx.min(room) * scale).round() as i32;
+        let rise = if seed % 11 < 2 {
+            0
+        } else {
+            dx * (22 + (seed / 11 % 43) as i32) / 100
+        };
+        let offset = |p: i32, lo: i32, hi: i32, distance: i32, negative: bool| {
+            let d = distance.min((p - lo).max(hi - p));
+            if hi - p < d || (negative && p - lo >= d) {
+                p - d
+            } else {
+                p + d
+            }
+        };
+        let to = Point {
+            x: offset(from.x, self.left, self.right, dx, seed & 1 != 0),
+            y: offset(from.y, self.top, self.bottom, rise, seed & 2 != 0),
+        };
+        let distance = f64::from(dx).hypot(f64::from(to.y - from.y)) / scale;
+        let steps = (distance / if run { 86. } else { 62. }).round().max(1.);
+        let duration = Duration::from_secs_f64(steps * if run { 0.8 / 3. } else { 0.4 });
+        Some(Leg {
+            from,
+            to,
+            run,
+            duration,
+        })
+    }
+}
+
+pub struct Leg {
+    from: Point,
+    to: Point,
+    run: bool,
+    pub duration: Duration,
+}
+
+impl Leg {
+    pub fn clip(&self) -> &'static str {
+        if self.run {
+            "run"
+        } else {
+            "walk"
+        }
+    }
+    pub fn left(&self) -> bool {
+        self.to.x < self.from.x
+    }
+    pub fn at(&self, elapsed: Duration) -> Point {
+        if elapsed >= self.duration {
+            return self.to;
+        }
+        let length = self.duration.as_secs_f64();
+        let s = elapsed.as_secs_f64();
+        let ramp = (length * 0.15).min(0.11);
+        let distance = if s < ramp {
+            s * s / (2. * ramp)
+        } else if length - s < ramp {
+            length - ramp - (length - s).powi(2) / (2. * ramp)
+        } else {
+            s - ramp / 2.
+        };
+        let t = distance / (length - ramp);
+        Point {
+            x: self.from.x + (f64::from(self.to.x - self.from.x) * t).round() as i32,
+            y: self.from.y
+                + (f64::from(self.to.y - self.from.y) * t * t * (3. - 2. * t)).round() as i32,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Approach(Option<(Point, Instant)>);
+
+impl Approach {
+    pub fn blocks(&mut self, near: Option<Point>, now: Instant) -> bool {
+        let Some(p) = near else {
+            self.0 = None;
+            return false;
+        };
+        if let Some((last, when)) = self.0 {
+            if p == last {
+                return now.duration_since(when) < Duration::from_secs(8);
+            }
+        }
+        self.0 = Some((p, now));
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_selects_source_frame_without_rounding_drift_or_a_catch_up_burst() {
+        assert_eq!(frame_at(Duration::from_millis(33), 30), 0);
+        assert_eq!(frame_at(Duration::from_millis(34), 30), 1);
+        assert_eq!(frame_at(Duration::from_millis(3600), 30), 108);
+        assert_eq!(frame_at(Duration::from_secs(86400), 30), 2592000);
+        let now = Duration::from_millis(557);
+        assert_eq!(frame_at(now, 60), 33);
+        assert!(next_frame(now, 60) > now);
+        assert_eq!(frame_at(next_frame(now, 60), 60), 34);
+    }
+
+    #[test]
+    fn roam_changes_direction_preserves_the_foot_boundary_and_stops_for_tiny_screens() {
+        let area = Area::new((-2400, -400, 0, 800), 336);
+        let start = area.clamp(Point { x: 50, y: 900 });
+        assert_eq!(start, Point { x: -336, y: 491 });
+        let first = area.plan(start, false, 105).unwrap();
+        assert!(first.left());
+        assert_eq!(first.clip(), "walk");
+        let end = first.at(Duration::from_secs(30));
+        assert!(end.y < start.y && end.x < start.x);
+        assert_eq!(area.clamp(end), end);
+        let second = area.plan(end, true, 717).unwrap();
+        assert_eq!(second.clip(), "run");
+        assert_eq!(second.at(Duration::ZERO), end);
+        let tiny = Area::new((200, 400, 300, 500), 224);
+        assert!(tiny.plan(Point::default(), true, 4).is_none());
+    }
+
+    #[test]
+    fn pointer_approach_pauses_roaming_but_a_parked_pointer_does_not_block_it() {
+        let mut pointer = Approach::default();
+        let start = Instant::now();
+        let at = Point { x: 94, y: 182 };
+        assert!(pointer.blocks(Some(at), start));
+        assert!(pointer.blocks(Some(at), start + Duration::from_secs(7)));
+        assert!(!pointer.blocks(Some(at), start + Duration::from_secs(8)));
+        assert!(pointer.blocks(Some(Point { x: 95, ..at }), start + Duration::from_secs(9)));
+        assert!(!pointer.blocks(None, start + Duration::from_secs(10)));
+    }
+}

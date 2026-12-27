@@ -60,10 +60,11 @@ do {
     $processes = Get-CimInstance -ClassName Win32_Process -Property $fields
     $time = $clock.Elapsed.TotalSeconds
     if (!$roots.Count) {
-        # 隔离安装版每次生成独立程序名。仅在显式指定它的 PID 时采集，默认仍只匹配日用版。
+        # 预览、隔离安装版只在显式指定 PID 时采集。原生预览不自带服务，必须计入共享 Runtime。
         if ($DesktopId) {
-            $trial = $processes | Where-Object { $_.ProcessId -eq $DesktopId -and $_.Name -match '^maneki-acceptance-[0-9a-f]{8}\.exe$' }
+            $trial = $processes | Where-Object { $_.ProcessId -eq $DesktopId -and $_.Name -match '^maneki-(native|acceptance-[0-9a-f]{8})\.exe$' }
             if ($trial) { $desktopName = $trial.Name }
+            if ($desktopName -eq 'maneki-native.exe' -and !$RuntimeId) { throw '原生预览对照需显式传入 -RuntimeId。' }
         }
         $roots += Find-ManekiRoot $processes $desktopName $DesktopId '-DesktopId'
         # 先于桌宠独立启动的 Runtime 需显式指定，不能凭同名关联其他实例。

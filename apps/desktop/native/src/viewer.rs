@@ -1,0 +1,266 @@
+use crate::menu::{Action, Menu};
+use crate::motion::{Approach, Point};
+use crate::player::{Change, Player};
+use crate::win::{self, Pet, Surface, Timer};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use windows::core::Result;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+struct Drag {
+    origin: Point,
+    pressed: Point,
+    moved: bool,
+}
+
+pub struct Viewer {
+    menu: Option<Menu>,
+    pet: Pet,
+    player: Player,
+    surface: Surface,
+    position: Point,
+    drag: Option<Drag>,
+    roaming: bool,
+    next_run: bool,
+    rest: Instant,
+    approach: Approach,
+    last_tick: Instant,
+}
+
+impl Viewer {
+    pub fn open(pet: Pet, player: Player, roaming: bool) -> Result<Self> {
+        let surface = Surface::new(player.edge())?;
+        let home = win::area(Point::default(), surface.edge)?;
+        let position = home.clamp(Point {
+            x: home.right - surface.edge / 3,
+            y: home.bottom - surface.edge / 4,
+        });
+        let now = Instant::now();
+        let mut viewer = Self {
+            menu: None,
+            pet,
+            player,
+            surface,
+            position,
+            drag: None,
+            roaming,
+            next_run: false,
+            rest: now + Duration::from_secs(2),
+            approach: Approach::default(),
+            last_tick: now,
+        };
+        viewer.tick(now)?;
+        viewer.pet.show();
+        Ok(viewer)
+    }
+
+    pub fn run(mut self) -> Result<()> {
+        let timer = Timer::new()?;
+        loop {
+            let mut msg = MSG::default();
+            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                if msg.message == WM_QUIT {
+                    return Ok(());
+                }
+                if msg.hwnd == self.pet.0 {
+                    if self.handle(&msg)? {
+                        return Ok(());
+                    }
+                } else if let Some(menu) = &mut self.menu {
+                    if menu.route(&msg) {
+                        continue;
+                    }
+                }
+                unsafe {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            let now = Instant::now();
+            self.tick(now)?;
+            timer.wait(
+                self.player
+                    .next(now)
+                    .saturating_duration_since(Instant::now()),
+            )?;
+        }
+    }
+
+    fn center(&self) -> Point {
+        let half = self.surface.edge / 2;
+        Point {
+            x: self.position.x + half,
+            y: self.position.y + half,
+        }
+    }
+
+    fn pause(&mut self, now: Instant) {
+        if self.player.travelling() {
+            self.player.stop(now);
+        }
+        self.rest = now + Duration::from_secs(3);
+    }
+
+    fn handle(&mut self, msg: &MSG) -> Result<bool> {
+        let now = Instant::now();
+        let here = Point {
+            x: msg.pt.x,
+            y: msg.pt.y,
+        };
+        match msg.message {
+            WM_LBUTTONDOWN => {
+                self.pause(now);
+                if self.menu.take().is_none() && self.pet.capture(true) {
+                    self.drag = Some(Drag {
+                        origin: self.position,
+                        pressed: here,
+                        moved: false,
+                    });
+                }
+            }
+            WM_MOUSEMOVE | WM_LBUTTONUP => {
+                if let Some(drag) = &mut self.drag {
+                    let dx = here.x - drag.pressed.x;
+                    let dy = here.y - drag.pressed.y;
+                    drag.moved |= dx.abs().max(dy.abs()) >= (self.surface.edge / 56).max(3);
+                    if drag.moved {
+                        let wanted = Point {
+                            x: drag.origin.x + dx,
+                            y: drag.origin.y + dy,
+                        };
+                        self.position = win::area(here, self.surface.edge)?.clamp(wanted);
+                        self.pet.move_to(self.position)?;
+                    }
+                }
+                if msg.message == WM_LBUTTONUP {
+                    self.pet.capture(false);
+                    if let Some(drag) = self.drag.take() {
+                        self.pause(now);
+                        if !drag.moved {
+                            self.player.tap();
+                        }
+                    }
+                }
+            }
+            win::RELEASED => {
+                self.drag = None;
+            }
+            WM_RBUTTONUP => {
+                self.pause(now);
+                self.drag = None;
+                self.pet.capture(false);
+                if self.menu.take().is_none() {
+                    self.menu = Menu::open(&self.pet, self.player.character(), self.roaming).ok();
+                }
+            }
+            win::GEOMETRY => {
+                self.pause(now);
+                self.menu = None;
+                let edge = win::edge(self.pet.0);
+                self.position = win::area(self.center(), self.surface.edge)?.clamp(self.position);
+                self.pet.move_to(self.position)?;
+                self.player.resize(edge);
+            }
+            win::MENU | win::DISMISS => {
+                if let Some(menu) = &mut self.menu {
+                    if msg.lParam.0 != menu.id() {
+                        return Ok(false);
+                    }
+                    let event = if msg.message == win::DISMISS {
+                        Action::Close
+                    } else {
+                        menu.action(msg.wParam.0)
+                    };
+                    match event {
+                        Action::Stay => return Ok(false),
+                        Action::Close => (),
+                        Action::Quit => return Ok(true),
+                        Action::Toggle => self.roaming = !self.roaming,
+                        Action::Select(character) => {
+                            self.player.select(character, win::edge(self.pet.0))
+                        }
+                        Action::Play(name) => self.player.play(name, None),
+                    }
+                    self.menu = None;
+                    self.pause(now);
+                }
+            }
+            _ => (),
+        }
+        Ok(false)
+    }
+
+    fn roam(&mut self, now: Instant) -> Result<()> {
+        if !self.roaming || self.drag.is_some() || self.menu.is_some() || now < self.rest {
+            return Ok(());
+        }
+        let center = self.center();
+        let near = win::cursor()
+            .filter(|p| (p.x - center.x).abs().max((p.y - center.y).abs()) < self.surface.edge / 2);
+        if self.approach.blocks(near, now) || win::fullscreen(center) {
+            self.pause(now);
+        } else if !self.player.busy() {
+            let area = win::area(center, self.surface.edge)?;
+            if let Some(leg) = area.plan(self.position, self.next_run, seed()) {
+                self.player.play(leg.clip(), Some(leg));
+            } else {
+                self.pause(now);
+            }
+        }
+        Ok(())
+    }
+
+    fn tick(&mut self, now: Instant) -> Result<()> {
+        if now.duration_since(self.last_tick) > Duration::from_millis(250) {
+            self.pause(now);
+        }
+        self.last_tick = now;
+        if let Some(menu) = &mut self.menu {
+            menu.update();
+        }
+        self.roam(now)?;
+        let before = self.position;
+        let moving = self.player.leg().is_some();
+        if let Some(leg) = self.player.leg() {
+            self.position = leg.at(self.player.elapsed(now));
+        }
+        match self.player.update(now) {
+            Change::Started if self.player.edge() != self.surface.edge as u32 => {
+                let center = self.center();
+                let edge = self.player.edge() as i32;
+                self.position = win::area(center, edge)?.clamp(Point {
+                    x: center.x - edge / 2,
+                    y: center.y - edge / 2,
+                });
+                self.surface = Surface::new(self.player.edge())?;
+                self.drag = None;
+                self.pet.capture(false);
+            }
+            Change::Arrived if moving => {
+                self.next_run = !self.next_run;
+                let pause = seed() % 1000;
+                self.rest = now + Duration::from_millis(2600 + 9500 * pause * pause / 1_000_000);
+                if pause >= 500 {
+                    self.player
+                        .play(if self.next_run { "scout" } else { "skip" }, None);
+                }
+            }
+            Change::Failed => self.pause(now),
+            _ => (),
+        }
+        if let Some((clip, frame)) = self.player.frame(now) {
+            self.surface
+                .present(&self.pet, self.position, clip, frame)?;
+        } else if self.position != before {
+            self.pet.move_to(self.position)?;
+        }
+        Ok(())
+    }
+}
+
+fn seed() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .subsec_nanos()
+        .into()
+}

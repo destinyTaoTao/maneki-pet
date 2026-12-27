@@ -26,6 +26,19 @@ Maneki（小招）是 Windows 上的多 Agent 桌宠。右键小招就能看任�
 
 本机试用的范围和已验证项目见[路线图](docs/roadmap.md#020-alpha7--桌宠快捷菜单)。
 
+## Windows 原生渲染预览 · alpha.9
+
+独立验证窗口，保留日用安装版。完成下方依赖安装和工作区构建后，在 Windows x64 上运行以下命令。FFmpeg 需包含 libvpx VP9 解码器。
+
+```powershell
+node apps/desktop/scripts/prepare-native.mjs
+cargo build --locked --release --manifest-path apps/desktop/native/Cargo.toml
+Copy-Item -LiteralPath apps/desktop/native/target/release/maneki-native.exe -Destination apps/desktop/native/target/
+.\apps\desktop\native\target\maneki-native.exe
+```
+
+轻点角色触发动作，按住拖动。右键可切换形象、点播动作、开启自由漫游或退出预览。也可用 `--character momo-monkey`、`--character taro-dragon` 和 `--roam` 指定初始状态。预览不会替换日用版的托盘、快捷键或开机启动项。
+
 ## 从源码启动
 
 需要 Node.js 22+、Corepack、FFmpeg 和 ffprobe（用于校验素材），以及 Windows 上构建 Tauri 所需的 Rust MSVC 工具链、Visual Studio C++ Build Tools 和 WebView2。在仓库根目录运行：
