@@ -49,7 +49,7 @@ export function progressScreens(api: NativeApi, connections: Screen, presented: 
     render();
   };
 
-  async function focus(page: Page, target: SessionTarget) {
+  async function focus(page: Page, target: SessionTarget, fallback?: Screen) {
     const at = revision();
     const session = findCurrentSession(await read(page.signal), target);
     if (page.signal.aborted) return;
@@ -67,10 +67,11 @@ export function progressScreens(api: NativeApi, connections: Screen, presented: 
       ...(session.focusHint?.app && { app:session.focusHint.app }),
     }).catch(() => false);
     if (codex || window) page.close();
+    else if (fallback) page.replace(fallback);
     else page.go(info => info.show("未定位到宿主窗口", [{label:"返回会话", detail:"可复制定位信息",pick:info.back}]));
   }
 
-  function details(row: SessionRow, all: SessionRow[]): Screen {
+  function details(row: SessionRow, all: SessionRow[], missed = false): Screen {
     const { host, session, source } = row;
     const target = sessionTarget(row);
     const {project, origin} = sessionLocation(row, all);
@@ -86,7 +87,8 @@ export function progressScreens(api: NativeApi, connections: Screen, presented: 
       const rows: Row[] = [{
         label: hostName + " · " + sessionPhaseText[session.phase], detail: session.summary || session.sessionId,
       }];
-      if (source.connected) rows.push({label:"返回宿主", detail:"重新核对后切换窗口", pick:() => focus(page,target)});
+      if (missed) rows.unshift({label:"未定位到宿主窗口", detail:"可复制定位信息，或手动重试"});
+      if (row.rank <= 1) rows.push({label:"返回宿主", detail:"重新核对后切换窗口", pick:() => focus(page,target)});
       if (row.rank === 0 && session.selectionId && !session.acknowledged) {
         rows.push({ label:"标记已看见", detail:"仅更新小招中的提示", pick: () => update("ack",page) });
       }
@@ -94,20 +96,21 @@ export function progressScreens(api: NativeApi, connections: Screen, presented: 
         await api.system("copy", {text:plain([hostName,project,session.sessionId,origin].filter(Boolean).join(" / "),768)});
         page.go(done => done.show("已复制", [{label:"返回会话",pick:done.back}]));
       } });
-      rows.push({label:"从列表移除", detail:"宿主任务会继续运行", pick:() => update("dismiss",page)});
+      if (session.selectionId) rows.push({label:"从列表移除", detail:"宿主任务会继续运行", pick:() => update("dismiss",page)});
       page.show(project, rows);
     };
   }
 
   const list = (overview: boolean, requested?: SessionTarget, jump = false): Screen => async page => {
-    page.show("进度", [{label:"正在查看会话…"}]);
+    if (!jump) page.show("进度", [{label:"正在查看会话…"}]);
     const sources = await read(page.signal);
     if (page.signal.aborted) return;
     const selected = requested && findCurrentSession(sources,requested);
     const board = sessionBoard(sources,selected);
     const visible = overview ? board.rows.filter(r=>r.rank <= 1).slice(0,2) : board.visible;
-    if (jump && (selected || (!requested && visible[0] && visible[0].rank <= 1))) {
-      return focus(page,sessionTarget(visible[0]!));
+    const first = selected ? visible.find(row => row.session === selected) : !requested ? visible[0] : undefined;
+    if (jump && first && first.rank <= 1) {
+      return focus(page,sessionTarget(first),details(first, board.rows, true));
     }
     const rows: Row[] = [];
     if (requested && !selected) rows.push({label:"原会话已变化",detail:"下面是最新进度"});

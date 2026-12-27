@@ -13,6 +13,7 @@ import type { RuntimeEvent, WsReady } from "../runtime-client.js";
 import { waitingTarget } from "../session-return.js";
 import { UsageAlerts } from "../usage-alerts.js";
 import { WaitingNotices } from "../waiting-notices.js";
+import { uiText } from "../ui-text.js";
 import { alertRead, assistant, type NativeApi } from "./api.js";
 import { connectionsScreen } from "./connections.js";
 import { NativeMenu, plain, type Screen } from "./menu.js";
@@ -33,6 +34,8 @@ export function createDesktop(api: NativeApi) {
   let presence: Presence = {visible:true,reduced:false,fullscreen:false,drag:false,moving:false};
   let current: BubbleValue | null = null;
   let bubbleId = 0;
+  let badge = "", runningSince: number | undefined;
+  let revealOnFallback = false;
   let pending:ReturnType<typeof setTimeout>|undefined;
   const motion = storage.getItem("maneki.desktopMotion");
   const model: Model = {
@@ -63,7 +66,14 @@ export function createDesktop(api: NativeApi) {
     },
   };
 
-  const menu = new NativeMenu(send, opened => {
+  const menu = new NativeMenu(frame => {
+    if (revealOnFallback && frame.kind === "page") {
+      revealOnFallback = false;
+      if (model.through) model.update({through:false});
+    }
+    send(frame);
+  }, opened => {
+    if (!opened) revealOnFallback = false;
     activitySeq++;
     lastIdle = performance.now();
     bubble.setUserBusy(opened || presence.drag);
@@ -77,8 +87,14 @@ export function createDesktop(api: NativeApi) {
   }
   const bubble = new CompanionBubble({
     render(value) {
+      const wasReading = current?.waiting;
       current = value;
       if (closed) return;
+      badge = "";
+      // 销毁被悬停的原生气泡后，旧 HWND 不会再发送移出消息。
+      if (wasReading && !value?.waiting) queueMicrotask(() => {
+        if (!closed && !current?.waiting) waiting.setReading(false);
+      });
       send({kind:"bubble",id:++bubbleId,text:plain(value?.text,220),
         heading:plain(value?.waiting?.source || (value?.usage ? "额度提醒" : value?.mode==="important" ? "提醒" : ""),72),
         interactive:!!value?.waiting || !!value?.openUsage || value?.mode==="important"});
@@ -113,7 +129,8 @@ export function createDesktop(api: NativeApi) {
     const target = waitingTarget(event.payload);
     return bubble.showWaiting(event.eventId,plain(summary) || "正在等你回应",{
       source:observationHostLabel[host as ObservationHost]+" · "+projectName,
-      label:"查看进度", activate:()=>menu.open(progress.locate(target),progress.progress),
+      label:"查看进度", activate:()=>target
+        ? menu.open(progress.locate(target),progress.progress) : menu.open(progress.progress,home),
       others: {label:"查看全部",activate:()=>menu.open(progress.progress,home)},
     });
   },id=>bubble.dismiss(id));
@@ -154,6 +171,20 @@ export function createDesktop(api: NativeApi) {
     {label:"设置",pick:()=>page.go(settings)},
   ]);
 
+  function syncBadge() {
+    const now = performance.now();
+    const running = expression === "working" || expression === "thinking";
+    runningSince = running ? runningSince ?? now : undefined;
+    if (current) return;
+    const minutes = runningSince === undefined ? 0 : Math.floor((now-runningSince)/60_000);
+    const free = visible() && online && !menu.visible && !presence.drag && !model.through;
+    const label = !free ? "" : expression === "waiting_input" ? uiText.overviewWaiting :
+      !running ? "" : minutes >= 5 ? uiText.overviewBusy(minutes) :
+        expression === "thinking" ? uiText.overviewPhases.thinking : uiText.overviewPhases.working;
+    if (label === badge) return;
+    badge = label;
+    send({kind:"bubble",id:++bubbleId,text:label,heading:"",interactive:true,compact:true});
+  }
   function sync() {
     if (closed) return;
     const display = {
@@ -163,6 +194,7 @@ export function createDesktop(api: NativeApi) {
     };
     const json=JSON.stringify(display);
     if (previous!==json) { previous=json;send(display); }
+    syncBadge();
     const reasons:CompanionBusyReason[] = [];
     if (menu.visible) reasons.push("panel");
     if (presence.drag) reasons.push("drag");
@@ -260,7 +292,10 @@ export function createDesktop(api: NativeApi) {
         }
         break;
       case "expression.play":
-        if (available() && typeof payload.action==="string" && !presence.reduced && !presence.moving) play(payload.action);
+        if (idle() && typeof payload.action==="string" && !presence.reduced && !presence.moving) play(payload.action,true);
+        break;
+      case "assistant.reminder":
+        if (paired && available() && typeof payload.body==="string") bubble.showImportant(eventId,plain(payload.body,220));
         break;
       case "notification.sent":
         if (available()) bubble.showImportant(eventId,[plain(payload.title),plain(payload.body)].filter(Boolean).join(" · "));
@@ -272,7 +307,10 @@ export function createDesktop(api: NativeApi) {
           if (menu.screen===progress.progress || menu.screen===progress.overview) menu.redraw();
         },250);
         break;
-      case "assistant.routine_changed": if (paired) void refreshDaily(); break;
+      case "assistant.changed":
+        if (paired && payload.routine===true) void refreshDaily();
+        if (paired && menu.screen===progress.history && !menu.submitting) menu.redraw();
+        break;
       default: if (paired && kind.startsWith("assistant.companion")) companion.onEvent(message);
     }
   }
@@ -281,7 +319,9 @@ export function createDesktop(api: NativeApi) {
       case "home": return menu.open(home);
       case "progress": return menu.open(progress.progress,home);
       case "overview": return menu.open(progress.overview,home);
-      case "locate": return menu.open(progress.locate(),progress.progress);
+      case "locate":
+        revealOnFallback = true;
+        return menu.open(progress.locate(),progress.progress);
       case "usage": return menu.open(quota.usage,home);
       case "settings": return menu.open(settings,home);
     }
@@ -317,7 +357,7 @@ export function createDesktop(api: NativeApi) {
       case "tap":
         activitySeq++;
         lastIdle=performance.now();
-        if (expression && ["working","waiting_input","thinking"].includes(expression)) open("overview");
+        if (expression && ["working","waiting_input","thinking"].includes(expression)) open("progress");
         else {play(choose(petBehavior(model.character).tap));sync();}
         break;
       case "hover":{
@@ -329,11 +369,12 @@ export function createDesktop(api: NativeApi) {
         break;
       }
       case "bubble":
+        if (badge && data.id===bubbleId) return open("overview");
         if (current && data.id===bubbleId) {
           const value=current;
+          value.openUsage?.();
           bubble.dismiss(value.utteranceId);
           if (value.waiting) value.waiting.activate();
-          else if (value.openUsage) value.openUsage();
           else if (value.mode==="important") menu.open(progress.history,progress.progress);
         }
         break;
@@ -350,6 +391,7 @@ export function createDesktop(api: NativeApi) {
   const timer = setInterval(()=>{
     companion.checkClock();
     if (!online) return;
+    syncBadge();
     if (paired) void daily.tick().catch(()=>{});
     if (!model.music) return;
     void music.check();

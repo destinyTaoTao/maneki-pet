@@ -16,6 +16,10 @@ it("一条已配对的事件连接支持手动陪伴，显示端关闭后共享�
     host=attachNativeDesktop({configDir,port:runtime.port,trial:true,send:message=>sent.push(message)});
     await vi.waitFor(()=>expect(last("display")?.connected).toBe(true),{timeout:6000});
     expect(existsSync(join(configDir,"assistant-client.json"))).toBe(false);
+    await host.input({action:"open",target:"usage"});
+    await vi.waitFor(()=>expect(last("page").rows[0].label).toContain("配对"));
+    expect(existsSync(join(configDir,"assistant-client.json"))).toBe(false);
+    await host.input({action:"close"});
     await host.input({action:"open",target:"home"});
     await host.input({action:"choose",rev:last("page").rev,index:2});
     await vi.waitFor(()=>expect(last("bubble")?.text).toBeTruthy(),{timeout:4000});

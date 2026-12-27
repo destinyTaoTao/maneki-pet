@@ -122,7 +122,13 @@ export function attachNativeDesktop({configDir, port, trial, send, legacy}) {
     });
     if (!await started) throw Error("not ready");
   }
-  function pair() {
+  async function canReadAssistant() {
+    await boot;
+    return !stopped && paired && ready;
+  }
+  async function pair() {
+    await boot;
+    if (stopped) throw Error("closed");
     if (paired && ready) return Promise.resolve();
     return pairing ??= connect(true).catch(error=>{
       if (!ready) reconnect();
@@ -131,8 +137,8 @@ export function attachNativeDesktop({configDir, port, trial, send, legacy}) {
   }
   const storage = preferences(configDir,legacy,()=>send({kind:"warning"}));
   const desktop = createDesktop({ storage, send, system, trial, version: RELEASE_VERSION,
-    pair, exchange, readMenu, reconnect });
-  void connect(false).catch(reconnect);
+    canReadAssistant, pair, exchange, readMenu, reconnect });
+  const boot = connect(false).catch(reconnect);
 
   return {
     async input(data) {

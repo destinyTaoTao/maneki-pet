@@ -23,6 +23,7 @@ export interface NativeApi {
   version: string;
   system<T>(op: "autostart" | "startup" | "music" | "scene" | "focus" | "codex" | "copy" | "detect" |
     "status" | "setup" | "uninstall" | "mcp" | "shortcut" | "claudeUsage", args?: object): Promise<T>;
+  canReadAssistant(): Promise<boolean>;
   pair(): Promise<void>;
   reconnect(): void;
   exchange: Exchange;

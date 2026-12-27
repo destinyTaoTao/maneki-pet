@@ -6,12 +6,22 @@ import { openRouterRecovery, type UsageAlerts } from "../usage-alerts.js";
 import { loadUsageOrder, moveUsageProvider, saveUsageOrder } from "../usage-order.js";
 import { assistantText as t } from "../assistant-text.js";
 import type { Brief, Exchange, NativeApi } from "./api.js";
-import { confirm, type Row, type Screen } from "./menu.js";
+import { confirm, type Page, type Row, type Screen } from "./menu.js";
 
 type AlertFor = (provider: UsageProvider) => Pick<UsageAlerts, "isEnabled" | "setEnabled" | "recover">;
 
 export function quotaScreens(api: NativeApi, alertFor: AlertFor) {
   const order = () => loadUsageOrder(api.storage);
+  const authorized = async (page: Page, title: string) => {
+    page.show(title, [{label:"检查本机配对…"}]);
+    const ready = await api.canReadAssistant();
+    if (page.signal.aborted) return false;
+    if (!ready) page.show(title, [{
+      label: "配对本机助手", detail:"配对后读取用量，保留 Agent 原有授权",
+      pick: async () => { await api.pair(); page.reload(); },
+    }]);
+    return ready;
+  };
   const exchange: Exchange = async <T>(...args: Parameters<Exchange>): Promise<T> => {
     const result = await api.exchange<T>(...args);
     if (!args[3]?.signal?.aborted && /^\/v1\/usage\/openrouter(?:\/refresh)?$/.test(args[1])) {
@@ -21,6 +31,7 @@ export function quotaScreens(api: NativeApi, alertFor: AlertFor) {
     return result;
   };
   const overview = (force: boolean, only?: UsageProvider): Screen => async page => {
+    if (!await authorized(page, only ? usageProviderLabel[only] : "剩余额度")) return;
     const { signal } = page;
     const latest = new Map<UsageProvider, Brief>();
     const chosen = new Map<UsageProvider, number>();
@@ -73,7 +84,6 @@ export function quotaScreens(api: NativeApi, alertFor: AlertFor) {
     }
 
     render();
-    await api.pair();
     if (signal.aborted) return;
     await api.readMenu(exchange, force, row => {
       if ("warning" in row) warning = row.warning;
@@ -85,12 +95,11 @@ export function quotaScreens(api: NativeApi, alertFor: AlertFor) {
   };
 
   const list = async (signal: AbortSignal) => {
-    await api.pair();
     const response = await api.exchange<{providers: UsageProviderConfigSummary[]}>("GET", "/v1/usage/providers", undefined, {signal});
     return response.providers;
   };
   const providers: Screen = async page => {
-    page.show("来源与提醒", [{ label: "读取本机配置…" }]);
+    if (!await authorized(page, "来源与提醒")) return;
     const configs = await list(page.signal);
     page.show("来源与提醒", order().map(provider => ({
       label: usageProviderLabel[provider],

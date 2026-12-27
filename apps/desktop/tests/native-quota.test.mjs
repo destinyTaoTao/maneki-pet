@@ -9,7 +9,8 @@ function open() {
   const storage = new Map();
   const api = {
     storage: { getItem:k=>storage.get(k) ?? null, setItem:(k,v)=>storage.set(k,v) },
-    pair: async () => {},
+    canReadAssistant: async () => true,
+    pair: vi.fn(async () => {}),
     exchange: vi.fn(async (method, path) => {
       if (path === "/v1/usage/providers") return { providers: [] };
       if (path === "/v1/clients") return { clients: [] };
@@ -29,6 +30,20 @@ function open() {
   const pick = (text, input) => menu.choose(view().rev, view().rows.findIndex(row=>row.label.includes(text)),input);
   return { api, view, pick, menu, usage, providers, messages };
 }
+
+it.each(["usage","providers"])("%s 必须经过明确的首次配对操作才可读数", async key => {
+  const fixture = open();
+  const {menu,view,pick,api} = fixture;
+  api.canReadAssistant = async () => api.pair.mock.calls.length > 0;
+  menu.open(fixture[key]);
+  await vi.waitFor(()=>expect(view().rows[0].label).toContain("配对"));
+  expect(api.pair).not.toHaveBeenCalled();
+  expect(api.exchange).not.toHaveBeenCalled();
+  await pick("配对");
+  await vi.waitFor(()=>expect(api.exchange).toHaveBeenCalled());
+  expect(api.pair).toHaveBeenCalledTimes(1);
+  menu.close();
+});
 
 it("原生速览先显示最小剩余，实际点击依次轮换周、月和 5h，未接入不补数字", async () => {
   const {menu,usage,view,pick,api} = open();
