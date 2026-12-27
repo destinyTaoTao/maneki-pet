@@ -172,6 +172,17 @@ export async function connectEvents(
   onStateChange?: (connected: boolean) => void,
   onReady?: (ready: WsReady) => void,
 ): Promise<() => void> {
+  return subscribeRuntime(RUNTIME_PORT, signal => issueWsTicket(token, signal), onEvent, onStateChange, onReady);
+}
+
+/** 原生端和浏览器端分别从自己的鉴权传输获取单次票据，共用重连逻辑。 */
+export function subscribeRuntime(
+  port: number,
+  issue: (signal: AbortSignal) => Promise<string>,
+  onEvent: (event: RuntimeEvent) => void,
+  onStateChange?: (connected: boolean) => void,
+  onReady?: (ready: WsReady) => void,
+): () => void {
   const subscription = new AbortController();
   let socket: WebSocket | undefined;
   let offline = false;
@@ -191,9 +202,9 @@ export async function connectEvents(
     let ticket: string;
     let ws: WebSocket;
     try {
-      ticket = await issueWsTicket(token, subscription.signal);
+      ticket = await issue(subscription.signal);
       if (subscription.signal.aborted) return;
-      ws = new WebSocket(`ws://127.0.0.1:${RUNTIME_PORT}/v1/events`);
+      ws = new WebSocket(`ws://127.0.0.1:${port}/v1/events`);
     } catch {
       retry();
       return;

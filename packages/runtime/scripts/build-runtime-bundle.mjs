@@ -61,6 +61,13 @@ const runtime = await build({
   outfile: join(resourcesDir, "maneki-runtime-bundle.js"),
 });
 const cliSource = join(runtimeRoot, "..", "cli", "src");
+const nativeHost = await build({
+  ...buildOptions,
+  entryPoints: [join(desktopTauri, "..", "native", "host-entry.mjs")],
+  outfile: join(resourcesDir, "maneki-native-host.mjs"),
+  minify: true,
+  keepNames: true,
+});
 const cli = await build({
   ...buildOptions,
   entryPoints: {
@@ -87,7 +94,7 @@ copyFileSync(
   join(licenses, "Node-LICENSE.txt"),
 );
 const roots = new Set();
-for (const input of Object.keys({ ...runtime.metafile.inputs, ...cli.metafile.inputs })) {
+for (const input of Object.keys({ ...runtime.metafile.inputs, ...nativeHost.metafile.inputs, ...cli.metafile.inputs })) {
   let candidate = dirname(resolve(input));
   if (!candidate.includes("node_modules")) continue;
   while (dirname(candidate) !== candidate) {
