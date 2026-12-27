@@ -1,4 +1,4 @@
-use maneki_native::atlas::{load, Request};
+use maneki_native::atlas::{load, Display, Request};
 use std::path::Path;
 
 #[test]
@@ -39,6 +39,30 @@ fn all_approved_characters_and_clips_decode_and_wrap() {
                 assert!(frame.iter().any(|&p| p >> 24 >= 240));
                 assert_eq!(frame[0], 0);
                 assert_eq!(frame[224 * 224 - 1], 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_high_dpi_window_reuses_its_scaler_across_every_clip_loaded_in_the_background() {
+    let mut display = Display::new(560).unwrap();
+    let mut pixels = vec![0; 560 * 560];
+    let index: serde_json::Value =
+        serde_json::from_str(include_str!("../target/native-index.json")).unwrap();
+    for (id, pack) in index.as_object().unwrap() {
+        for name in pack.as_object().unwrap().keys() {
+            let key = Request::new(id, name, 560, name == "walk");
+            let clip = std::thread::spawn(move || load(Path::new("target/atlas"), &key))
+                .join()
+                .unwrap()
+                .expect(name);
+            for i in [0, clip.frame_count() / 2, clip.frame_count() - 1] {
+                display.draw(&clip, i, &mut pixels).unwrap();
+                assert_eq!(pixels[0], 0);
+                assert_eq!(pixels[560 * 560 - 1], 0);
+                assert!(pixels.iter().any(|&p| p >> 24 >= 240));
+                assert!(pixels.iter().all(|&p| p == 0 || p >> 24 >= 16));
             }
         }
     }

@@ -10,9 +10,13 @@ use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
 use windows::Win32::System::Com::*;
 
+mod display;
+pub use display::Display;
+
 const SIDE: u32 = 384;
 const COLUMNS: u32 = 3;
 const REPARSE: u32 = 0x400;
+const HIT_ALPHA: u32 = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
@@ -81,7 +85,7 @@ fn read_verified(root: &Path, key: &Request, entry: &Entry) -> Option<Vec<u8>> {
     (hex == entry.sha256).then_some(png)
 }
 
-// 每个有内容的扫描行只存首尾之间的像素。洞仍保留，画面与鼠标命中共用同一份 alpha。
+// 只存每行有内容的连续区间。长尾巴、星光与身体之间的透明区不占像素缓存。
 struct Span {
     start: u32,
     length: u16,
@@ -89,48 +93,107 @@ struct Span {
 
 struct Frame {
     spans: Vec<Span>,
-    pixels: Vec<u32>,
+    offset: usize,
 }
 
 impl Frame {
-    fn from_strip(strip: &[u32], column: usize, edge: usize, left: bool) -> Option<Self> {
+    fn from_strip(
+        strip: &[u32],
+        column: usize,
+        edge: usize,
+        left: bool,
+        min_alpha: u32,
+        pixels: &mut Vec<u32>,
+    ) -> Option<Self> {
+        let offset = pixels.len();
         let mut spans = Vec::with_capacity(edge);
-        let mut pixels = Vec::new();
         for (y, line) in strip.chunks_exact(edge * COLUMNS as usize).enumerate() {
             let line = &line[column * edge..(column + 1) * edge];
-            let visible = |p: &u32| p >> 24 >= 16;
-            let Some(first) = line.iter().position(visible) else {
-                continue;
-            };
-            let end = line.iter().rposition(visible)? + 1;
-            let x = if left { edge - end } else { first };
-            spans.push(Span {
-                start: (y * edge + x) as u32,
-                length: (end - first) as u16,
-            });
-            let row = &line[first..end];
-            if left {
-                pixels.extend(row.iter().rev().copied());
-            } else {
-                pixels.extend_from_slice(row);
+            let mut end = 0;
+            while let Some(gap) = line[end..].iter().position(|p| p >> 24 >= min_alpha) {
+                let first = end + gap;
+                end = line[first..]
+                    .iter()
+                    .position(|p| p >> 24 < min_alpha)
+                    .map_or(edge, |n| first + n);
+                let x = if left { edge - end } else { first };
+                spans.push(Span {
+                    start: (y * edge + x) as u32,
+                    length: (end - first) as u16,
+                });
+                let row = &line[first..end];
+                if left {
+                    pixels.extend(row.iter().rev().copied());
+                } else {
+                    pixels.extend_from_slice(row);
+                }
             }
         }
-        if pixels.is_empty() || pixels.len() == edge * edge {
+        let len = pixels.len() - offset;
+        if len == 0 || len == edge * edge {
             return None;
         }
-        for pixel in &mut pixels {
-            if *pixel >> 24 < 16 {
-                *pixel = 0;
-            }
-        }
-        pixels.shrink_to_fit();
-        Some(Self { spans, pixels })
+        spans.shrink_to_fit();
+        Some(Self { spans, offset })
     }
 }
 
 pub struct Clip {
     frames: Vec<Frame>,
+    pixels: Vec<u32>,
     area: usize,
+    display_edge: u32,
+}
+
+#[test]
+fn high_dpi_only_magnifies_the_presented_frame() {
+    let request = Request::new("starlight-neko", "idle", 1120, false);
+    let clip = load(Path::new("target/atlas"), &request).unwrap();
+    assert!(clip.area <= (SIDE * SIDE) as usize);
+    assert!(clip.pixels.len() * 4 < 20 * 1024 * 1024);
+    let mut display = Display::new(request.edge).unwrap();
+    let mut dst = vec![0; 1120 * 1120];
+    display.draw(&clip, 0, &mut dst).unwrap();
+    assert_eq!(dst[0], 0);
+    assert!(dst[560 * 1120 + 560] >> 24 > 240);
+    assert!(dst.iter().any(|&p| (HIT_ALPHA..=200).contains(&(p >> 24))));
+    assert!(dst.iter().all(|&p| p == 0 || p >> 24 >= HIT_ALPHA));
+    let first = dst.clone();
+    display.draw(&clip, 27, &mut dst).unwrap();
+    assert_ne!(dst, first);
+    display.draw(&clip, 108, &mut dst).unwrap();
+    assert_eq!(dst, first);
+    assert!(Display::new(672)
+        .unwrap()
+        .draw(&clip, 0, &mut vec![0; 672 * 672])
+        .is_err());
+}
+
+#[test]
+fn large_transparent_gaps_are_not_backed_by_pixel_storage() {
+    let edge = 64;
+    let mut strip = vec![0; edge * edge * COLUMNS as usize];
+    let base = 3 * edge * COLUMNS as usize + edge;
+    strip[base + 5] = 0xff000012;
+    strip[base + 33] = 0x0f010101; // 低于命中阈值
+    strip[base + 59] = 0x10101010;
+    for left in [false, true] {
+        let mut pixels = vec![];
+        let frame = Frame::from_strip(&strip, 1, edge, left, HIT_ALPHA, &mut pixels).unwrap();
+        assert_eq!(frame.spans.iter().map(|s| s.length).sum::<u16>(), 2);
+        let clip = Clip {
+            frames: vec![frame],
+            area: edge * edge,
+            display_edge: edge as u32,
+            pixels,
+        };
+        let mut dst = vec![u32::MAX; edge * edge];
+        assert!(clip.paint(0, &mut dst));
+        let at = |x| 3 * edge + if left { edge - 1 - x } else { x };
+        assert_eq!(dst[at(5)], 0xff000012);
+        assert_eq!(dst[at(59)], 0x10101010);
+        assert_eq!(dst.iter().filter(|&&v| v != 0).count(), 2);
+    }
 }
 
 impl Clip {
@@ -138,13 +201,14 @@ impl Clip {
         self.frames.len()
     }
 
+    /// 展开缓存中的图像。超过原始分辨率时，显示端通过 Display::draw 放大当前帧。
     pub fn paint(&self, index: usize, dst: &mut [u32]) -> bool {
         if dst.len() != self.area {
             return false;
         }
         dst.fill(0);
         let frame = &self.frames[index % self.frames.len()];
-        let mut src = frame.pixels.as_slice();
+        let mut src = &self.pixels[frame.offset..];
         for span in &frame.spans {
             let (row, rest) = src.split_at(span.length as usize);
             let x = span.start as usize;
@@ -201,12 +265,17 @@ unsafe fn decode(png: &[u8], frames: u32, key: &Request) -> Option<Clip> {
         )
         .ok()?;
     let scale = factory.CreateBitmapScaler().ok()?;
-    let (edge, width) = (key.edge, COLUMNS * key.edge);
+    // 放大时保留半透明边缘参与插值，在最终显示尺寸上判定穿透。
+    let edge = key.edge.min(SIDE);
+    let min_alpha = if key.edge > SIDE { 1 } else { HIT_ALPHA };
+    let width = COLUMNS * edge;
     scale
         .Initialize(&convert, width, rows * edge, WICBitmapInterpolationModeFant)
         .ok()?;
     let mut strip = vec![0u32; (width * edge) as usize];
     let mut result = Vec::with_capacity(frames as usize);
+    // 同一动作的像素连续存放，避免每个源帧反复扩容后在 Windows 堆中留下小块空闲内存。
+    let mut pixels = Vec::with_capacity((edge * edge * frames / 4) as usize);
     for y in 0..rows {
         let area = WICRect {
             X: 0,
@@ -224,11 +293,16 @@ unsafe fn decode(png: &[u8], frames: u32, key: &Request) -> Option<Clip> {
                 column as usize,
                 edge as usize,
                 key.left,
+                min_alpha,
+                &mut pixels,
             )?);
         }
     }
+    pixels.shrink_to_fit();
     Some(Clip {
         frames: result,
+        pixels,
         area: (edge * edge) as usize,
+        display_edge: key.edge,
     })
 }

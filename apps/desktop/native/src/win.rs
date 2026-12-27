@@ -1,6 +1,6 @@
 //! HWND、DIB 与定时器仅归 UI 线程所有。回调不借用播放状态，避免同步消息重入。
 use crate::motion::{Area, Point};
-use maneki_native::atlas::Clip;
+use maneki_native::atlas::{Clip, Display};
 use std::time::Duration;
 use windows::core::{w, Result};
 use windows::Win32::Foundation::*;
@@ -194,6 +194,7 @@ impl Drop for Pet {
 }
 
 pub struct Surface {
+    display: Display,
     dc: HDC,
     bitmap: HBITMAP,
     original: HGDIOBJ,
@@ -203,6 +204,7 @@ pub struct Surface {
 
 impl Surface {
     pub fn new(edge: u32) -> Result<Self> {
+        let display = Display::new(edge)?;
         let edge = edge as i32;
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -228,6 +230,7 @@ impl Surface {
                 })?;
             let original = SelectObject(dc, bitmap.into());
             let surface = Self {
+                display,
                 dc,
                 bitmap,
                 original,
@@ -256,9 +259,7 @@ impl Surface {
         unsafe {
             // SAFETY: 顶向下 32 位 DIB，无行填充。位图只在此线程写入，提交后才复用。
             let dst = std::slice::from_raw_parts_mut(self.bits, (self.edge * self.edge) as usize);
-            if !clip.paint(frame, dst) {
-                return Err(windows::core::Error::from(E_INVALIDARG));
-            }
+            self.display.draw(clip, frame, dst)?;
             UpdateLayeredWindow(
                 pet.0,
                 None,
