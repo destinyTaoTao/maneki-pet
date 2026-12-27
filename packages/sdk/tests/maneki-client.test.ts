@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { ServerResponse } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clientCredential, revokeNamedClient, startRuntime } from "@maneki-pet/runtime";
+import { createTransport } from "../src/transport.js";
 import { createManekiClient, ManekiClientError } from "../src/index.js";
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -15,6 +16,25 @@ afterEach(async () => {
 });
 
 describe("Maneki v2 unified SDK", () => {
+  it("配置读写与删除仍校验同一连接和桌面权限，不返回密钥", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "maneki-sdk-native-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const runtime = await startRuntime({ configDir: dir, port: 0 });
+    cleanups.push(() => runtime.stop());
+    const path = "/v1/usage/glm/config";
+    await clientCredential(dir, runtime.port, "assistant-client", "desktop-assistant", "desktop,assistant,settings,express,briefing", true);
+    await clientCredential(dir, runtime.port, "reader", "reader", "observe", true);
+    const assistant = createTransport({ tokenFile: join(dir, "assistant-client.json") });
+    const reader = createTransport({ tokenFile: join(dir, "reader.json") });
+    const patch = { apiKey: "fixture-only" };
+    await expect(reader("PUT", path, patch)).rejects.toMatchObject({ status: 403 });
+    const result = await assistant("PUT", path, patch);
+    expect(result).toMatchObject({ config: { configured: true } });
+    expect(JSON.stringify(result)).not.toContain(patch.apiKey);
+    await expect(reader("DELETE", path)).rejects.toMatchObject({ status: 403 });
+    await expect(assistant("DELETE", path)).resolves.toMatchObject({ config: { configured: false } });
+  });
+
   it("单个凭证按 scope 完成跨宿主观察、表达、简报、提醒与撤销隔离", async () => {
     const dir = mkdtempSync(join(tmpdir(), "maneki-sdk-v2-"));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));

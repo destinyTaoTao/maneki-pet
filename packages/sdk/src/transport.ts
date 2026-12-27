@@ -1,3 +1,4 @@
+type LocalMethod = "GET" | "POST" | "PUT" | "DELETE";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { Agent, request, type IncomingHttpHeaders, type IncomingMessage } from "node:http";
@@ -94,7 +95,7 @@ function sendOnAgent(
   port: number,
   agent: Agent,
   signal: AbortSignal,
-  method: "GET" | "POST",
+  method: LocalMethod,
   path: string,
   headers: Record<string, string>,
   operation?: { socket: Socket; token: string; payload?: string },
@@ -123,7 +124,7 @@ type TransportPayload = object | ((headers: Readonly<IncomingHttpHeaders>) => ob
 
 export interface TransportExchange {
   (
-    method: "GET" | "POST",
+    method: LocalMethod,
     path: string,
     payload?: TransportPayload,
     options?: { signal?: AbortSignal; maxBytes?: number; expectedStatuses?: number[] },
@@ -145,7 +146,7 @@ export function createTransport(options: ManekiClientOptions): TransportExchange
   };
 
   const exchange = async (
-    method: "GET" | "POST",
+    method: LocalMethod,
     path: string,
     payload?: TransportPayload,
     callOptions?: { signal?: AbortSignal; maxBytes?: number; expectedStatuses?: number[] },
