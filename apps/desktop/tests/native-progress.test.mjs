@@ -4,14 +4,14 @@ import { progressScreens } from "../src/native/progress.ts";
 
 const session = { host:"codex",sessionId:"019f21ba-5b4f-7a78-8fca-483298120007", projectName:"订单", phase:"waiting_input",
  selectionId:"e520bee2-9bff-40b4-b146-12c9387fa2ec",sequence:4, observedAt:11,summary:"请检查" };
-function open(locate = false) {
+function open(locate = false, revision = () => 0) {
   const items = [{ clientId:"client-abc", sourceId:"codex", connected:true, sessions:[session] }];
   const api = { pair:async()=>{}, system:vi.fn(async()=>true), exchange:vi.fn(async()=>({observations:items, reminders:[]})) };
   const messages = [];
   const menu = new NativeMenu(item=>messages.push(item),()=>{});
   const view = ()=>messages.at(-1);
   const presented = vi.fn();
-  const screens = progressScreens(api,()=>{},presented,()=>0);
+  const screens = progressScreens(api,()=>{},presented,revision);
   menu.open(locate ? screens.locate() : screens.progress);
   const pick = async label => {
     await vi.waitFor(()=>expect(view().rows.some(r=>r.label.includes(label))).toBe(true));
@@ -91,6 +91,33 @@ it("快捷定位失败时可复制对应会话，不会在返回时再次尝试�
   expect(api.system).toHaveBeenCalledTimes(calls);
 });
 
+it("定位在途换轮时保留同一来源的最新待答，不复用旧菜单或继续切窗",async()=>{
+  let revision=0;
+  const {items,api,view,pick,menu}=open(true,()=>revision);
+  const lookup=Promise.withResolvers();
+  api.system.mockReturnValueOnce(lookup.promise);
+  await vi.waitFor(()=>expect(api.system).toHaveBeenCalledWith("codex",{sessionId:session.sessionId}));
+  const next={...session,selectionId:crypto.randomUUID(),sequence:5,summary:"新的待答"};
+  items[0].sessions=[next];
+  items.unshift({...items[0],clientId:"another",sessions:[{...session,observedAt:12,summary:"其他来源"}]});
+  revision++;
+  lookup.resolve(false);
+  await vi.waitFor(()=>expect(view()?.rows?.[0].label).toBe("待答已更新"));
+  expect(view().rows[1].detail).toContain("新的待答");
+  expect(view().rows.some(row=>["标记已看见","从列表移除","返回宿主"].includes(row.label))).toBe(false);
+  const rev=view().rev;
+  menu.refresh();
+  await vi.waitFor(()=>expect(view().rev).toBeGreaterThan(rev));
+  expect(view().rows[0]).toMatchObject({label:"待答已更新",enabled:false});
+  expect(view().rows[1].detail).toContain("新的待答");
+  expect(api.system).toHaveBeenCalledTimes(1);
+  await pick("订单");
+  await pick("已看见");
+  expect(api.exchange).toHaveBeenCalledWith("POST","/v1/observations/ack",expect.objectContaining({
+    clientId:"client-abc",selectionId:next.selectionId,sequence:5,
+  }));
+});
+
 it("待答切换前重读同一来源与轮次，旧选择不能跳到新会话",async()=>{
   const {items,api,pick,view}=open();
   await pick("订单");
@@ -98,6 +125,17 @@ it("待答切换前重读同一来源与轮次，旧选择不能跳到新会话"
   await pick("返回宿主");
   expect(api.system).not.toHaveBeenCalled();
   expect(view().title).toContain("变化");
+});
+
+it("换轮事件尚未到达，协议定位失败后也不能按旧轮次再尝试窗口定位",async()=>{
+  const {items,api,view}=open(true);
+  api.system.mockImplementationOnce(async()=>{
+    items[0].sessions=[{...session,selectionId:crypto.randomUUID(),summary:"稍后收到事件"}];
+    return false;
+  });
+  await vi.waitFor(()=>expect(view()?.rows?.[0].label).toBe("待答已更新"));
+  expect(view().rows[1].detail).toContain("稍后收到事件");
+  expect(api.system).toHaveBeenCalledTimes(1);
 });
 
 it("只标记已看见，携带快照身份与序号，禁止代批",async()=>{

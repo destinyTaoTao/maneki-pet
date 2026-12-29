@@ -101,6 +101,7 @@ export const progressText = {
   dismissHint: "宿主任务会继续运行",
   loading: "正在查看会话…",
   stale: "原会话已变化",
+  updated: "待答已更新",
   latest: "下面是最新进度",
   noActive: "暂时没有活跃会话",
   empty: "还没收到会话进度",

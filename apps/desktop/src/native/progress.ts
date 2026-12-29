@@ -42,26 +42,42 @@ export function progressScreens(api: NativeApi, connections: Screen, presented: 
     }), {label:copy.emptyLog, detail:copy.logHint}, {label:copy.refreshHistory, pick:page.reload});
   };
 
-  async function focus(page: Page, target: SessionTarget, fallback?: Screen) {
+  async function currentSelection(page: Page, target: SessionTarget) {
     const at = revision();
-    const session = findCurrentSession(await read(page.signal), target);
+    const sources = await read(page.signal);
     if (page.signal.aborted) return;
+    const session = findCurrentSession(sources, target);
     if (!session || revision() !== at) {
-      page.show(copy.changed, [{label:copy.refresh,pick:page.back}]);
+      page.replace(list(false, target));
       return;
     }
+    return { at, sources, session };
+  }
+
+  async function focus(page: Page, target: SessionTarget, direct = false) {
+    let current = await currentSelection(page, target);
+    if (!current) return;
     const { host, sessionId } = target;
-    const codex = isCodexSession(host, sessionId) &&
-      await api.system<boolean>("codex", {sessionId}).catch(() => false);
-    if (page.signal.aborted) return;
-    const window = !codex && revision() === at && await api.system<boolean>("focus", {
-      host, projectName: session.projectName,
-      ...(session.focusHint?.pid && { pid:session.focusHint.pid, focusPidAt:session.focusPidAt }),
-      ...(session.focusHint?.app && { app:session.focusHint.app }),
-    }).catch(() => false);
-    if (codex || window) page.close();
-    else if (fallback) page.replace(fallback);
-    else page.go(info => info.show(copy.missing, [{label:copy.back, detail:copy.copyHint,pick:info.back}]));
+    const methods = isCodexSession(host, sessionId) ? ["codex", "focus"] as const : ["focus"] as const;
+    for (const method of methods) {
+      const { at, session } = current;
+      const args = method === "codex" ? { sessionId } : {
+        host, projectName: session.projectName,
+        ...(session.focusHint?.pid && { pid:session.focusHint.pid, focusPidAt:session.focusPidAt }),
+        ...(session.focusHint?.app && { app:session.focusHint.app }),
+      };
+      const focused = await api.system<boolean>(method, args).catch(() => false);
+      if (page.signal.aborted) return;
+      if (focused && revision() === at) return page.close();
+      // 切窗可能耗时。即使变更事件还在路上，也要重新核对轮次才能继续定位或显示操作。
+      current = await currentSelection(page, target);
+      if (!current) return;
+      if (focused) return page.close();
+    }
+    if (direct) {
+      const board = sessionBoard(current.sources, current.session);
+      page.replace(details(board.rows[0]!, board.rows, true));
+    } else page.go(info => info.show(copy.missing, [{label:copy.back, detail:copy.copyHint,pick:info.back}]));
   }
 
   function details(row: SessionRow, all: SessionRow[], missed = false): Screen {
@@ -101,21 +117,31 @@ export function progressScreens(api: NativeApi, connections: Screen, presented: 
     const selected = requested && findCurrentSession(sources,requested);
     const board = sessionBoard(sources,selected);
     const first = requested ? board.rows.find(row => row.session === selected) : board.visible[0];
-    if (!first || first.rank > 1) return page.replace(requested ? stale : progress);
-    return focus(page, sessionTarget(first), details(first, board.rows, true));
+    if (!first || first.rank > 1) return page.replace(requested ? list(false, requested) : progress);
+    return focus(page, sessionTarget(first), true);
   };
 
-  const list = (overview: boolean, changed = false): Screen => async page => {
-    if (!page.refreshing) page.show(copy.progress, [{label:copy.loading}]);
+  const lists = new WeakSet<Screen>();
+  function list(overview: boolean, changed?: SessionTarget) {
+    const screen: Screen = page => showList(page, overview, changed);
+    lists.add(screen);
+    return screen;
+  }
+  async function showList(page: Page, overview: boolean, changed?: SessionTarget) {
+    if (!page.refreshing) page.show(changed ? copy.changed : copy.progress, [{label:copy.loading}]);
     const sources = await read(page.signal);
     if (page.signal.aborted) return;
-    const board = sessionBoard(sources);
+    // 只为列表置顶同源的新待答。新一轮的操作必须由用户重新选择。
+    const pinned = changed && findCurrentSession(sources, {
+      clientId:changed.clientId, sourceId:changed.sourceId, host:changed.host, sessionId:changed.sessionId,
+    });
+    const board = sessionBoard(sources, pinned);
     const visible = overview ? board.rows.filter(r=>r.rank <= 1).slice(0,2) : board.visible;
     const rows: Row[] = [];
-    if (changed && !page.refreshing) rows.push({label:copy.stale,detail:copy.latest});
+    if (changed) rows.push({label:pinned ? copy.updated : copy.stale,detail:copy.latest});
     if (!visible.length) rows.push({ label: overview ? copy.noActive : copy.empty,
       detail: copy.connectHint, pick:() => page.go(connections) });
-    for (const {row,heading} of groupSessions(visible,grouping)) {
+    for (const {row,heading} of groupSessions(visible,grouping,pinned)) {
       const {project,identifier} = sessionLocation(row,board.rows);
       const {host,session} = row;
       rows.push({
@@ -133,9 +159,9 @@ export function progressScreens(api: NativeApi, connections: Screen, presented: 
       }});
     }
     rows.push({label:copy.history,pick:() => page.go(history)}, {label:copy.refresh,pick:page.reload});
-    page.show(copy.count(board.waiting, board.active),rows);
-  };
-  const progress = list(false), stale = list(false,true), overview = list(true);
+    page.show(changed && !page.refreshing ? copy.changed : copy.count(board.waiting, board.active),rows);
+  }
+  const progress = list(false), overview = list(true);
   return {progress, overview, locate, history,
-    showingList:(screen: Screen | undefined) => screen === progress || screen === stale || screen === overview};
+    showingList:(screen: Screen | undefined) => !!screen && lists.has(screen)};
 }
