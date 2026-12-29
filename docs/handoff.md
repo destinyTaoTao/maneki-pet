@@ -1,12 +1,12 @@
 # Maneki 小招 · 迭代交接
 
-2026-12-27 · Windows x64 · 原生候选版 `0.2.0-alpha.10`（`4ed5191`） · 日用安装版 `0.2.0-alpha.8`（`b4d0a65`） · dsh 插件 `0.4.4`
+2026-12-30 · Windows x64 · 原生候选版 `0.2.0-alpha.10`（`c330d99`） · 日用安装版 `0.2.0-alpha.8`（`b4d0a65`） · dsh 插件 `0.4.4`
 
-先核对实际运行路径、程序版本与 `release.json` 的提交号。候选包目录后缀为 `-dogfood-4ed5191`，安装与短测见[路线图](roadmap.md#alpha10-安装包与实机交互)。升级与备份见[安装指南](install-windows.md)，接口和权限见[架构](architecture.md)，提交规则见 [AGENTS.md](../AGENTS.md)。
+先核对实际运行路径、程序版本与 `release.json` 的提交号。候选包目录后缀为 `-dogfood-c330d99`，安装包摘要与短测见[路线图](roadmap.md#alpha10-安装包与实机交互)。升级与备份见[安装指南](install-windows.md)，接口和权限见[架构](architecture.md)，提交规则见 [AGENTS.md](../AGENTS.md)。
 
 ## alpha.10 连续驻留
 
-本轮已停止隔离采样与两小时自动陪伴测试，两项均未达到验收时长。下次重新冷启动同一候选包，使用未占用的新文件名连续运行满 24 小时。不要把历史采样拼接成一次长测。独立暖机测试可在另一个终端执行，使用临时数据库，不连接日用服务。
+每次更换安装包都要重新冷启动，使用未占用的新文件名连续运行满 24 小时。不要拼接历史采样。独立暖机测试使用临时数据库和真实 WebSocket，检查首次自动投递的时机和预算。另在试用版核对原生气泡的出现和消失，区分客户端回调与实际窗口。
 
 ```powershell
 pwsh -NoProfile -Command '$env:MANEKI_REAL_WARMUP="1"; pnpm --filter @maneki-pet/runtime exec vitest run tests/companion-real-warmup.test.ts'
