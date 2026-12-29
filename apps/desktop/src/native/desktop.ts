@@ -274,6 +274,7 @@ export function createDesktop(api: NativeApi) {
     online = paired = false;
     expression = model.dnd = undefined;
     clearTimeout(pending);
+    progress.cancelLocation("disconnected");
     companion.disconnected();
     daily.apply();
     waiting.clear();
@@ -365,7 +366,10 @@ export function createDesktop(api: NativeApi) {
         presence={visible:data.visible===true,reduced:data.reduced===true,fullscreen:data.fullscreen===true,drag:data.drag===true,moving:data.moving===true};
         if (held!==presence.drag) activitySeq++;
         bubble.setUserBusy(menu.visible || presence.drag);
-        if (!visible()) waiting.clear();
+        if (!visible()) {
+          waiting.clear();
+          progress.cancelLocation("hidden");
+        }
         sync();
         break;
       }

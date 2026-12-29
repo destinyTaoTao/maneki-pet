@@ -166,6 +166,36 @@ it("提醒优先，勿扰清理主动气泡，仍可以手动摸摸和更换角�
  } finally {desktop.dispose();}
 });
 
+it.each(["重连","重新显示","离开全屏","再次打开菜单","首次配对"])("在途定位只对原连接和可见页面有效 · %s",async change=>{
+ const {api,desktop,last}=fixture();
+ const reply=Promise.withResolvers();
+ try {
+  await desktop.connected({},false);
+  const normal=api.exchange.getMockImplementation();
+  api.exchange.mockImplementation(async(...args)=>args[1].includes("snapshot") ? {observations:[{
+   clientId:"a",sourceId:"b",connected:true,sessions:[{host:"codex",sessionId:"019f21ba-5b4f-7a78-8fca-483298120007",
+    projectName:"订单",phase:"waiting_input",sequence:4,observedAt:11,selectionId:"e520bee2-9bff-40b4-b146-12c9387fa2ec"}],
+  }]}:normal(...args));
+  const reconnect=async()=>{desktop.disconnected();await desktop.connected({},false);};
+  if(change==="首次配对") api.pair.mockImplementationOnce(reconnect);
+  api.system.mockReturnValueOnce(reply.promise).mockResolvedValue(true);
+  await desktop.input({action:"open",target:"locate"});
+  await vi.waitFor(()=>expect(api.system).toHaveBeenCalledWith("codex",expect.anything()));
+  if(change==="重连") await reconnect();
+  if(change==="重新显示"||change==="离开全屏"){
+   const fullscreen=change==="离开全屏";
+   await desktop.input({action:"presence",visible:fullscreen,fullscreen});
+   await desktop.input({action:"presence",visible:true});
+  }
+  if(change==="再次打开菜单") await desktop.input({action:"open",target:"home"});
+  reply.resolve(false);
+  await new Promise(resolve=>setImmediate(resolve));
+  expect(api.system.mock.calls.map(([op])=>op)).toEqual(change==="首次配对"?["codex","focus"]:["codex"]);
+  if(change==="再次打开菜单") expect(last("page").quick).toBe(true);
+  else expect(last("close")).toBeDefined();
+ } finally {reply.resolve(false);desktop.dispose();}
+});
+
 it("过期快照不能覆盖新事件，异常路径和未知操作不发送给系统",async()=>{
  const {api,desktop,event,last}=fixture();
  try{

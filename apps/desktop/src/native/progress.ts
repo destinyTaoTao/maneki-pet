@@ -14,10 +14,27 @@ const shortTime = (at: number) => new Date(at).toLocaleString("zh-CN", { dateSty
 export function progressScreens(api: NativeApi, connections: Screen, presented: (rows: SessionTarget[]) => void, revision: () => number) {
   let grouping: SessionGrouping = "phase";
   const read = async (signal: AbortSignal): Promise<SessionObservationSource[]> => {
-    await api.pair();
     const snapshot = await assistant<AssistantSnapshot>(api, "/snapshot?view=sessions", undefined, signal);
     return snapshot.observations ?? [];
   };
+
+  // 首次配对会主动重建连接。配对完成后才把本次定位绑定到该连接。
+  let location: { page: Page; paired: boolean } | undefined;
+  async function locating(page: Page, run: () => Promise<void>) {
+    const attempt = { page, paired: false };
+    location = attempt;
+    try {
+      await api.pair();
+      if (page.signal.aborted) return;
+      attempt.paired = true;
+      await run();
+    } finally {
+      if (location === attempt) location = undefined;
+    }
+  }
+  function cancelLocation(reason: "hidden" | "disconnected") {
+    if (location && (reason === "hidden" || location.paired)) location.page.close();
+  }
   const reminder = (item: PersonalReminder): Screen => page => {
     const rows: Row[] = [{ label: statusText[item.status], detail: shortTime(item.remindAt) }];
     const chars = Array.from(plain(item.message, 4096));
@@ -43,15 +60,20 @@ export function progressScreens(api: NativeApi, connections: Screen, presented: 
   };
 
   async function currentSelection(page: Page, target: SessionTarget) {
-    const at = revision();
-    const sources = await read(page.signal);
-    if (page.signal.aborted) return;
-    const session = findCurrentSession(sources, target);
-    if (!session || revision() !== at) {
-      page.replace(list(false, target));
-      return;
+    // 版本号也会因其他项目变化。快照在途被更新时再读一次，持续变化则退回进度页。
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const at = revision();
+      const sources = await read(page.signal);
+      if (page.signal.aborted) return;
+      const session = findCurrentSession(sources, target);
+      if (!session) {
+        page.replace(list(false, target));
+        return;
+      }
+      if (revision() === at) return { sources, session };
     }
-    return { at, sources, session };
+    page.replace(progress);
+    return;
   }
 
   async function focus(page: Page, target: SessionTarget, direct = false) {
@@ -60,7 +82,7 @@ export function progressScreens(api: NativeApi, connections: Screen, presented: 
     const { host, sessionId } = target;
     const methods = isCodexSession(host, sessionId) ? ["codex", "focus"] as const : ["focus"] as const;
     for (const method of methods) {
-      const { at, session } = current;
+      const { session } = current;
       const args = method === "codex" ? { sessionId } : {
         host, projectName: session.projectName,
         ...(session.focusHint?.pid && { pid:session.focusHint.pid, focusPidAt:session.focusPidAt }),
@@ -68,8 +90,7 @@ export function progressScreens(api: NativeApi, connections: Screen, presented: 
       };
       const focused = await api.system<boolean>(method, args).catch(() => false);
       if (page.signal.aborted) return;
-      if (focused && revision() === at) return page.close();
-      // 切窗可能耗时。即使变更事件还在路上，也要重新核对轮次才能继续定位或显示操作。
+      // 成功和失败都复核。宿主返回时换轮事件可能还在路上。
       current = await currentSelection(page, target);
       if (!current) return;
       if (focused) return page.close();
@@ -97,7 +118,7 @@ export function progressScreens(api: NativeApi, connections: Screen, presented: 
         label: hostName + " · " + sessionPhaseText[session.phase], detail: session.summary || session.sessionId,
       }];
       if (missed) rows.unshift({label:copy.missing, detail:copy.retryHint});
-      if (row.rank <= 1) rows.push({label:copy.focus, detail:copy.checkFocus, pick:() => focus(page,target)});
+      if (row.rank <= 1) rows.push({label:copy.focus, detail:copy.checkFocus, pick:() => locating(page,()=>focus(page,target))});
       if (row.rank === 0 && session.selectionId && !session.acknowledged) {
         rows.push({ label:copy.seen, detail:copy.seenHint, pick: () => update("ack",page) });
       }
@@ -111,7 +132,7 @@ export function progressScreens(api: NativeApi, connections: Screen, presented: 
   }
 
   // 快捷键只在本次触发时定位一次，返回或刷新列表不能重放切窗。
-  const locate = (requested?: SessionTarget): Screen => async page => {
+  const locate = (requested?: SessionTarget): Screen => page => locating(page, async () => {
     const sources = await read(page.signal);
     if (page.signal.aborted) return;
     const selected = requested && findCurrentSession(sources,requested);
@@ -119,7 +140,7 @@ export function progressScreens(api: NativeApi, connections: Screen, presented: 
     const first = requested ? board.rows.find(row => row.session === selected) : board.visible[0];
     if (!first || first.rank > 1) return page.replace(requested ? list(false, requested) : progress);
     return focus(page, sessionTarget(first), true);
-  };
+  });
 
   const lists = new WeakSet<Screen>();
   function list(overview: boolean, changed?: SessionTarget) {
@@ -129,6 +150,8 @@ export function progressScreens(api: NativeApi, connections: Screen, presented: 
   }
   async function showList(page: Page, overview: boolean, changed?: SessionTarget) {
     if (!page.refreshing) page.show(changed ? copy.changed : copy.progress, [{label:copy.loading}]);
+    await api.pair();
+    if (page.signal.aborted) return;
     const sources = await read(page.signal);
     if (page.signal.aborted) return;
     // 只为列表置顶同源的新待答。新一轮的操作必须由用户重新选择。
@@ -162,6 +185,6 @@ export function progressScreens(api: NativeApi, connections: Screen, presented: 
     page.show(changed && !page.refreshing ? copy.changed : copy.count(board.waiting, board.active),rows);
   }
   const progress = list(false), overview = list(true);
-  return {progress, overview, locate, history,
+  return {progress, overview, locate, cancelLocation, history,
     showingList:(screen: Screen | undefined) => !!screen && lists.has(screen)};
 }

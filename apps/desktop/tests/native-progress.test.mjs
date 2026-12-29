@@ -127,14 +127,28 @@ it("待答切换前重读同一来源与轮次，旧选择不能跳到新会话"
   expect(view().title).toContain("变化");
 });
 
-it("换轮事件尚未到达，协议定位失败后也不能按旧轮次再尝试窗口定位",async()=>{
+it.each([true,false])("换轮事件尚未到达，协议定位返回 %s 仍保留新卡片且不继续切窗",async focused=>{
   const {items,api,view}=open(true);
   api.system.mockImplementationOnce(async()=>{
     items[0].sessions=[{...session,selectionId:crypto.randomUUID(),summary:"稍后收到事件"}];
-    return false;
+    return focused;
   });
   await vi.waitFor(()=>expect(view()?.rows?.[0].label).toBe("待答已更新"));
   expect(view().rows[1].detail).toContain("稍后收到事件");
+  expect(api.system).toHaveBeenCalledTimes(1);
+});
+
+it("读取期间其他项目更新，复核后同一轮仍能返回宿主",async()=>{
+  let revision=0;
+  const {api,pick,view}=open(false,()=>revision);
+  await pick("订单");
+  const reply=api.exchange.getMockImplementation();
+  api.exchange.mockImplementationOnce((...args)=>{
+    revision++;
+    return reply(...args);
+  });
+  await pick("返回宿主");
+  expect(view().kind).toBe("close");
   expect(api.system).toHaveBeenCalledTimes(1);
 });
 
