@@ -1,6 +1,18 @@
-# Maneki v2 路线图
+# Maneki 路线图
 
-小招是 Windows 上本机 Agent 的桌面展示层。用户能一眼看出哪个项目在等自己，回到原宿主处理，忙完后桌宠恢复安静。优先打磨 Codex 与 dsh，保留已支持的其他来源。执行任务、授权和模型对话归宿主处理。接口和权限见[架构](architecture.md)，接入见 [README](../README.md)，开发入口见[迭代交接](handoff.md)。
+小招是 Windows 上本机 Agent 的桌面展示层与可靠本机提醒化身。用户能一眼看出哪个项目在等自己，回到原宿主处理，忙完后桌宠恢复安静。执行任务、授权和模型对话始终归宿主处理。接口与权限见[架构](architecture.md)，演进决策见 [ADR-0009](adr/0009-v3-pure-rust-architecture.md)，接入见 [README](../README.md)，开发入口见[迭代交接](handoff.md)。
+
+## 0.3.0 · 纯 Rust 架构、星阁原生界面与闭环验证
+
+目标：将 Core、Protocol、Storage、Runtime、CLI/MCP 与 Windows 原生桌宠壳全面迁移至纯 Rust Cargo Workspace，彻底移除随包 Node.js、`host.mjs` 管道、Tauri/WebView2 与 PowerShell 通知开销；建立声明式宿主/额度抽象、可观测安全审计与「笺纸星阁 · Atelier Folio」Direct2D/DirectWrite 原生界面，实现零摩擦安装迁移与全闭环交互，同时 100% 兼容既有 SQLite v6、`/v1/*` 协议与 `dsh-plugin`。
+
+- [x] **设计与契约冻结**：完成 [ADR-0009](adr/0009-v3-pure-rust-architecture.md)、[架构](architecture.md)、[术语表](../GLOSSARY.md) 与 [AGENTS.md](../AGENTS.md) 更新并独立提交。
+- [ ] **Pure-Rust Core / Protocol / Storage**：实现 `maneki-core`（`AgentHostSpec`/`HostRegistry`、`HookParser`/`HookInstaller`、`UsageProvider`、`AuditSink`、`Clock` 等核心抽象）、`maneki-protocol`（单 socket 同连接 HMAC 校验与 WS 客户端）与 `maneki-storage`（SQLite v6 全 12 表与 `runtime_kv` 兼容、原生 Win32 内核句柄锁、原子配置文件）。
+- [ ] **Pure-Rust Runtime 与可观测安全审计**：实现 `maneki-runtime`（`tokio current_thread` + `axum 0.8` + 原生 WinRT Toast），完整通过全部既有 `/v1/*` HTTP/WS 契约、单次/重复提醒恢复、两小时陪伴暖机、Last-Known-Good 订阅额度与确定性速率计算；落地脱敏只读 `GET /v1/assistant/audit`、`GET /v1/assistant/diagnostics` 与 `observations.test_ping`。
+- [ ] **Pure-Rust CLI 与统一 MCP 桥**：实现 `maneki-cli`（同步零 Tokio `hook` 快路径 p95 < 25 ms、`rmcp` 13+1 工具 MCP 桥、`setup`/`setup-claude-usage` 含旧版 alpha.10 托管命令识别与原位升级、`maneki doctor` 与 `maneki test-ping` 闭环验证）。验证 `apps/dsh-plugin` 经 `installation.json` 与 `--assistant` 零改动兼容。
+- [ ] **Windows 原生平台与「笺纸星阁」Direct2D/DirectWrite UI**：实现 `maneki-platform-win`、`maneki-render`（`libvpx 1.17.0` VP9 角色画布 + 懒加载 Direct2D/DirectWrite + Win11 DWM 圆角/Acrylic + 三角色浅色/深色/跟随系统主题 + 100%–200% DPI 清晰排版）与 `maneki-desktop`（零 Tauri/WebView2/Node），交付星弧浮坞、待答切窗确认与回退卡、用量燃料进度条与密钥保存即测、连接一键接入与测试招手闭环、诊断与脱敏审计页及完整键盘/UIA 无障碍。
+- [ ] **安装、便携模式、中文优雅升级与轻引导**：交付无 UAC 单安装器（中文优雅暂停升级、自动备份、可选用户 PATH、兼容 `maneki.cmd` 不破坏 Codex `/hooks` 信任）与官方便携 ZIP（`maneki.portable`）；纯 Rust 只读导入 alpha.8 `EBWebView` 白名单偏好并无缝继承 alpha.10 数据；全新安装呈现可跳过两步初次引导卡。
+- [ ] **隔离与 24 小时实机验收**：验证 alpha.8 / alpha.10 原位升级、拒绝降级与卸载回退；核验空闲全树私有内存 ≤ 30 MiB（Runtime ≤ 12 MiB、WebView2 = 0）、Hook CLI p95 < 25 ms、WinRT 通知 p95 < 200 ms、事件到首帧 p95 < 100 ms、核心安装包 < 25 MiB（含 VP9 素材 ≤ 50 MiB），并完成连续 24 小时稳定驻留采样后方可替换日用版。
 
 ## 0.2.0-alpha.10 · Windows 原生桌面
 

@@ -1,6 +1,6 @@
-# Maneki v2 架构设计
+# Maneki 架构设计（v2 基线 · v3 纯 Rust 演进）
 
-> v2.0 基线（2026-11-29），依据 [ADR-0007](./adr/0007-v2-desktop-watchdog-and-body.md) 彻底收敛。
+> v2.0 基线（2026-11-29），依据 [ADR-0007](./adr/0007-v2-desktop-watchdog-and-body.md) 确立核心产品与安全边界；v3.0（2026-12-30）依据 [ADR-0009](./adr/0009-v3-pure-rust-architecture.md) 演进为纯 Rust Workspace、可扩展宿主/额度抽象、可观测安全审计与 Direct2D/DirectWrite 原生桌面，**完整保持全部 v2 既有数据、文件与协议向后兼容**。
 > 本文是架构、契约与安全规则的唯一事实来源。领域术语见 [GLOSSARY.md](../GLOSSARY.md)，里程碑与验收见 [roadmap.md](./roadmap.md)。
 
 ## 1. 定位、范围与不变量
@@ -296,7 +296,132 @@ stdio 桥读取 `MANEKI_RUNTIME_URL`（缺省 `http://127.0.0.1:18100`）与 `MA
 
 ## 9. 性能与安全预算
 
-- **内存预算**：Windows 空闲全相关进程树私有内存 ≤ 300 MiB（其中 Runtime ≤ 75 MiB）。
-- 桌宠每 5 秒**续约**时可复用固定读查询的 SQLite 预编译语句与显式时区的日期格式化器。语句归各自数据库连接所有，每次重新绑定并执行。权限、勿扰、偏好与预算不缓存查询结果。最多复用 16 个已验证时区的格式化器，未指定时区时仍按当前系统设置解析。
-- **延迟预算**：事件到动画首帧 p95 < 300 ms；提醒到通知调用 p95 < 1 s；Hook CLI 单次执行总耗时目标 < 200 ms（硬超时 1.5 s 且不阻塞宿主）。
-- **验证纪律**：每次代码变更必须通过 `pnpm -r build`、`pnpm -r typecheck`、`pnpm -r test`；Windows 原生壳改动额外验证 `tauri build --no-bundle` 与实机运行。
+- **内存预算**：
+  - 安全硬红线：Windows 空闲全相关进程树私有内存 ≤ 300 MiB（其中 Runtime ≤ 75 MiB）。
+  - **v3 纯 Rust 工程目标**：Windows 空闲全相关进程树私有内存 **≤ 30 MiB**（其中 Runtime **≤ 12 MiB**），常驻 WebView2 为 **0 MiB**，24 小时驻留首尾同场景稳定段中位数增长 ≤ 5 MiB。
+- 桌宠每 5 秒**续约**时可复用固定读查询的 SQLite 预编译语句（Rust `rusqlite::Connection::prepare_cached`）与显式时区解析。语句归各自数据库连接所有，每次重新绑定并执行。权限、勿扰、偏好与预算不缓存查询结果。
+- **延迟预算**：
+  - 事件到动画首帧：v3 目标 p95 **< 100 ms**（硬预算 < 300 ms）；
+  - 提醒到系统通知调用（原生 WinRT Toast）：v3 目标 p95 **< 200 ms**（硬预算 < 1 s）；
+  - Hook CLI 单次执行（零 Tokio 同步快路径）：v3 目标 p95 **< 25 ms**（硬预算 < 200 ms，硬超时 1.5 s 且不阻塞宿主）。
+- **体积预算**：v3 核心原生二进制与安装器开销 **< 25 MiB**（不含约 32 MiB 压缩 VP9 角色素材；含全套三角色 VP9 素材整包 ≤ 50 MiB，不再携带 Node.js 运行时）。
+- **验证纪律**：
+  - Rust Workspace 改动必须通过 `cargo build --workspace`、`cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`；
+  - 保留的 TypeScript/dsh 边界改动必须通过 `pnpm --filter @maneki-pet/dsh-plugin... build && pnpm --filter @maneki-pet/dsh-plugin... typecheck && pnpm --filter @maneki-pet/dsh-plugin... test`（过渡期全仓 TS 仍存时维持 `pnpm -r build && pnpm -r typecheck && pnpm -r test`）；
+  - Windows 安装包与实机体验变更必须核验隔离安装、原位升级/回退、端到端闭环与长时驻留指标。
+
+## 10. v3 纯 Rust 架构、可扩展抽象、可观测审计与原生体验
+
+本节依据 [ADR-0009](./adr/0009-v3-pure-rust-architecture.md) 定义 v3 纯 Rust 演进的模块布局、核心抽象、新增契约与原生交互规范。第 1–8 节确立的全部 v2 兼容契约继续有效，除本节明确标记为增量扩展或替代旧版 GDI/Node 实现的部分外，均不得破坏。
+
+### 10.1 Cargo Workspace 布局与最小保留 JS/TS 边界
+
+```text
+crates/
+  maneki-core          # 纯领域模型、校验、状态仲裁、模板与核心 Trait（零 IO / 零平台依赖）
+  maneki-protocol      # 线协议 DTO、HMAC 证明、单连接同 socket HTTP/1.1 传输、WS 客户端、installation.json
+  maneki-storage       # SQLite v6（rusqlite bundled）、原生 OS 内核锁、原子 JSON 配置与审计仓库
+  maneki-runtime       # 共享本机回环后台（tokio current_thread + axum 0.8 + tokio-tungstenite + rustls reqwest）
+  maneki-cli           # 单一原生 CLI 与 MCP stdio 桥（maneki.exe：同步快路径 hook + rmcp + doctor + test-ping）
+  maneki-platform-win  # Windows 原生集成（托盘、命名管道单实例、全局快捷键、窗口聚焦、宿主探测、SMTC、WinRT Toast、电源与自启）
+  maneki-render        # 静态 libvpx 1.17.0 VP9+alpha 解码、WIC 缩放、Direct2D + DirectWrite + DWM「笺纸星阁」引擎
+  maneki-desktop       # Windows 原生桌面主程序（maneki-desktop.exe），进程内直连渲染、系统能力与 Protocol 客户端
+apps/
+  dsh-plugin/          # 保留的 TS/JS Cordis 插件（dsh 进程内加载），经 installation.json 与 --assistant 协作
+packages/
+  adapters/dsh/        # 保留的纯 TS dsh 事件归一适配器，仅供 apps/dsh-plugin 使用
+```
+
+- **彻底移除的运行时包袱**：随包 `node.exe`（89.9 MB）、`maneki-runtime-bundle.js`、`maneki-cli-{bundle,commands}.mjs`、`maneki-native-host.mjs`、`maneki-instance-lock.node`（napi-rs）、Windows 端 Tauri/WebView2 运行时、GDI 菜单绘制与 `powershell.exe` 通知子进程。
+- **独立生命周期不变量不变**：`maneki-runtime.exe` 与 `maneki-desktop.exe` 保持独立进程生命周期（关闭桌宠窗口不停止后台 Runtime 与提醒调度；明确“退出助理”才经鉴权结构化停服并释放内核锁）。单线程异步运行时 `tokio::runtime`（`current_thread`）配合专用 SQLite 写线程与 `WAL` / `PRAGMA foreign_keys=ON`，确保低内存与零阻塞。
+- **OpenCode 2 托管模板**：`maneki setup opencode` 输出的自包含 ESM 插件（`~/.config/opencode/plugins/maneki-watchdog.js`）继续保持 JS 形态供 OpenCode 2 加载，但模板升级为通过无 shell `execFile` 直接调用原生 `maneki.exe opencode-event <tokenFile> <port>`，并向后兼容识别旧版 v1/v2 节点模板。
+
+### 10.2 不可破坏的 v2 兼容清单与协议协商
+
+纯 Rust 实现必须对 alpha.8 / alpha.10 既有数据目录与外部集成保持 100% 兼容：
+
+| 兼容域 | 精确不变量 |
+|---|---|
+| **SQLite v6 (`runtime.db`)** | 保持 `schema_migrations` 版本 `6` 与全部 **12 张表**（含历史兼容表 `broker_tasks`、`assistant_voice_requests`）及 `assistant_reminders_due` 索引；保持全部 `runtime_kv` 键与 JSON 结构；拒绝打开版本 `> 6` 的数据库；迁移前写入 `runtime.db.bak-<ver>` 并在单事务内提交。 |
+| **配置文件与凭证** | 保持 `installation.json` v1、`root-token`、`clients/<name>.json`、`desktop-client.json`、`assistant-client.json`、`dsh-client-<profile>.json`、`config.json` v1、`usage-providers.json` v1（`0o600` 原子替换）、`native-preferences.json` v1（≤ 64 KiB 原子替换；v3 在 `values` 内增量白名单化 3 个可选键：`maneki.appearanceMode` 取 `"auto"\|"light"\|"dark"`、`maneki.petSize` 取 `"compact"\|"standard"\|"cozy"`、`maneki.onboardingCompleted` 取 `"true"\|"false"`，回退 alpha.10 时安全忽略）、`hook-diagnostics/<host>/<reason>` 空标记文件与 OS 内核句柄锁格式（`osLockVersion: 1`）。 |
+| **HTTP `/v1/*` 与 WS `/v1/events`** | 保持第 3–8 节全部路由路径、请求/响应字段、错误码、scope 授权边界、`Cache-Control: no-store`、`maneki-client-proof-v2` 与 `maneki-runtime-identity-v1` 同 socket HMAC 证明、响应头 `x-maneki-focus-hint: 1` / `x-maneki-project-parent: 1` / `x-maneki-wait-start: 1` 及一次性 WS 票据握手。 |
+| **协议版本协商解耦** | `GET /v1/health` 保持 `protocolVersion: 2` 与现有字段，可增量附带 `capabilities` 字符串数组（如 `["focus-hint","wait-start","project-parent","audit","diagnostics","test-ping"]`）。管理会话与客户端改为按 `protocolVersion == 2` + HMAC 证明 + 能力列表协商，**取消旧版 `health.version === RELEASE_VERSION` 的硬拒绝约束**，保障原位升级与滚动兼容。 |
+| **dsh 与外部 CLI / MCP** | 保持 `<exe> --assistant <connect\|pair\|status\|show\|assistant\|quit\|register\|unregister> --client <profileId>` 退出码与单行 JSON 回执（≤ 16 KiB）；保持既有全部 CLI 子命令与 `--check --json` 输出结构；保持 MCP 既有 13 个按 scope 动态注册的工具与 `--codex-hook` 专用 `maneki_codex_tool_finished` 工具（校验 `_meta.threadId` 并拒绝 `_meta.sessionId`/`_meta.callId`）；`maneki setup` 必须继续识别、原位升级并清理旧版 Node/`cmd.exe` 托管 Hook。**alpha.10 原位升级兼容分发**：纯 Rust 版 `maneki-runtime.exe` 在启动入口检测 `argv[1]` 是否匹配原安装目录的 `*maneki-cli-bundle.mjs`（针对 `hook` / `opencode-event` / `claude-usage` / `mcp` 子命令），命中时跳过服务启动、无需 `.mjs` 文件存在，直接零开销分发至原生 CLI 对应路径；同时保留 `maneki.cmd` 转发至 `maneki.exe`，确保既有 Codex `/hooks` 信任、各宿主 Hook 与 Bot MCP 配置原位升级零中断。 |
+| **素材与许可声明** | 保留 `animals-delivery-v4.json` 批准的三套角色、`ASSET-LICENSE.txt` 及 `libvpx 1.17.0` 全套许可声明（`libvpx-LICENSE.txt`、`libvpx-PATENTS.txt`、`x86inc-LICENSE.txt`，构建期校验 SHA-256）；保留 `TAURI-LICENSE-MIT`（若 NSIS 脚本源自其模板）。 |
+
+### 10.3 核心可扩展 Trait 蓝图
+
+在 `maneki-core` 与 `maneki-protocol` 中定义以下高内聚 Trait，使新增 AI Agent 宿主或额度平台无需跨层散点修改：
+
+1. **`AgentHostSpec` 与 `HostRegistry`**：单一静态声明注册表，集中定义每个宿主的 `id`、`display_name`、`capabilities`（`supports_waiting`、`supports_session_ended`、`supports_uuid_merge`、`supports_usage_push`）、`detection`（PATH 可执行名、配置环境变量、特征配置文件）、`window_focus`（首选/允许进程白名单、待剥离应用标题后缀）及 `setup`（`GroupedJson` / `DirectJson` / `PluginTemplate` / `Manual`）。Runtime、CLI、Windows 平台集成与桌面连接页统一消费 `HostRegistry`。
+2. **`HookParser` 与 `HookInstaller`**：
+   - `HookParser` 负责将宿主原始 JSON 载荷安全映射为 `SessionObservationEventInput`（并提取可选 `cwd` 用于直接父目录消歧），严禁透传提示词、工具输出或完整路径。
+   - `HookInstaller` 封装 `check` / `install` / `uninstall`，复用统一原子备份（`.maneki-<uuid>.bak`）与变更冲突检测逻辑，默认写入原生 `maneki.exe hook <host> --token-file <path> --maneki-managed`（消除 Windows 下的 `cmd.exe /d /c call` 嵌套转义），同时保持对旧版 Node 命令的完整归属识别。
+3. **`UsageProvider` 与 `UsageManager`**：
+   - 每个额度来源实现 `UsageProvider`（声明 `ProviderDescriptor`、`ProviderKind::{LocalCli, PushCache, ApiKey}`、配置 Schema 及 `fetch` 逻辑）。
+   - `UsageManager` 统一提供并发单飞合并、最短 30 秒刷新冷却、CLI 串行峰控、8 秒 / 12 秒硬超时、HTTPS 禁止重定向（`redirect = none`）与 64 KiB 响应上限、配置变更即取消旧在途请求，以及 Last-Known-Good 状态机管理。
+4. **`Transport`（`maneki-protocol`）**：统一客户端传输抽象；默认实现 `LoopbackVerifiedTransport` 绑定单条 `127.0.0.1` TCP 连接，先完成 `/v1/health` HMAC 身份核验并读取能力头，再在同一 socket 上发出 Bearer 请求。`maneki hook` 快速路径使用同步 `std::net::TcpStream` 实现，零异步运行时启动开销。
+5. **`AuditSink` 与 `DiagnosticsProvider`**：统一脱敏审计写入与只读诊断聚合接口；内置字段红线过滤器确保任何令牌、密钥、路径与正文永不进入审计表、内存环形缓冲或导出文件。
+6. **`SystemNotifier` 与 `Clock`**：`SystemNotifier` 在 Windows 生产环境直接调用 WinRT `ToastNotificationManager`（零 PowerShell 进程）；`Clock` 统一提供墙钟与单调时钟接口，支撑全确定性单元测试。
+
+### 10.4 可观测性、安全审计与脱敏诊断契约
+
+在保持“零外部遥测栈、零云端上报、零敏感正文落盘”的前提下，提供桌面可见、可审计、可导出的只读接口（均设置 `Cache-Control: no-store`，仅允许 `desktop` 或 `admin` scope，不向 `observe` / `express` / `briefing` / `remind` 开放）：
+
+- **`GET /v1/assistant/audit`**：
+  - 查询参数：`limit`（可选整数 `1..=200`，默认 `50`）、`kind`（可选枚举 `all | session | drop | auth | reminder | system`，默认 `all`）。
+  - 数据来源：合并 SQLite `audit_events`（持久配对、撤销、勿扰、生命周期事件）与 Runtime 内存脱敏环形缓冲（容量 512 条，记录会话阶段切换、投递延迟毫秒、Hook 丢弃与提醒结算状态）。
+  - 响应：`{ entries: Array<{ id, occurredAt, category, kind, subject, host?, phase?, reason?, latencyMs?, detail? }> }`。所有字段经严格白名单脱敏：仅包含客户端 ID/名称、宿主枚举、阶段/错误码、耗时毫秒与计数；**禁止包含明文 token、API 密钥、绝对文件路径、项目父目录以外路径、`focusHint` PID、对话或提醒正文**。
+- **`GET /v1/assistant/diagnostics`**：
+  - 响应：`{ schemaVersion: 1, version, protocolVersion, capabilities, mode, boundPort, uptimeSeconds, memoryPrivateBytes, sqlite: { schemaVersion, healthy }, wsClients, pairedClients: { activeCount, revokedCount, items }, observations: { onlineSources, offlineSources, activeSessions, waitingSessions }, hookDrops }`。
+  - `mode` 为 `"standard" | "trial" | "portable"`；`pairedClients.items` 复用既有非 `root` 客户端脱敏投影（不含 `token` / `tokenHash`），可选附加内存态 `lastSeenAt`；`hookDrops` 汇总各托管宿主最近丢弃记录（`{ at, reason } | null`）。
+- **隐私安全诊断导出（`maneki-diagnostics-v1`）**：桌面「设置 → 诊断」将 Runtime `diagnostics`、最近 50 条脱敏 `audit` 与本机桌面只读指标（全局快捷键状态、桌面进程私有内存、进程树总内存、DPI 档位、当前主题/角色 ID、已检测宿主线索枚举）合并为单个脱敏 JSON 文件，经 Windows 标准保存对话框由用户主动导出，界面明示“不含密钥、凭证、文件路径或对话正文”。
+
+### 10.5 闭环验证契约（`doctor` 与 `test-ping`）
+
+- **`maneki doctor [--host <id>] [--json]`**：
+  - 纯本地只读自检命令，**不修改宿主配置、不触发配对、不启动外部 Agent**。
+  - 逐项核查：（1）本机 CLI/桌面可执行文件完整性；（2）`installation.json` 登记状态；（3）本机回环 Runtime 健康、同 socket HMAC 证明与 `protocolVersion` 兼容性；（4）各指定（或全部已配置）宿主的 JSON 配置语法、托管事件数、`staleManaged` / `legacyPreToolUse` 状态、独立凭证文件可读性与最近 Hook 丢弃原因。
+  - 文本输出给出明确中文修复建议；`--json` 输出固定结构供桌面或自动化验收脚本消费，绝不打印令牌或宿主配置正文。
+- **`maneki test-ping --host <id>` 与临时测试招手协议**：
+  - 允许用户或桌面「连接」页通过真实 `clients/<host>-watchdog.json`（`observe` 权限）发起端到端通路自检。
+  - 在既有 `POST /v1/observations/event` 请求体上增量支持可选布尔字段 `testPing: true`（仅接受合法 `host` 与固定前缀合成会话 ID `maneki-ping-<uuid>`，长度与字符集沿用现有规则；不携带路径或正文）。Runtime 对 `testPing: true` 施加逐客户端限流（每客户端每分钟最多 6 次，超限返回 `429 test_ping_rate_limited`），防止被攻陷的 `observe` 客户端刷屏扰动桌宠。
+  - Runtime 鉴权通过后返回 `202 { accepted: true, testPing: true, receivedAt }`，仅向桌面广播临时 WS 事件 `observations.test_ping`（`{ host, clientId, receivedAt }`），**不写入活动会话表、不改变 `waitingCount` 或聚合 `PetState`、不触发完成庆祝、3 秒自动过期**。
+  - 桌面收到 `observations.test_ping` 后，无论勿扰开关是否开启，均向当前打开的「连接」详情卡或新手引导实时回传“✓ 本机通道正常（延迟 XX ms）”验证回执（因属于用户主动发起的验证交互）；勿扰关闭时同步触发桌宠招手一次并展示简短确认气泡，勿扰开启时抑制桌面气泡弹出。下方继续展示宿主真实事件等待状态，收到首个真实 Hook 事件即自动转为“✓ 已收到真实事件”。若目标 Runtime 为旧版并拒绝 `testPing`（HTTP 400），CLI 返回 `runtime_upgrade_required` 且不发送脏会话。
+
+### 10.6 v3 订阅额度保鲜与消耗速率语义
+
+在完整保留第 8 节路由、字段与不虚构原则基础上，v3 对额度展示与状态机作两项确定性增强：
+
+1. **Last-Known-Good 保鲜状态机**：每个来源在内存中维护 `{ snapshot, freshness, lastSuccessAt, lastAttemptAt, reason? }`，其中 `freshness` 严格区分为 `fresh | stale | auth_expired | rate_limited | error`（对外兼容保留既有 `status` / `reason` / `snapshot` 顶层字段）。遇瞬时网络失败、限流或休眠唤醒时**绝不擦除**上次有效 `snapshot`，界面降饱和标注“上次 · X 分钟前”并提供一键重试或认证指引；一旦 `now >= window.resetsAt` 或上游报告提前重置，立即令该窗口过期并禁止用于告急判定。
+2. **确定性时间标尺与消耗速率提示**：仅当上游来源**同时真实提供**正整数 `durationMinutes` 与有效 `resetsAt` 时，计算当前窗口时间推进比例 `elapsedRatio = clamp((durationMs - (resetsAt - now)) / durationMs, 0, 1)`，在额度进度条绘制 2 dip 垂直时间标尺；仅当 `elapsedRatio > 0.15` 且 `usedRatio > elapsedRatio + 0.20` 时显示“消耗偏快”语义徽标。无周期或无重置时刻的余额/消费来源严禁推算速率或百分比。
+3. **API 密钥保存即测闭环**：设置抽屉提交密钥时执行“前端格式校验 → 原子 `PUT /v1/usage/:provider/config` → 立即 `POST /v1/usage/:provider/refresh`”，并在原抽屉内呈现连接结果（成功显示当前余量；401/403 提示核对密钥并保留输入焦点；区域不匹配提供一键切换区域重试）。
+
+### 10.7 v3「笺纸星阁 · Atelier Folio」原生 UI、交互闭环与安装初始化
+
+以下规范取代第 7 节中 alpha.10 的 GDI 列表绘制、分页菜单与 WebView2 迁移方式，保留三套角色、动作包校验、桌宠游走、勿扰与安全边界：
+
+- **两级原生渲染与零空闲 GPU 占用**：
+  - **角色画布窗口**：保持轻量化 `UpdateLayeredWindow` + 静态 `libvpx 1.17.0` VP9 预乘帧解码与精确透明轮廓命中（默认 `224×224 dip`，设置可选 `小 176` / `标准 224` / `大 264 dip`）。
+  - **环境状态胶囊、气泡与星弧浮坞（Arc Dock）**：采用 `WS_EX_LAYERED` + 懒加载 Direct2D 预乘 BGRA 位图 + 柔和多层投影（彻底废除 `CreateRoundRectRgn`）；透明表面文字强制使用 `D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE` 与调优 `IDWriteRenderingParams`，避免 ClearType 彩边。
+  - **功能浮出面板（进度 / 用量 / 设置 / 引导）**：采用 `WS_POPUP | WS_EX_TOOLWINDOW` + Win11 `DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND` + `DWMWA_BORDER_COLOR` + `DWMSBT_TRANSIENTWINDOW`（Acrylic，Win10 自动降级为高质感半透明纸笺）+ Direct2D + ClearType。共享单个 `ID2D1Factory1` 与 `IDWriteFactory`，**浮窗与气泡渲染目标在打开时懒创建、关闭时立即销毁并释放位图缓冲**。
+  - **DPI 与排版**：声明 `PER_MONITOR_AWARE_V2`，`WM_DPICHANGED` 按物理像素重建表面；字体栈为 `Microsoft YaHei UI`（CJK）+ `Segoe UI Variable Text`（拉丁）+ `Cascadia Mono`（百分比、倒计时、内存、端口、短 ID 强制启用 OpenType `tnum` 等宽数字）；1 dip 边框吸附物理半像素；按需步进微动效（180 ms 星弧展开、160 ms 气泡、140 ms 面板切换、240 ms 进度条），检测 `SPI_GETCLIENTAREAANIMATION == false` 时立即关闭动效。
+- **三角色双极性（浅色笺纸 / 深色墨笺 / 默认跟随系统）色彩系统**：
+  - 默认模式为 `跟随系统 (Auto)`，支持手动切换 `晴日笺纸 (Light)` / `星夜墨纸 (Dark)`。
+  - **星夜小招（Starlight Neko）**：浮层 `#F9FAFF` / `#181C2B`，卡片 `#FFFFFF` / `#21263B`，主色 `#4A60B8` / `#859EFF`，铃星金 `#D89F24` / `#F2C45A`，主文字 `#1F253D` / `#EEF1FC`。
+  - **桃桃猴（Momo Monkey）**：浮层 `#FFF9F5` / `#24191C`，卡片 `#FFFEFD` / `#2F2024`，主色 `#BA3E43` / `#F27B76`，暖金 `#D48622` / `#F0B254`，主文字 `#3B222C` / `#FCEEEB`。
+  - **青团龙（Taro Dragon）**：浮层 `#F5FCFA` / `#142224`，卡片 `#FFFFFF` / `#1B2D30`，主色 `#11746A` / `#4FD1BA`，角金 `#CC9028` / `#ECC05B`，主文字 `#162C3B` / `#E9F7F4`。
+  - **统一语义状态色（Light / Dark）**：待答琥珀 `#B45309` / `#FBBF24`；健康验证绿 `#15803D` / `#4ADE80`；告急/错误红 `#C23B38` / `#F87171`；过期/离线灰 `#64748B` / `#94A3B8`；键盘焦点环 `2.0 dip` 主色外框（仅键盘操作显现，指针移入即清除）。
+- **四层空间层级与核心闭环**：
+  - **Tier 0 角色与环境状态胶囊**：仅在线、收起且处于 `thinking | working | waiting_input` 时在头顶展示 `24 dip` 胶囊（琥珀脉动圆点 + 待答数或已忙碌分钟数），点击直达进度。
+  - **Tier 1 气泡（148–288 dip）**：左侧 `3 dip` 语义竖条 + 顶部来源标签与关闭按钮 + 最多 3 行纯文本正文 + 可操作三联底栏（`切回宿主` / `已看` / `另有 N 项`）+ 底部 `2 dip` 倒计时细线（悬停或键盘聚焦立即暂停）。
+  - **Tier 2 星弧浮坞（312×104 dip）**：右键或 `Shift+F10` 在桌宠上方按微弧展开 5 枚 `44×44 dip` 圆形图标徽章（`1 进度` 含待答计数徽标、`2 用量` 含告急/过期点、`3 来一句`、`4 勿扰` 含点亮态、`5 设置` 含配置过期提醒点），支持 `1–5` 快捷键、`←/→/Tab` 与 `Esc`。
+  - **Tier 3 浮出面板**：所有浮窗在角色四周按 4 象限自动避让并夹取至当前屏幕工作区，失焦（`WM_ACTIVATE(WA_INACTIVE)`）自动轻关闭并与托盘点击保留约 150 ms 去抖窗口（点击托盘图标干净切换收起，不瞬间重开）；内置平滑虚拟滚动与 Direct2D 边框包装的原生无边框 `EDIT`（完整支持中文 IME、剪贴板与密码遮罩）：
+    - **进度（348 dip）**：支持 `状态 | 宿主` 分组、单卡内联 `切回宿主 / 已看 / 复制 / 移出`；切窗成功展示桌宠轻点头 + 1.2 秒微确认；失败或歧义展示单屏**回退卡片**（明确原因 + 一键复制 `已复制 ✓` + 重试 + 标记已看见）。
+    - **用量（348 dip）**：每来源一张卡片，展示套餐、燃料进度条（含时间标尺与速率提示）、原位周期切换胶囊；`来源与提醒` 支持直接 `↑/↓` 排序、独立告急开关与内联密钥保存即测抽屉。
+    - **设置（384 dip）**：顶部 5 标签栏 **`形象 | 陪伴 | 连接 | 偏好 | 诊断`** 取代深层分页：`形象` 含 3 角色高清头像卡片与分类动作网格；`陪伴` 含真实拨动开关、碎碎念频次/静默、游走 6 选网格与天气；`连接` 一览展示探测+配置+验证融合徽章，点入提供一键接入、宿主下一步指引与「发送测试招手」实时闭环；`诊断` 展示运行健康/内存预算条/快捷键、已配对客户端与内联一键撤销、脱敏审计时间线及脱敏诊断导出。
+  - **全键盘与无障碍**：全部控件支持键盘焦点树与 Windows UI Automation 名称（`UIA_NamePropertyId`），外部文本继续严格清洗控制字符与双向覆盖字符（`\p{Cc}\p{Cf}`）后纯文本排版。
+- **安装部署、便携模式、优雅升级与两步轻引导**：
+  - **标准安装与便携版**：单安装器默认安装至 `%LOCALAPPDATA%\Maneki`（无需 UAC、零 Node.js、零 WebView2），提供中文两项可选设置（默认勾选「将 `maneki` CLI 加入用户 PATH」、默认关闭「登录 Windows 自动启动」）。同构 ZIP 发行版通过可执行文件同目录的 `maneki.portable` 标记文件（或 `--portable` 参数）启用**便携模式**：数据写入 `./data/`、跳过注册表/自启与 `installation.json` 全局抢占，并在「诊断」页标示“便携模式”。
+  - **中文优雅原位升级与零 WebView2 数据迁移**：安装器检测到运行中的 Maneki 时，弹出中文确认框（「检测到小招正在运行… [暂停并升级] [取消]」），经本机鉴权触发优雅停服并等待最多 5 秒释放 `runtime.lock`（绝不静默强杀进程；用户取消或文件仍被占用时仍以退出码 32 安全中止），随后自动备份原数据至 `%APPDATA%\com.manekipet.desktop\backups\pre-v3-<YYYYMMDD-HHMM>\`，替换二进制并依托 §10.2 定义的 `maneki-runtime.exe` 旧版参数兼容分发与 `maneki.cmd` 转发入口，避免破坏既有 Codex `/hooks` 信任及已配置宿主 Hook。首次启动直接读取 alpha.10 SQLite v6 与 `native-preferences.json`；若从 alpha.8 直接升级且缺少 `native-preferences.json` 但存在 `EBWebView/Default/Local Storage/leveldb`，使用纯 Rust 只读 LevelDB 扫描提取白名单 `maneki.*` 偏好（彻底删除 `--read-web-settings` WebView2 进程）。升级后仅展示 6 秒温和气泡，不弹出初次引导。
+  - **可跳过两步初次引导卡（384×392 dip）**：仅在全新安装（缺失 `onboardingCompleted` 且无任何已配置守夜宿主）时锚定在已就绪桌宠旁展示，右上角随时可点「跳过」：（1）选择桌面伙伴（点击即刻换装、招手并实时切换引导卡主题色 + 外观/开机自启快捷项）；（2）自动只读扫描并一键接入已检测 AI Agent（明示自动备份与只读边界），接入后原位展示宿主下一步指引与「发送测试招手」闭环验证，确认通路正常后一键开始使用。

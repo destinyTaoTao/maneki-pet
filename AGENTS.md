@@ -1,12 +1,12 @@
-# AGENTS.md — Maneki v2 开发指南（面向 AI 协作者）
+# AGENTS.md — Maneki 开发指南（面向 AI 协作者）
 
 > 本文档面向在本仓库工作的 coding agent。人类读者请从 [README.md](./README.md) 开始。
 
-## 项目定位（v2）
+## 项目定位（v2 → v3）
 
-**Maneki（小招）**是你本机所有 AI（**Claude Code / Codex / dsh / ZCode** 等 Coding Agent，以及 **Orca bot** 等本地 Bot）的统一 **桌面化身、跨 Agent 守夜人与可靠本机闹钟**。
+**Maneki（小招）**是你本机所有 AI（**Claude Code / Codex / Gemini CLI / GitHub Copilot CLI / Cursor / OpenCode / dsh / ZCode** 等 Coding Agent，以及 **Orca bot** 等本地 Bot）的统一 **桌面化身、跨 Agent 守夜人、多平台订阅额度看板与可靠本机闹钟**。
 
-一句话架构：Pure Core 定义领域规则与状态，共享本机 Node Runtime 负责鉴权/持久化/调度/观察聚合，Tauri v2 桌宠壳与极轻 CLI/MCP/Hook 客户端围绕 Runtime 协作。**Maneki 不再自建 LLM 大脑、记忆库、语音引擎、工程派发器或平台发布工具**，详见 [ADR-0007](./docs/adr/0007-v2-desktop-watchdog-and-body.md) 与 [docs/architecture.md](./docs/architecture.md)。
+一句话架构：v3 采用纯 Rust Cargo Workspace（Pure Core + Protocol + Storage + 共享本机 Runtime + 原生 CLI/MCP + Direct2D/DirectWrite Windows 原生桌宠壳），仅在 `apps/dsh-plugin` 与 `packages/adapters/dsh` 保留极简 TypeScript/JS 边界以兼容 `dsh` Cordis 宿主。**Maneki 始终不自建 LLM 大脑、记忆库、语音引擎、工程派发器或平台发布工具**，详见 [ADR-0007](./docs/adr/0007-v2-desktop-watchdog-and-body.md)、[ADR-0009](./docs/adr/0009-v3-pure-rust-architecture.md) 与 [docs/architecture.md](./docs/architecture.md)。
 
 ## 文档体系与同步规则
 
@@ -18,32 +18,37 @@
 | `docs/adr/` | 重大架构取舍记录 | 保留历史并注明取代关系 |
 | `README.md` | 对外门面与快速接入文档 | 入口命令或接入配置变化时同步 |
 
-## 技术栈（已定案）
+## 技术栈（v3 已定案）
 
-- TypeScript monorepo + pnpm workspace，Node ≥ 22 LTS，`strict` 模式
-- 桌面壳：Tauri v2（Rust + 系统 WebView），透明视频（video-alpha）为主，spritesheet 兜底
-- 单实例锁：Rust `napi-rs` 原生内核句柄锁（Windows）
-- 存储：SQLite 单文件，放用户数据目录
-- MCP：`@modelcontextprotocol/sdk`（唯一统一 stdio 桥 `maneki mcp`）
+- **主工程**：Rust Cargo Workspace（Edition 2021，最新稳定版 Rust 编译器），按 `crates/*` 分层
+- **本机 Runtime**：`tokio`（`current_thread`）+ `axum 0.8` + `tokio-tungstenite` + `reqwest`（`rustls`、禁重定向）
+- **存储与单实例锁**：`rusqlite`（`bundled` SQLite 3，严格保持 SQLite v6 兼容）+ 原生 Win32 排他内核句柄锁（直接调用 `windows` crate，不再经 `napi-rs`）
+- **桌面壳与原生渲染（Windows）**：纯 Rust Win32 + `windows` crate（Direct2D + DirectWrite + WIC + DWM 圆角/Acrylic + WinRT Toast 通知 + SMTC 媒体查询 + 静态 `libvpx 1.17.0` VP9 透明解码），零 Node.js、零 Tauri、零 WebView2
+- **MCP stdio 桥**：官方 Rust SDK `rmcp`（仅 `server` + `transport-io`，手动实现 `ServerHandler` 按 scope 动态注册）；`maneki hook` 快速路径采用零 Tokio 同步 `std::net::TcpStream`
+- **最小保留 JS/TS 边界**：仅 `apps/dsh-plugin` 与 `packages/adapters/dsh`（TypeScript + pnpm workspace，供 `dsh` Cordis 宿主加载），以及离线构建/素材脚本与 OpenCode 2 托管模板
 
-依赖原则：优先主流成熟库，能不加就不加；不自行发明密码学，不重新引入 Python/LLM/语音/平台发布依赖。
+依赖原则：优先主流成熟库，能不加就不加；不自行发明密码学，不引入重型遥测栈，不重新引入 Python/LLM/语音/平台发布依赖。
 
-## 仓库结构
+## 仓库结构（v3 目标布局）
 
 ```text
+crates/
+  maneki-core/         # 纯 Rust 领域规则、状态仲裁、动作包校验与核心 Trait（零 IO）
+  maneki-protocol/     # 线协议 DTO、HMAC 证明、单 socket HTTP/1.1 传输、WS 客户端、installation.json
+  maneki-storage/      # SQLite v6 单一拥有者、原生 OS 单实例锁、原子配置与审计仓库
+  maneki-runtime/      # 共享本机回环 Runtime（HTTP/WS、鉴权、观察聚合、调度、轻陪伴、额度、天气、审计）
+  maneki-cli/          # 统一原生 CLI：pair / revoke / mcp / hook / report / setup / doctor / test-ping / ...
+  maneki-platform-win/ # Windows 原生系统集成（托盘、单实例、快捷键、窗口聚焦、宿主探测、SMTC、WinRT Toast、自启）
+  maneki-render/       # 静态 libvpx 1.17.0 VP9+alpha 解码 + WIC + Direct2D/DirectWrite「笺纸星阁」渲染
+  maneki-desktop/      # Windows 原生桌宠主程序（直连渲染、系统能力与 Protocol 客户端）
 apps/
-  desktop/          # Tauri v2 透明桌宠、守夜看板、提醒/待办与轻陪伴 UI
-  dsh-plugin/       # dsh 只读会话观察与管理入口
+  dsh-plugin/          # 保留的 dsh 只读会话观察与管理入口（TS/JS Cordis 插件）
 packages/
-  core/             # 纯 TS 规则（不依赖 UI 或具体 IO）
-  runtime/          # 共享本机 Runtime（HTTP/WS、鉴权、单实例锁、SQLite、调度、观察、轻陪伴）
-  sdk/              # Node 客户端 SDK（统一配对传输）
-  cli/              # 统一 CLI：pair / revoke / mcp / hook / report / state / briefing / remind
   adapters/
-    dsh/            # dsh 事件归一适配器
+    dsh/               # 保留的 dsh 事件归一适配器（供 dsh-plugin 使用）
 ```
 
-npm scope 统一为 `@maneki-pet/*`。
+> 迁移过渡期内，既有 `packages/{core,runtime,sdk,cli}` 与 `apps/desktop` 作为契约对照与回退参考，待 v3 实机与 24 小时验收通过后再按计划下线。npm scope 统一为 `@maneki-pet/*`。
 
 ## 不可妥协的红线
 
@@ -57,8 +62,10 @@ npm scope 统一为 `@maneki-pet/*`。
 
 ## 性能预算
 
-- Windows 空闲全相关进程树私有内存 ≤ 300 MiB（Runtime ≤ 75 MiB）
-- 事件到动画首帧 p95 < 300 ms；提醒到通知调用 p95 < 1 s；Hook CLI 单次执行目标 < 200 ms（硬超时 1.5 s）
+- Windows 空闲全相关进程树私有内存：v3 目标 **≤ 30 MiB**（Runtime **≤ 12 MiB**），安全硬红线 ≤ 300 MiB（Runtime ≤ 75 MiB），常驻 WebView2 = 0
+- 事件到动画首帧：v3 目标 p95 **< 100 ms**（硬预算 < 300 ms）；提醒到 WinRT 通知调用：v3 目标 p95 **< 200 ms**（硬预算 < 1 s）
+- Hook CLI 单次执行：v3 目标 p95 **< 25 ms**（硬预算 < 200 ms，硬超时 1.5 s）
+- 安装包核心程序体积 **< 25 MiB**（不含约 32 MiB 压缩 VP9 素材；整包目标 ≤ 50 MiB）
 
 ## 代码与工程约定
 
@@ -71,4 +78,6 @@ npm scope 统一为 `@maneki-pet/*`。
 
 1. **设计先行**：契约变更先改 `docs/architecture.md`，单独提交再实现。
 2. **保持极简**：坚决做减法，不重新引入已移除的大脑/记忆/语音/平台模块，不为单个子动作拆独立进程。
-3. **验证门禁**：每次代码改动后运行 `pnpm -r build && pnpm -r typecheck && pnpm -r test`；改动桌面原生代码时额外跑 `tauri build --no-bundle`。
+3. **验证门禁**：
+   - Rust 代码改动后运行 `cargo build --workspace && cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings`；
+   - 保留的 `apps/dsh-plugin` / `packages/adapters/dsh` 改动后运行 `pnpm --filter @maneki-pet/dsh-plugin... build && pnpm --filter @maneki-pet/dsh-plugin... typecheck && pnpm --filter @maneki-pet/dsh-plugin... test`（过渡期若修改旧 TS 包仍运行 `pnpm -r build && pnpm -r typecheck && pnpm -r test`）。
