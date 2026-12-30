@@ -1,0 +1,14 @@
+[package]
+name = "maneki-core"
+description = "Pure Rust domain rules, state arbitration, pet pack validation, and extensibility traits for Maneki"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true

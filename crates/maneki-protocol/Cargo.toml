@@ -1,0 +1,10 @@
+[package]
+name = "maneki-protocol"
+description = "Wire DTOs, HMAC identity proofs, single-socket HTTP/1.1 transport, and WS client for Maneki"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+maneki-core.workspace = true

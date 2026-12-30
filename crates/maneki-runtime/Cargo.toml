@@ -1,0 +1,12 @@
+[package]
+name = "maneki-runtime"
+description = "Shared loopback local runtime for Maneki (HTTP/WS, auth, observations, scheduler, usage, companion)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+maneki-core.workspace = true
+maneki-protocol.workspace = true
+maneki-storage.workspace = true

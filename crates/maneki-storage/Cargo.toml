@@ -1,0 +1,10 @@
+[package]
+name = "maneki-storage"
+description = "SQLite v6 persistence, native OS single-instance lock, and atomic config storage for Maneki"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+maneki-core.workspace = true

@@ -1,0 +1,68 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/maneki-core",
+    "crates/maneki-protocol",
+    "crates/maneki-storage",
+    "crates/maneki-runtime",
+]
+exclude = [
+    "apps/desktop/native",
+    "apps/desktop/src-tauri",
+    "packages/runtime/native/instance-lock",
+]
+
+[workspace.package]
+version = "0.3.0-alpha.1"
+edition = "2021"
+license = "MIT"
+rust-version = "1.80"
+
+[workspace.dependencies]
+# Workspace crates
+maneki-core = { path = "crates/maneki-core" }
+maneki-protocol = { path = "crates/maneki-protocol" }
+maneki-storage = { path = "crates/maneki-storage" }
+
+# Serialization & errors
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+# Time & timezones (pure core uses chrono without OS clock)
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+chrono-tz = "0.10"
+
+# Cryptography, encoding & IDs
+sha2 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+base64 = "0.22"
+rand = "0.9"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+# Storage
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+# Async runtime, HTTP & WebSocket
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "io-util", "signal"] }
+axum = { version = "0.8", features = ["ws"] }
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+tokio-tungstenite = "0.26"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+# Windows native integration
+windows = "0.62"
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
