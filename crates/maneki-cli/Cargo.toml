@@ -1,0 +1,40 @@
+[package]
+name = "maneki-cli"
+description = "Unified native Rust CLI, zero-Tokio fast hook runner, declarative setup manager, doctor/test-ping verifier, and rmcp stdio bridge for Maneki"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "maneki_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "maneki"
+path = "src/bin/maneki.rs"
+
+[dependencies]
+maneki-core.workspace = true
+maneki-protocol.workspace = true
+maneki-storage.workspace = true
+
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+uuid.workspace = true
+base64.workspace = true
+rusqlite.workspace = true
+
+# Lazy async runtime & official MCP SDK (initialized ONLY when running `maneki mcp`)
+tokio = { version = "1", default-features = false, features = ["rt", "time", "io-util", "io-std", "net", "sync"] }
+rmcp = { version = "3.17", default-features = false, features = ["server", "transport-io"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros", "time", "io-util", "net", "sync"] }
+sha2.workspace = true
+hex.workspace = true
