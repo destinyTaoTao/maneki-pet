@@ -5,6 +5,7 @@ members = [
     "crates/maneki-protocol",
     "crates/maneki-storage",
     "crates/maneki-runtime",
+    "crates/maneki-platform-win",
 ]
 exclude = [
     "apps/desktop/native",
