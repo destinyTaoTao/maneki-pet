@@ -16,8 +16,9 @@ use maneki_runtime::{
 };
 use tracing::{error, info, warn};
 
-/// Phase 4B 接入 `maneki_cli::try_dispatch_legacy_runtime_bundle` 时的统一兼容分发钩子点。
-const LEGACY_COMPAT_HANDLER: Option<LegacyCompatHandler> = None;
+/// Phase 4B 已接入 `maneki_cli::try_dispatch_legacy_runtime_bundle` 统一兼容分发钩子（零 Tokio 快路径）。
+const LEGACY_COMPAT_HANDLER: Option<LegacyCompatHandler> =
+    Some(maneki_cli::try_dispatch_legacy_runtime_bundle);
 
 fn main() -> ExitCode {
     let raw_args: Vec<OsString> = std::env::args_os().collect();
@@ -81,6 +82,16 @@ async fn run_tokio_runtime(raw_args: Vec<OsString>) -> ExitCode {
     opts.port = port;
     opts.mode = paths.mode;
     opts.origin_allowlist = parsed.origin_allowlist;
+    #[cfg(windows)]
+    {
+        let notifier: std::sync::Arc<dyn maneki_runtime::core::SystemNotifier> =
+            if matches!(paths.mode, maneki_runtime::storage::RunMode::Trial) {
+                std::sync::Arc::new(maneki_platform_win::WinRtSystemNotifier::trial())
+            } else {
+                std::sync::Arc::new(maneki_platform_win::WinRtSystemNotifier::new())
+            };
+        opts.notifier = Some(notifier);
+    }
 
     let runtime = match start_runtime(opts).await {
         Ok(rt) => rt,
