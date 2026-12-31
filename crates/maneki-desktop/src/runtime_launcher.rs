@@ -350,13 +350,28 @@ pub enum RuntimeHealthProbe {
     Unavailable,
 }
 
+fn is_runtime_lock_held(paths: &DesktopPaths) -> bool {
+    let lock_path = paths.runtime_lock_file();
+    if !lock_path.exists() {
+        return false;
+    }
+    match maneki_storage::InstanceLock::acquire(&lock_path) {
+        Ok(lock) => {
+            let _ = lock.release();
+            false
+        }
+        Err(_) => true,
+    }
+}
+
 pub fn probe_runtime_detailed(paths: &DesktopPaths) -> RuntimeHealthProbe {
     let root_path = paths.root_token_file();
     if !root_path.exists() {
-        if paths.runtime_lock_file().exists() {
-            return RuntimeHealthProbe::Unavailable;
-        }
-        return RuntimeHealthProbe::Stopped;
+        return if is_runtime_lock_held(paths) {
+            RuntimeHealthProbe::Unavailable
+        } else {
+            RuntimeHealthProbe::Stopped
+        };
     }
     let Ok(root) = RootTokenFile::read(&root_path) else {
         return RuntimeHealthProbe::Unavailable;
@@ -364,9 +379,15 @@ pub fn probe_runtime_detailed(paths: &DesktopPaths) -> RuntimeHealthProbe {
     let Ok(base_url) = format_loopback_base_url(paths.port) else {
         return RuntimeHealthProbe::Unavailable;
     };
-    let Ok(transport) =
-        SyncAdminTransport::new(root, &base_url, None, LoopbackTransportConfig::for_hook())
-    else {
+    // Windows 对未监听的回环端口执行 TCP SYN 重传需 ~2s 才返回 WSAECONNREFUSED；
+    // 当 runtime.lock 未被持有时使用 300ms 快速探针：若存在冲突监听会 <10ms 立即建连并返回
+    // IdentityMismatch/Unavailable，否则迅速确认 Stopped。
+    let lock_held = is_runtime_lock_held(paths);
+    let mut cfg = LoopbackTransportConfig::for_hook();
+    if !lock_held {
+        cfg.timeout = Duration::from_millis(300);
+    }
+    let Ok(transport) = SyncAdminTransport::new(root, &base_url, None, cfg) else {
         return RuntimeHealthProbe::Unavailable;
     };
     let client = SyncAdminClient::new(transport);
@@ -375,18 +396,18 @@ pub fn probe_runtime_detailed(paths: &DesktopPaths) -> RuntimeHealthProbe {
         Err(maneki_protocol::ProtocolError::IdentityVerificationFailed(_)) => {
             RuntimeHealthProbe::IdentityMismatch
         }
+        Err(maneki_protocol::ProtocolError::Timeout) => {
+            if is_runtime_lock_held(paths) {
+                RuntimeHealthProbe::Unavailable
+            } else {
+                RuntimeHealthProbe::Stopped
+            }
+        }
         Err(maneki_protocol::ProtocolError::Io(ref io_err))
             if io_err.kind() == std::io::ErrorKind::ConnectionRefused =>
         {
-            if paths.runtime_lock_file().exists() {
-                // 检查锁是否真的仍被持有（残留空文件不影响判断）
-                match maneki_storage::InstanceLock::acquire(paths.runtime_lock_file()) {
-                    Ok(lock) => {
-                        let _ = lock.release();
-                        RuntimeHealthProbe::Stopped
-                    }
-                    Err(_) => RuntimeHealthProbe::Unavailable,
-                }
+            if is_runtime_lock_held(paths) {
+                RuntimeHealthProbe::Unavailable
             } else {
                 RuntimeHealthProbe::Stopped
             }
@@ -624,6 +645,23 @@ mod tests {
         record.push(1u8); // kFullType
         record.extend_from_slice(&batch);
         fs::write(path, &record).unwrap();
+    }
+
+    #[test]
+    fn probe_reports_stopped_even_when_root_token_exists_after_shutdown() {
+        let dir = temp_dir("probe-stopped");
+        let runtime_dir = dir.join("runtime");
+        fs::create_dir_all(&runtime_dir).unwrap();
+        let root = maneki_protocol::RootToken::generate();
+        RootTokenFile::write_atomic(&runtime_dir.join("root-token"), &root).unwrap();
+        let args = DesktopCliArgs {
+            config_dir: Some(runtime_dir),
+            port: Some(19449),
+            ..Default::default()
+        };
+        let paths = DesktopPaths::resolve(&args, None).unwrap();
+        assert_eq!(probe_runtime_detailed(&paths), RuntimeHealthProbe::Stopped);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
