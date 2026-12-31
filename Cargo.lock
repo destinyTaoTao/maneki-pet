@@ -860,6 +860,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "maneki-desktop"
+version = "0.3.0-alpha.1"
+dependencies = [
+ "chrono",
+ "maneki-cli",
+ "maneki-core",
+ "maneki-platform-win",
+ "maneki-protocol",
+ "maneki-render",
+ "maneki-runtime",
+ "maneki-storage",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "windows",
+]
+
+[[package]]
 name = "maneki-platform-win"
 version = "0.3.0-alpha.1"
 dependencies = [

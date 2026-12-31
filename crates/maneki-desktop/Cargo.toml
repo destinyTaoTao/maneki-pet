@@ -1,0 +1,61 @@
+[package]
+name = "maneki-desktop"
+description = "Pure-Rust native Windows desktop pet shell and Atelier Folio Direct2D/DirectWrite UI for Maneki v3 (zero Tauri, zero WebView2, zero Node.js)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+vp9 = ["maneki-render/vp9"]
+
+[lib]
+name = "maneki_desktop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "maneki-desktop"
+path = "src/bin/maneki-desktop.rs"
+
+[dependencies]
+maneki-core.workspace = true
+maneki-protocol.workspace = true
+maneki-storage.workspace = true
+maneki-cli = { path = "../maneki-cli" }
+maneki-platform-win = { path = "../maneki-platform-win" }
+maneki-render = { path = "../maneki-render" }
+
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+uuid.workspace = true
+tokio = { version = "1", default-features = false, features = ["rt", "time", "sync", "net"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+maneki-runtime = { path = "../maneki-runtime" }
+tokio = { version = "1", features = ["rt", "macros", "time", "net", "sync"] }

@@ -8,6 +8,7 @@ members = [
     "crates/maneki-platform-win",
     "crates/maneki-cli",
     "crates/maneki-render",
+    "crates/maneki-desktop",
 ]
 exclude = [
     "apps/desktop/native",
