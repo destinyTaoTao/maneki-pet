@@ -1154,7 +1154,13 @@ pub fn render_settings_flyout(
                         Some((theme.palette.border_outer, hairline_width_dip(dpi))),
                         dpi,
                     )?;
-                    let copy_w = if detail.next_step_copy_text.is_some() { 78.0 } else { 0.0 };
+                    let btn_w = if let Some(copy_txt) = &detail.next_step_copy_text {
+                        let text_w = measure_pill_width(ctx, copy_txt, false, 52.0, 108.0)?;
+                        (text_w + 22.0).clamp(80.0, 132.0)
+                    } else {
+                        0.0
+                    };
+                    let copy_w = if btn_w > 0.0 { btn_w + 10.0 } else { 0.0 };
                     draw_text(
                         ctx,
                         target,
@@ -1169,7 +1175,8 @@ pub fn render_settings_flyout(
                         true,
                     )?;
                     if let Some(copy_txt) = &detail.next_step_copy_text {
-                        let c_rect = RectDip::new(ns_card.right() - 80.0, ns_card.y + 16.0, 68.0, 26.0);
+                        let c_rect =
+                            RectDip::new(ns_card.right() - 12.0 - btn_w, ns_card.y + 16.0, btn_w, 26.0);
                         draw_button(
                             ctx,
                             target,

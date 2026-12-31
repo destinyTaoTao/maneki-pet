@@ -317,12 +317,26 @@ pub fn render_usage_flyout(
 
                 if is_error_card {
                     // 未配置 / 登录过期 / 错误引导卡
+                    let (badge_text, tone) = match p.freshness {
+                        UsageFreshness::AuthExpired => ("登录已过期", theme.semantic.waiting),
+                        UsageFreshness::Error => ("获取失败", theme.semantic.critical),
+                        _ => (
+                            p.stale_badge.as_deref().unwrap_or("未配置"),
+                            theme.semantic.stale,
+                        ),
+                    };
+                    let badge_w = measure_pill_width(ctx, badge_text, false, 56.0, 112.0)?;
                     draw_text(
                         ctx,
                         target,
                         &p.display_name,
                         32,
-                        RectDip::new(card.x + 12.0, card.y + 10.0, 140.0, 20.0),
+                        RectDip::new(
+                            card.x + 12.0,
+                            card.y + 10.0,
+                            (card.width - 28.0 - badge_w).max(80.0),
+                            20.0,
+                        ),
                         TypographyScale::BODY_PRIMARY,
                         theme.palette.ink_primary,
                         TextAlign::Leading,
@@ -330,15 +344,10 @@ pub fn render_usage_flyout(
                         false,
                         true,
                     )?;
-                    let (badge_text, tone) = match p.freshness {
-                        UsageFreshness::AuthExpired => ("登录已过期", theme.semantic.waiting),
-                        UsageFreshness::Error => ("获取失败", theme.semantic.critical),
-                        _ => ("未配置", theme.semantic.stale),
-                    };
                     draw_semantic_pill(
                         ctx,
                         target,
-                        RectDip::new(card.right() - 80.0, card.y + 10.0, 68.0, 19.0),
+                        RectDip::new(card.right() - 12.0 - badge_w, card.y + 10.0, badge_w, 19.0),
                         badge_text,
                         tone,
                         false,

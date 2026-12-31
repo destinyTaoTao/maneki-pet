@@ -106,7 +106,7 @@ pub fn render_progress_flyout(
     use crate::theme::{Radii, Spacing, TypographyScale};
     use crate::widgets::primitives::{
         draw_button, draw_card, draw_divider, draw_flyout_shell, draw_rounded_box, draw_scrollbar,
-        draw_semantic_pill, draw_text, ButtonVariant,
+        draw_semantic_pill, draw_text, measure_pill_width, ButtonVariant,
     };
 
     let theme = &scene.theme;
@@ -136,23 +136,27 @@ pub fn render_progress_flyout(
         false,
     )?;
 
-    let mut pill_x = title_rect.right() + 4.0;
-    if model.waiting_count > 0 {
-        let label = format!("{} 待答", model.waiting_count);
-        let prect = RectDip::new(pill_x, shell.y + 12.0, 52.0, 20.0);
-        draw_semantic_pill(ctx, target, prect, &label, theme.semantic.waiting, true, dpi)?;
-        pill_x += 56.0;
-    }
-    if model.active_count > 0 {
-        let label = format!("{} 进行中", model.active_count);
-        let prect = RectDip::new(pill_x, shell.y + 12.0, 62.0, 20.0);
-        draw_semantic_pill(ctx, target, prect, &label, theme.semantic.working, true, dpi)?;
-    }
-
     // 右侧分组切换（状态 | 宿主）+ 刷新 + 关闭
     let close_rect = RectDip::new(shell.right() - 36.0, shell.y + 9.0, 26.0, 26.0);
     let refresh_rect = RectDip::new(close_rect.x - 30.0, shell.y + 9.0, 26.0, 26.0);
     let seg_rect = RectDip::new(refresh_rect.x - 82.0, shell.y + 10.0, 76.0, 24.0);
+
+    let mut pill_x = title_rect.right() + 4.0;
+    if model.waiting_count > 0 {
+        let label = format!("{} 待答", model.waiting_count);
+        let max_w = (seg_rect.x - 6.0 - pill_x).clamp(48.0, 74.0);
+        let w = measure_pill_width(ctx, &label, true, 54.0_f32.min(max_w), max_w)?;
+        let prect = RectDip::new(pill_x, shell.y + 12.0, w, 20.0);
+        draw_semantic_pill(ctx, target, prect, &label, theme.semantic.waiting, true, dpi)?;
+        pill_x += w + 4.0;
+    }
+    if model.active_count > 0 && pill_x + 48.0 <= seg_rect.x - 4.0 {
+        let label = format!("{} 进行中", model.active_count);
+        let max_w = (seg_rect.x - 6.0 - pill_x).clamp(48.0, 82.0);
+        let w = measure_pill_width(ctx, &label, true, 64.0_f32.min(max_w), max_w)?;
+        let prect = RectDip::new(pill_x, shell.y + 12.0, w, 20.0);
+        draw_semantic_pill(ctx, target, prect, &label, theme.semantic.working, true, dpi)?;
+    }
 
     draw_rounded_box(
         ctx,
