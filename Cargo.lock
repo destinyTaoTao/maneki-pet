@@ -896,6 +896,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "maneki-render"
+version = "0.3.0-alpha.1"
+dependencies = [
+ "cc",
+ "maneki-core",
+ "maneki-platform-win",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tracing",
+ "windows",
+ "windows-numerics",
+]
+
+[[package]]
 name = "maneki-runtime"
 version = "0.3.0-alpha.1"
 dependencies = [
