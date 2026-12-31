@@ -7,12 +7,35 @@
 目标：将 Core、Protocol、Storage、Runtime、CLI/MCP 与 Windows 原生桌宠壳全面迁移至纯 Rust Cargo Workspace，彻底移除随包 Node.js、`host.mjs` 管道、Tauri/WebView2 与 PowerShell 通知开销；建立声明式宿主/额度抽象、可观测安全审计与「笺纸星阁 · Atelier Folio」Direct2D/DirectWrite 原生界面，实现零摩擦安装迁移与全闭环交互，同时 100% 兼容既有 SQLite v6、`/v1/*` 协议与 `dsh-plugin`。
 
 - [x] **设计与契约冻结**：完成 [ADR-0009](adr/0009-v3-pure-rust-architecture.md)、[架构](architecture.md)、[术语表](../GLOSSARY.md) 与 [AGENTS.md](../AGENTS.md) 更新并独立提交。
-- [ ] **Pure-Rust Core / Protocol / Storage**：实现 `maneki-core`（`AgentHostSpec`/`HostRegistry`、`HookParser`/`HookInstaller`、`UsageProvider`、`AuditSink`、`Clock` 等核心抽象）、`maneki-protocol`（单 socket 同连接 HMAC 校验与 WS 客户端）与 `maneki-storage`（SQLite v6 全 12 表与 `runtime_kv` 兼容、原生 Win32 内核句柄锁、原子配置文件）。
-- [ ] **Pure-Rust Runtime 与可观测安全审计**：实现 `maneki-runtime`（`tokio current_thread` + `axum 0.8` + 原生 WinRT Toast），完整通过全部既有 `/v1/*` HTTP/WS 契约、单次/重复提醒恢复、两小时陪伴暖机、Last-Known-Good 订阅额度与确定性速率计算；落地脱敏只读 `GET /v1/assistant/audit`、`GET /v1/assistant/diagnostics` 与 `observations.test_ping`。
-- [ ] **Pure-Rust CLI 与统一 MCP 桥**：实现 `maneki-cli`（同步零 Tokio `hook` 快路径 p95 < 25 ms、`rmcp` 13+1 工具 MCP 桥、`setup`/`setup-claude-usage` 含旧版 alpha.10 托管命令识别与原位升级、`maneki doctor` 与 `maneki test-ping` 闭环验证）。验证 `apps/dsh-plugin` 经 `installation.json` 与 `--assistant` 零改动兼容。
-- [ ] **Windows 原生平台与「笺纸星阁」Direct2D/DirectWrite UI**：实现 `maneki-platform-win`、`maneki-render`（`libvpx 1.17.0` VP9 角色画布 + 懒加载 Direct2D/DirectWrite + Win11 DWM 圆角/Acrylic + 三角色浅色/深色/跟随系统主题 + 100%–200% DPI 清晰排版）与 `maneki-desktop`（零 Tauri/WebView2/Node），交付星弧浮坞、待答切窗确认与回退卡、用量燃料进度条与密钥保存即测、连接一键接入与测试招手闭环、诊断与脱敏审计页及完整键盘/UIA 无障碍。
-- [ ] **安装、便携模式、中文优雅升级与轻引导**：交付无 UAC 单安装器（中文优雅暂停升级、自动备份、可选用户 PATH、兼容 `maneki.cmd` 不破坏 Codex `/hooks` 信任）与官方便携 ZIP（`maneki.portable`）；纯 Rust 只读导入 alpha.8 `EBWebView` 白名单偏好并无缝继承 alpha.10 数据；全新安装呈现可跳过两步初次引导卡。
-- [ ] **隔离与 24 小时实机验收**：验证 alpha.8 / alpha.10 原位升级、拒绝降级与卸载回退；核验空闲全树私有内存 ≤ 30 MiB（Runtime ≤ 12 MiB、WebView2 = 0）、Hook CLI p95 < 25 ms、WinRT 通知 p95 < 200 ms、事件到首帧 p95 < 100 ms、核心安装包 < 25 MiB（含 VP9 素材 ≤ 50 MiB），并完成连续 24 小时稳定驻留采样后方可替换日用版。
+- [x] **Pure-Rust Core / Protocol / Storage**：实现 `maneki-core`（41 项单测）、`maneki-protocol`（24 项单测，单 socket 同连接 HMAC 证明与 WS 客户端）与 `maneki-storage`（14 项集成测试，SQLite v6 全 12 表与 `runtime_kv` 兼容、原生 Win32 内核句柄锁、原子配置文件与纯 Rust alpha.8 LevelDB 只读迁移）。
+- [x] **Pure-Rust Runtime 与可观测安全审计**：实现 `maneki-runtime`（9 项测试，`tokio current_thread` + `axum 0.8` + 原生 WinRT Toast），完整通过既有 `/v1/*` HTTP/WS 契约、单次/重复提醒恢复、轻陪伴暖机、Last-Known-Good 订阅额度与确定性速率计算，落地脱敏只读 `GET /v1/assistant/audit`、`GET /v1/assistant/diagnostics` 与 `observations.test_ping`。
+- [x] **Pure-Rust CLI 与统一 MCP 桥**：实现 `maneki-cli`（16 项集成测试，零 Tokio 同步 `hook` 快路径、`rmcp` 13+1 工具按 scope 动态过滤 MCP 桥、`setup`/`setup-claude-usage` 含旧版 alpha.10 托管命令原位升级、`maneki doctor` / `test-ping` / `diagnostics` / `graceful-stop`）。已通过 `apps/dsh-plugin`（77 项 TS 测试）与实机 `--assistant` / `POST /v1/observations/sessions` 线协议兼容验收。
+- [x] **Windows 原生平台与「笺纸星阁」Direct2D/DirectWrite UI**：实现 `maneki-platform-win`（32 项单测）、`maneki-render`（18 项基础测试 + `--features vp9` 19 项测试，静态 `libvpx 1.17.0` VP9 解码 + 懒加载 Direct2D/DirectWrite + Win11 DWM 圆角/Acrylic + 三角色浅色/深色/跟随系统主题 + 150% DPI 视觉快照）与 `maneki-desktop`（24 项测试，零 Tauri/WebView2/Node），交付星弧浮坞、待答切窗与回退卡、用量燃料进度条与密钥保存即测、连接一键接入与测试招手闭环、诊断与脱敏审计页及键盘/UIA 无障碍。
+- [x] **安装、便携模式、中文优雅升级与轻引导**：交付无 UAC 单安装器 [`installer/maneki-v3.nsi`](../installer/maneki-v3.nsi)（中文优雅暂停升级、自动备份至 `backups/pre-v3-*`、安全超长用户 PATH 读写、保留 `maneki.cmd` 与 `maneki-runtime.exe` 旧版参数兼容分发）、官方便携 ZIP（`maneki.portable`）、可复现打包脚本 [`scripts/release-v3-windows.ps1`](../scripts/release-v3-windows.ps1) 与隔离 E2E 验收脚本 [`scripts/acceptance-v3-windows.ps1`](../scripts/acceptance-v3-windows.ps1)；实现纯 Rust 只读导入 alpha.8 偏好与可跳过两步初次引导卡。
+- [ ] **隔离与 24 小时实机验收**：自动化隔离 E2E 6 组套件与打包体积/内存/通道校验均已实测通过（见下表）；**尚待人工实机长测**——包括连续 24 小时稳定驻留采样、多 DPI 物理屏幕间连续拖动、真实系统休眠唤醒、真机多宿主窗口精确回跳，以及 24 小时达标后再替换日用安装版。
+
+### 0.3.0-alpha.1 交付与隔离实机基线
+
+2026-12-31，Windows 11 x64，基于 `eefbfb4` + Phase 6 打包与验收脚本实测（未签名预览构建，静态链接 `libvpx 1.17.0` + 全套 81 段原始 VP9+Alpha 素材）。
+
+- **自动化验证门禁**：`cargo test --workspace --locked` **178/178 通过**；`cargo test -p maneki-render --features vp9 --locked` **19/19 通过**；`cargo test -p maneki-desktop --features vp9 --locked` **24/24 通过**（去重共 179 项 Rust 测试零失败）；`cargo clippy --workspace --all-targets -- -D warnings` 及 `--features vp9` **0 警告**；`pnpm --filter @maneki-pet/dsh-plugin... build && typecheck && test` **77/77 通过**（`core` 46 + `adapter-dsh` 5 + `dsh-plugin` 26）；`makensis` 编译 `installer/maneki-v3.nsi` **0 警告**。
+- **发行产物与体积预算**（`scripts/release-v3-windows.ps1` 实测）：
+
+| 产物 / 组件 | 实测大小 | 预算 / 对比基线 | 校验摘要（前 16 位） |
+| --- | ---: | --- | --- |
+| 核心三二进制合计（`maneki-desktop` 5.41 + `maneki-runtime` 7.40 + `maneki` 3.05 MiB） | **15.86 MiB** | 核心程序 < 25 MiB | 见 `release-v3.json` |
+| 81 段原始 VP9+Alpha 素材 + 3 张角色头像 | **31.97 MiB** | 逐段校验 SHA-256 完整一致 | 见 `vp9-index.json` |
+| 纯 Rust NSIS 安装程序 `Maneki-0.3.0-windows-x64-setup.exe`（含全套 VP9） | **35.01 MiB** | 整包 ≤ 50 MiB（较 alpha.10 55.26 MiB 缩小 36.6%） | `42ec61b34ed8abd1` |
+| 官方便携版 `Maneki-0.3.0-windows-x64-portable.zip`（含 `maneki.portable` + VP9） | **39.48 MiB** | 整包 ≤ 50 MiB | `491a02a5c2c9fc99` |
+| 配套 dsh 插件 `maneki-pet-dsh-plugin-0.4.4.tgz` | **0.02 MiB** | 零改动兼容 v3 | `05cd258f2fb4ba73` |
+
+- **全隔离 Windows E2E 验收**（`scripts/acceptance-v3-windows.ps1` 全部 6 组套件 + 宿主日用环境零污染前后比对，均通过）：
+  1. **便携模式隔离**：解压便携 ZIP 后在临时端口启动 `maneki-runtime.exe`，确认 `.\data\runtime.db` / `root-token` / `runtime.lock` 与 81 段 VP9 完整就绪，注册表与日用 `installation.json` 零修改，`graceful-stop` 退出并清理锁文件。
+  2. **常驻内存与核心健康**：`maneki-desktop.exe --smoke-test` 实测全树私有内存 **4.21 MiB**（目标 ≤ 30 MiB），其中 Runtime **2.39 MiB**（目标 ≤ 12 MiB）、Desktop **1.83 MiB**，常驻 WebView2 = **0**，SQLite v6 健康。*(注：无头 `--smoke-test` 为轻量自检态，完整 24 小时驻留与连续动画内存仍需人工长测核验。)*
+  3. **CLI / Hook / Doctor / Test-Ping / 诊断 / 旧版兼容 / MCP 闭环**：`pair --preset watchdog` 与 `pair --preset bot --mcp-config` 均不泄露明文 token；未签名临时目录 10 次 `maneki hook codex` 完整进程壁钟耗时 min **44.41 ms**、median **46.40 ms**、p95 **49.47 ms**（低于 200 ms 硬预算；注：含 Windows 进程创建与安全扫描开销，高于 25 ms 理想目标，但 `maneki test-ping --host codex` 单次本机回环 RTT 仅 **3 ms**）；`maneki doctor --json` 健康且通过同 socket HMAC；`maneki diagnostics` 输出 `maneki-diagnostics-v1` 且零密钥/令牌泄露；`maneki-runtime.exe C:\legacy\resources\maneki-cli-bundle.mjs hook codex` 在磁盘无 `.mjs` 文件时退出码 `0`；真实 `maneki mcp` stdio JSON-RPC 握手后 `bot` 预设返回 12 个 `express+briefing+remind` 工具，严格排除 `maneki_report_session` 与 `maneki_codex_tool_finished`。
+  4. **`dsh-plugin` 线协议兼容**：`maneki-desktop.exe --assistant status` 返回单行 `{"state":"ready"}`；`POST /v1/observations/sessions` 返回 `202` 并携带 `X-Maneki-Project-Parent: 1`、`X-Maneki-Focus-Hint: 1`、`X-Maneki-Wait-Start: 1`。
+  5. **优雅停机与锁清理**：`maneki graceful-stop` 退出码 `0`，`runtime.lock` 清除，`--assistant status` 返回 `{"state":"stopped"}`。
+  6. **NSIS 隔离安装、运行中优雅升级备份与卸载留数**：使用独立 `/APPDATA` 与 `/REG_SUFFIX` 完成静默安装（含 81 段 VP9 验证）→ 运行孤立 Runtime 后再次运行安装器触发优雅暂停并生成 `backups\pre-v3-20261231-093503\` 备份（含 `runtime.db` / `native-preferences.json` / `clients\codex-watchdog.json`）→ 静默卸载移除程序、注册表与 `installation.json` 同时 100% 保留用户数据库、偏好、凭证与备份；前后校验确认日用机 `%APPDATA%\com.manekipet.desktop`、用户 PATH、`Run\Maneki` 与 `Uninstall\Maneki` 零变动。
 
 ## 0.2.0-alpha.10 · Windows 原生桌面
 

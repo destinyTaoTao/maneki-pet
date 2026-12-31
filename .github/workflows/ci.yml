@@ -8,7 +8,54 @@ permissions:
   contents: read
 
 jobs:
-  windows:
+  rust-workspace:
+    name: Rust v3 Workspace & VP9 Gate (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure stable Rust MSVC toolchain
+        shell: pwsh
+        run: |
+          rustup default stable-x86_64-pc-windows-msvc
+          rustc --version
+          cargo --version
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: cargo-win-x64-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+          restore-keys: |
+            cargo-win-x64-
+      - name: Build Rust workspace (locked)
+        run: cargo build --workspace --locked
+      - name: Test Rust workspace (locked)
+        run: cargo test --workspace --locked
+      - name: Clippy Rust workspace (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Cache Windows static libvpx 1.17.0
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/vcpkg-cache
+            apps/desktop/native/target/vcpkg/installed
+          key: libvpx-x64-msvc-${{ hashFiles('scripts/prepare-libvpx.ps1') }}
+      - name: Prepare static libvpx 1.17.0 and verify VP9 crates
+        shell: pwsh
+        run: |
+          $env:VCPKG_DEFAULT_BINARY_CACHE = Join-Path $env:RUNNER_TEMP 'vcpkg-cache'
+          New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+          ./scripts/prepare-libvpx.ps1
+          cargo test -p maneki-render --features vp9 --locked
+          cargo test -p maneki-desktop --features vp9 --locked
+          cargo clippy -p maneki-render -p maneki-desktop --features vp9 --all-targets -- -D warnings
+
+  dsh-plugin:
+    name: Retained dsh-plugin Gate (Windows x64)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -16,48 +63,20 @@ jobs:
         with:
           node-version: '24.12.0'
           architecture: x64
-      - name: Prepare toolchain
+      - name: Enable Corepack and install dependencies
         shell: pwsh
         run: |
           if (-not (Get-Command corepack -ErrorAction SilentlyContinue)) {
             npm install --global corepack@0.34.5
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
-            choco install ffmpeg -y --no-progress
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          rustup default stable-x86_64-pc-windows-msvc
-      - run: corepack pnpm install --frozen-lockfile
-      - run: corepack pnpm -r build
-      - name: Cache Windows static codec packages
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/vcpkg-cache
-          key: libvpx-x64-msvc-${{ hashFiles('scripts/prepare-libvpx.ps1') }}
-      - name: Build the pinned native codec and prepare original VP9 packets
-        shell: pwsh
-        run: |
-          $env:VCPKG_DEFAULT_BINARY_CACHE = Join-Path $env:RUNNER_TEMP 'vcpkg-cache'
-          New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
-          ./scripts/prepare-libvpx.ps1
-          node apps/desktop/scripts/prepare-native.mjs --vp9
-      - run: corepack pnpm -r typecheck
-      # Windows 跑批时，多个文件会同时启动真实 Node、Git Bash 和 FFmpeg。
-      # 只限制跨文件并行度；同一测试内的并发连接、超时和断言保持不变。
-      - run: corepack pnpm -r --workspace-concurrency=1 test
+          corepack pnpm install --frozen-lockfile
+      - name: Build @maneki-pet/dsh-plugin workspace slice
+        run: corepack pnpm --filter @maneki-pet/dsh-plugin... build
+      - name: Typecheck @maneki-pet/dsh-plugin workspace slice
+        run: corepack pnpm --filter @maneki-pet/dsh-plugin... typecheck
+      - name: Test @maneki-pet/dsh-plugin workspace slice
+        run: corepack pnpm --filter @maneki-pet/dsh-plugin... test
         env:
           VITEST_MIN_FORKS: '1'
           VITEST_MAX_FORKS: '1'
-      - run: corepack pnpm --filter @maneki-pet/desktop generate:icons
-      - run: node packages/runtime/scripts/build-runtime-bundle.mjs
-      - run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
-      - name: Verify Windows native renderer
-        shell: pwsh
-        run: |
-          Add-Type -Path ./scripts/pet-probe.cs
-          Add-Type -Path ./scripts/usage-probe.cs
-          node apps/desktop/scripts/prepare-native.mjs &&
-          node packages/runtime/scripts/build-native-usage.mjs &&
-          cargo test --release --locked --manifest-path apps/desktop/native/Cargo.toml &&
-          cargo test --release --locked --features vp9 --manifest-path apps/desktop/native/Cargo.toml
