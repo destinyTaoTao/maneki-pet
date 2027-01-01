@@ -107,5 +107,6 @@ pnpm --filter @maneki-pet/dsh-plugin... test
 迁移过渡期内，既有 `packages/{core,runtime,sdk,cli}` 与 `apps/desktop` 仍保留于仓库作为契约对照与回退参考，待 v3 完成 24 小时实机长测并替换日用版后再按计划下线：
 
 - 历史 alpha.10 安装包短测、两小时真实暖机、用量峰值与 alpha.9 / alpha.8 同机资源对照数据均完整留档于[路线图历史记录](roadmap.md#020-alpha10--windows-原生桌面)。
-- `scripts/measure-native-soak.ps1`、`scripts/measure-usage-burst.ps1`、`scripts/measure-visible-pet.ps1` 与 `scripts/measure-windows-resources.ps1` 继续适用于 v3 的手工 24 小时驻留与帧率/峰值采样（传入 v3 的 `maneki-desktop.exe` 与 `maneki-runtime.exe` 进程 ID 即可）。
+- v3 的驻留长测用 `scripts/measure-native-soak.ps1`，传入同一试用实例的桌面与 Runtime PID。它通过试用窗口属性读取实际提交的源帧计数，不读取屏幕。短时用量峰值用 `scripts/measure-usage-burst.ps1`，资源明细用 `scripts/measure-windows-resources.ps1`。
+- `scripts/measure-visible-pet.ps1` 仅用于前台独占测试画面下的可见变化对照。它读取屏幕上桌宠所在的矩形，其他窗口遮挡时可能读入无关内容。请勿在后台隔离桌面或包含私人内容的桌面运行。可见画面变化和窗口提交帧率是两种不同的指标。
 - 修改协议或权限前务必先更新[架构蓝图](architecture.md)并单独提交；切勿把 `dist/` 构建产物、机器路径、令牌、数据库或验收日志提交入库，亦勿改动仓库局部 `.git/config`。
