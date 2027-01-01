@@ -900,6 +900,20 @@ async fn reminders_crud_recurring_and_due_delivery_with_mock_notifier() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
+async fn stopped_runtime_releases_companion_services_and_database() {
+    let dir = TempDirGuard::new("companion-stop");
+    let clock = Arc::new(FakeClock::new(BASE_WALL_MS, 1_000));
+    let witness = Arc::downgrade(&clock);
+    let notifier = Arc::new(RecordingNotifier::default());
+    let runtime = spawn_test_runtime(&dir, clock, notifier, HashMap::new()).await;
+    runtime.stop().await.unwrap();
+
+    // 未创建桌面客户端。停机后若回调仍互持服务，时钟与 SQLite 句柄都会泄漏。
+    assert!(witness.upgrade().is_none(), "停机后服务仍持有注入的时钟");
+    std::fs::remove_file(dir.path().join("runtime.db")).expect("释放 SQLite 文件句柄");
+}
+
+#[tokio::test]
 async fn companion_lease_say_ack_and_routine_weather_flow() {
     let dir = TempDirGuard::new("companion");
     let clock = Arc::new(FakeClock::new(BASE_WALL_MS, 1_000));

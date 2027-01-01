@@ -54,7 +54,7 @@ use crate::auth::{build_origin_allowlist, ensure_root_token, ClientScopesLookup,
 use crate::clock::SystemClock;
 use crate::companion::{run_companion_loop, CompanionService, CompanionSettingsSnapshot};
 use crate::diagnostics::{ClientActivityTracker, DualAuditSink};
-use crate::error::RuntimeError;
+use crate::error::{ApiError, RuntimeError};
 use crate::events::EventFeed;
 use crate::expressions::ExpressionStateFeed;
 use crate::observations::SessionObservations;
@@ -431,22 +431,28 @@ pub async fn start_runtime(options: RuntimeOptions) -> Result<StartedRuntime, Ru
         }),
     ));
 
-    let assistant_for_comp = Arc::clone(&assistant);
+    // Assistant、Routine 与 WS 均能回调 Companion。反向引用不得延长服务及 SQLite 的生命周期。
+    let assistant_for_comp = Arc::downgrade(&assistant);
     let store_for_comp = Arc::clone(&store);
-    let routine_for_comp = Arc::clone(&routine);
+    let routine_for_comp = Arc::downgrade(&routine);
     let companion = Arc::new(CompanionService::new(
         Arc::clone(&store),
         Arc::clone(&ws),
         Arc::clone(&feed),
         Arc::clone(&clock),
         Arc::new(move || {
+            let (Some(assistant), Some(routine)) =
+                (assistant_for_comp.upgrade(), routine_for_comp.upgrade())
+            else {
+                return Err(ApiError::service_unavailable("companion_state_unavailable"));
+            };
             let s = store_for_comp.lock().expect("sqlite mutex poisoned");
-            let settings = assistant_for_comp.read_settings_from_store(&s)?;
+            let settings = assistant.read_settings_from_store(&s)?;
             let history_epoch = s.assistant_epoch()?;
             Ok(CompanionSettingsSnapshot {
                 version: settings.version,
                 time_zone: settings.time_zone,
-                frequency: routine_for_comp.frequency(),
+                frequency: routine.frequency(),
                 history_epoch,
             })
         }),
@@ -458,9 +464,11 @@ pub async fn start_runtime(options: RuntimeOptions) -> Result<StartedRuntime, Ru
         *guard = Some(Arc::clone(&companion));
     }
     assistant.attach_companion(Arc::clone(&companion));
-    let comp_for_ws = Arc::clone(&companion);
+    let comp_for_ws = Arc::downgrade(&companion);
     ws.set_on_connection_closed(Arc::new(move |conn_id| {
-        comp_for_ws.connection_closed(conn_id);
+        if let Some(companion) = comp_for_ws.upgrade() {
+            companion.connection_closed(conn_id);
+        }
     }));
 
     let usage = Arc::new(UsageManager::new(
