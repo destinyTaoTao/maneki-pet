@@ -20,6 +20,65 @@ function records(seconds=86400) {
 }
 
 describe("Windows 常驻验收",()=>{
+  it("Rust v3 对全树、Runtime 和稳定段增长分别执行 30、12、5 MiB 预算",()=>{
+    const rows=records();
+    rows[0].profile="rust-v3";
+    for (const row of rows.slice(1,-1)) {
+      Object.assign(row, {character:"starlight-neko",edge:336,phase:"idle",presented:row.data.ElapsedSeconds*30%4096});
+      const end=row.data.ElapsedSeconds>86400-1800;
+      Object.assign(row.data, {TotalMiB:end?30:25,DesktopMiB:end?18:13,RuntimeMiB:12,Processes:2});
+    }
+    expect(summarize(rows)).toMatchObject({
+      passed:true,growthMiB:5,
+      idlePresentedFps:{samples:2880,min:30,p50:30,max:30},
+    });
+    // 计数器多次回绕应持续计帧，但不能把响应消息的静态窗口算作动画。
+    const saved=rows[9].presented;
+    rows[9].presented=rows[8].presented;
+    expect(summarize(rows).reasons).toContain("空闲动画未推进");
+    rows[9].presented=saved;
+    for (const key of ["TotalMiB","RuntimeMiB"]) {
+      const row=rows.at(-2).data;
+      row[key]+=0.001;
+      expect(summarize(rows).reasons).toContain("待机内存超出预算");
+      row[key]-=0.001;
+    }
+    for (const row of rows.slice(31,91)) row.data.TotalMiB=24.999;
+    expect(summarize(rows)).toMatchObject({passed:false,growthMiB:5.001});
+    rows[0].profile="unknown";
+    expect(summarize(rows).passed).toBe(false);
+  });
+
+  it("分场景报告互动峰值，拒绝换装、缺少空闲对照或静态头像冒充长测",()=>{
+    const rows=records();
+    rows[0].profile="rust-v3";
+    for (const row of rows.slice(1,-1)) {
+      Object.assign(row, {character:"momo-monkey",edge:336,phase:"idle",presented:row.data.ElapsedSeconds*30%4096});
+      Object.assign(row.data, {TotalMiB:24,DesktopMiB:21,RuntimeMiB:3,Processes:2});
+    }
+    const sample=rows[45];
+    sample.phase="overlay";
+    Object.assign(sample.data, {TotalMiB:50,DesktopMiB:47});
+    expect(summarize(rows)).toMatchObject({
+      passed:true,within30MiBAtEverySample:false,growthMiB:0,
+      idlePresentedFps:{samples:2878,min:30,max:30},
+      phases:{overlay:{samples:1,totalMiB:{max:50}}},metrics:{TotalMiB:{max:50}},
+    });
+    sample.data.TotalMiB=301;
+    expect(summarize(rows).reasons).toContain("进程树超出安全红线");
+    sample.data.TotalMiB=50;
+    for (const change of [{character:"taro-dragon"},{edge:224},{phase:"fallback"},{phase:undefined},
+      {presented:undefined},{presented:4096},{presented:-1},{presented:0.5}]) {
+      const row=rows.at(-2);
+      const copy={...row};
+      Object.assign(row,change);
+      expect(summarize(rows).passed).toBe(false);
+      Object.assign(row,copy);
+    }
+    for (const row of rows.slice(-61,-2)) row.phase="action";
+    expect(summarize(rows).reasons).toContain("稳定段空闲样本不足");
+  });
+
   it("短测或拼接两次短测均不能认定满 24 小时",()=>{
     const short=records(43200);
     expect(summarize(short).passed).toBe(false);

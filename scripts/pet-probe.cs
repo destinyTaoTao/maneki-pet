@@ -22,18 +22,21 @@ namespace Maneki {
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out int process);
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Rect r);
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+        [DllImport("user32.dll")] static extern int GetWindowLongW(IntPtr hwnd, int index);
         delegate bool WindowCallback(IntPtr window, IntPtr arg);
         [DllImport("user32.dll")] static extern bool EnumWindows(WindowCallback visit, IntPtr arg);
         [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr hwnd, StringBuilder name, int size);
 
-        // 主窗口可能是工具窗，也可能已切换到菜单。只根据进程和原生角色窗口类判断。
+        // V3 的分身共用角色窗口类前缀，须排除 WS_EX_TRANSPARENT 的穿透窗口。
         public static IntPtr NativePet(int pid) {
             var result = IntPtr.Zero;
             var name = new StringBuilder(128);
             EnumWindows((hwnd, arg) => {
                 GetWindowThreadProcessId(hwnd, out int owner);
                 if (owner == pid && IsWindowVisible(hwnd) && GetClassNameW(hwnd, name, name.Capacity) > 0 &&
-                    name.ToString() == "ManekiNativePet") {
+                    (name.ToString() == "ManekiNativePet" ||
+                     (name.ToString().StartsWith($"ManekiV3PetWindow_{pid}_", StringComparison.Ordinal) &&
+                      (GetWindowLongW(hwnd, -20) & 0x20) == 0))) {
                     result = hwnd;
                     return false;
                 }

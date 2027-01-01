@@ -26,6 +26,8 @@ export function summarize(records) {
   }
   const reasons = new Set();
   const fail = message => reasons.add(message);
+  const v3 = meta.profile === "rust-v3";
+  if (meta.profile !== undefined && !v3 && meta.profile !== "native") fail("采集版本类型无效");
   if (!meta.version || !/^[a-f0-9]{64}(\/[a-f0-9]{64}){2}$/i.test(meta.hashes) ||
       ![meta.desktop,meta.runtime].every(n=>Number.isSafeInteger(n)&&n>0) || meta.desktop===meta.runtime ||
       !Number.isInteger(meta.interval) || meta.interval<5 || meta.interval>60 ||
@@ -51,6 +53,8 @@ export function summarize(records) {
   // 采样以起点为基准。相邻间隔都在容差内也可能跨过整个周期。
   const slot = t => t>=meta.seconds ? Math.ceil(meta.seconds/meta.interval) : Math.floor(t/meta.interval);
   let maxGap=0;
+  const phases = { idle:[], action:[], overlay:[], other:[] };
+  const idleRates = [];
   for (const [i,row] of rows.entries()) {
     const d=row.data;
     if (row.healthy!==true || row.responsive!==true) fail("窗口或服务未正常响应");
@@ -59,27 +63,64 @@ export function summarize(records) {
         ![d.TotalMiB,d.DesktopMiB,d.RuntimeMiB,d.ElapsedSeconds,row.awake].every(n=>Number.isFinite(n)&&n>=0) ||
         (i && !(Number.isFinite(d.CpuPercent)&&d.CpuPercent>=0&&d.CpuPercent<=100)) ||
         d.DesktopMiB<=0 || d.RuntimeMiB<=0 || d.TotalMiB+0.002<d.DesktopMiB+d.RuntimeMiB) fail("指标不完整");
-    if (d.TotalMiB>=100 || d.RuntimeMiB>75) fail("待机内存超出预算");
+    if (v3) {
+      if (!["starlight-neko","momo-monkey","taro-dragon"].includes(row.character) ||
+          !Number.isInteger(row.edge) || row.edge<112 || row.edge>1120 ||
+          !Number.isInteger(row.presented) || row.presented<0 || row.presented>=4096 ||
+          !Object.hasOwn(phases,row.phase)) {
+        fail("场景信息缺失或未播放真实动画");
+      } else {
+        phases[row.phase].push(d.TotalMiB);
+      }
+      if (row.phase==="idle" && (d.TotalMiB>30 || d.RuntimeMiB>12)) fail("待机内存超出预算");
+      if (d.TotalMiB>300 || d.RuntimeMiB>75) fail("进程树超出安全红线");
+    } else if (d.TotalMiB>=100 || d.RuntimeMiB>75) fail("待机内存超出预算");
     if (!i) continue;
     const before=rows[i-1];
     if (slot(d.ElapsedSeconds)>slot(before.data.ElapsedSeconds)+1) fail("缺少采样周期");
     const gap=d.ElapsedSeconds-before.data.ElapsedSeconds;
+    if (v3 && gap>0 && row.phase==="idle" && before.phase==="idle" &&
+        row.edge===before.edge && row.character===before.character) {
+      // 最长有效间隔 90 秒，30 fps 最多 2700 帧。只统计窗口提交，不能替代显示器的实测。
+      const frames=(row.presented-before.presented+4096)%4096;
+      if (!frames) fail("空闲动画未推进");
+      idleRates.push(round(frames/gap));
+    }
     const delta=(Date.parse(row.at)-Date.parse(before.at))/1000;
     maxGap=Math.max(maxGap,gap);
     if (!(gap>0 && gap<=meta.interval*1.5 && delta>0 && Math.abs(delta-gap)<5 &&
         row.awake>before.awake && Math.abs(gap-(row.awake-before.awake))<1)) fail("采样间隙异常或系统睡眠");
   }
-  const select = fn => stats(rows.filter(row=>fn(row.data.ElapsedSeconds)).map(row=>row.data.TotalMiB));
+  const scenes = new Set();
+  const select = fn => {
+    const window = rows.filter(row=>fn(row.data.ElapsedSeconds));
+    const stable = v3 ? window.filter(row=>row.phase==="idle") : window;
+    if (v3) {
+      if (stable.length*2<=window.length) fail("稳定段空闲样本不足");
+      for (const row of stable) scenes.add(row.character+"/"+row.edge);
+    }
+    return stats(stable.map(row=>row.data.TotalMiB));
+  };
   const warm=select(t=>t>=900 && t<2700), final=select(t=>t>elapsed-1800);
+  if (v3 && scenes.size>1) fail("稳定段的角色或尺寸发生变化");
+  if (v3 && !idleRates.length) fail("缺少连续空闲帧样本");
   const growthMiB=warm&&final ? round4(final.p50-warm.p50) : null;
-  if (growthMiB===null || growthMiB>10) fail("缺少稳定段或增长超过 10 MiB");
+  const growthLimit = v3 ? 5 : 10;
+  if (growthMiB===null || growthMiB>growthLimit) fail("缺少稳定段或增长超过 " + growthLimit + " MiB");
   const metrics = {};
   for (const key of ["TotalMiB","DesktopMiB","RuntimeMiB","CpuPercent","Processes","gdi","user","desktopHandles","runtimeHandles"]) {
     metrics[key]=stats(rows.map(row=>row.data[key]??row[key]));
   }
   return {passed:reasons.size===0,reasons:[...reasons],version:meta.version,start:first.at,last:last.at,
     samples:rows.length,elapsedSeconds:round(elapsed),awakeSeconds:awake,wallSeconds:wall,maxGapSeconds:round(maxGap),
-    warm,final,growthMiB,metrics};
+    warm,final,growthMiB,metrics,
+    ...(v3 && {
+      within30MiBAtEverySample: rows.every(row=>row.data.TotalMiB<=30),
+      idlePresentedFps:{samples:idleRates.length,...stats(idleRates)},
+      stableScenes:[...scenes],
+      phases:Object.fromEntries(Object.entries(phases).map(([phase,values])=>
+        [phase,{samples:values.length,totalMiB:stats(values)}])),
+    })};
 }
 if (process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
   const report=summarize(readFileSync(process.argv[2],"utf8").trim().split(/\r?\n/).map(line=>JSON.parse(line)));
