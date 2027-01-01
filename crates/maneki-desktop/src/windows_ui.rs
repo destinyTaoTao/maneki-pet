@@ -53,6 +53,9 @@ pub fn run_desktop_app(
 }
 
 #[cfg(windows)]
+mod resources;
+
+#[cfg(windows)]
 mod native {
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
@@ -62,19 +65,17 @@ mod native {
 
     use chrono::{Local, Timelike};
     use maneki_core::routine::DesktopMotionMode;
-    use maneki_core::CompanionCharacter;
     use maneki_platform_win::{
         autostart_enabled, clamp_flyout_quadrant, clamp_rect_to_work_area,
         classify_power_broadcast, current_process_private_bytes, detect_windows_theme,
-        enable_per_monitor_dpi_awareness, is_motion_setting_change_lparam, is_music_playing,
-        is_reduce_motion_enabled, is_theme_setting_change_lparam, monitor_at_point, set_autostart,
+        enable_per_monitor_dpi_awareness, is_music_playing,
+        is_reduce_motion_enabled, monitor_at_point, set_autostart,
         window_dpi, GlobalHotkey, HotkeyStatus, PixelPoint, PixelRect, PowerEvent, TrayAction,
         TrayCallbacks, TrayConfig, TrayDismissDebounce, TrayIcon, TrayIconSource,
     };
     use maneki_render::atlas::PortraitSet;
-    use maneki_render::d2d::{dip_to_px, RenderContext};
-    use maneki_render::theme::CharacterThemeId;
-    use maneki_render::widgets::{HitAction, UiRenderOutput};
+    use maneki_render::d2d::dip_to_px;
+    use maneki_render::widgets::{HitAction, HitTarget, UiRenderOutput};
     use maneki_storage::{pref_keys, NativePreferencesStore, RunMode};
     use windows::Win32::Foundation::{GlobalFree, HGLOBAL, HWND, POINT};
     use windows::Win32::System::DataExchange::{
@@ -85,10 +86,11 @@ mod native {
         GetSaveFileNameW, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        DispatchMessageW, GetCursorPos, MsgWaitForMultipleObjects, PeekMessageW, PostQuitMessage,
-        TranslateMessage, MSG, PM_REMOVE, QS_ALLINPUT, WM_QUIT,
+        DispatchMessageW, GetCursorPos, PeekMessageW, PostQuitMessage, TranslateMessage, MSG,
+        PM_REMOVE, WM_QUIT,
     };
 
+    use super::resources::{release_heap_cache, FrameWait, OverlayResources};
     use crate::assistant_cli::{confirm_dialog_native, QUIT_CONFIRM_PROMPT};
     use crate::bridge::{BackendEvent, RuntimeBridge, UiCommand};
     use crate::cli::{DesktopCliArgs, DesktopPaths, LaunchAction};
@@ -102,6 +104,7 @@ mod native {
         locate_atlas_dir, locate_variants_dir, DragTracker, PetClipPlayer, PetWindow,
         PetWindowEvent, WM_APP_BACKEND, WM_APP_IPC,
     };
+    use crate::stage::native::Stage;
     use crate::runtime_launcher::{
         ensure_desktop_credential, ensure_runtime_running, load_or_migrate_preferences,
         register_installation_at, RegistrationMode, RUNTIME_READY_TIMEOUT,
@@ -235,8 +238,9 @@ mod native {
             None
         };
 
-        // 5. 初始化共享 Direct2D/DirectWrite/WIC 工厂与头像集
-        let render_ctx = RenderContext::new()?;
+        // 5. 桌宠用独立 DIB 呈现，仅在浮层可见时持有 Direct2D 工厂。
+        let mut overlays = OverlayResources::default();
+        let frame_wait = FrameWait::new();
         let portraits = locate_variants_dir(current_exe)
             .map(|dir| PortraitSet::load_from_variants_dir(&dir, 136))
             .unwrap_or_default();
@@ -381,10 +385,19 @@ mod native {
         let mut idle_rhythm = IdleRhythmScheduler::new(Instant::now());
         let mut hover_guard = HoverGreetingGuard::default();
         let mut music_planner = MusicDancePlanner::new();
+        let mut music_query: Option<std::thread::JoinHandle<Option<bool>>> = None;
+        let mut music_query_valid = false;
+        let mut next_visibility_check = Instant::now();
         let mut last_tick = Instant::now();
         let mut last_mem_sample = Instant::now();
         let mut last_claude_poll = Instant::now();
         let mut should_exit = false;
+        let mut stage: Option<Stage> = None;
+        let mut activity_seq = 0u64;
+        let mut last_display = controller.state.companion_display(activity_seq, false, false);
+        if let Some(b) = &bridge {
+            b.send(UiCommand::CompanionDisplay(last_display.clone()));
+        }
 
         let mut pending_effects = startup_effects;
 
@@ -397,21 +410,54 @@ mod native {
                         let _ = pref_store.save(p);
                     }
                     DesktopEffect::PlayPetAction(clip) => {
+                        if stage.take().is_some() {
+                            player.stop_active(Instant::now());
+                            pet_win.move_to(pet_pos);
+                        }
                         slide = None;
                         inertia = None;
                         player.play_action(&clip, None);
                     }
+                    DesktopEffect::PlayShow(show) => {
+                        if controller.state.important_bubble() || controller.state.waiting_count() > 0 {
+                            continue;
+                        }
+                        if controller.state.reduce_motion {
+                            controller.show_notice_bubble("已开启减少动态，暂不播放小剧场", 3_000);
+                            continue;
+                        }
+                        slide = None;
+                        inertia = None;
+                        let area = current_motion_area(pet_pos, pet_edge as i32);
+                        match Stage::start(show, area, pet_pos, &mut player,
+                            controller.state.preferences.always_on_top()) {
+                            Ok(s) if player.has_action() => stage = Some(s),
+                            _ => controller.show_notice_bubble("动作素材暂不可用", 3_000),
+                        }
+                    }
                     DesktopEffect::SyncPetVisual => {
                         let new_edge =
                             dip_to_px(controller.state.pet_size().logical_dip() as f32, dpi);
-                        pet_edge = new_edge;
+                        if pet_edge != new_edge {
+                            pet_edge = new_edge;
+                            pet_pos = current_motion_area(pet_pos, pet_edge as i32).clamp(pet_pos);
+                            slide = None;
+                            inertia = None;
+                            controller.dirty = true;
+                        }
                         pet_win.set_always_on_top(controller.state.preferences.always_on_top());
+                        let pack = controller.state.selected_character().pack_id();
+                        let changed_canvas = player.character() != pack || player.edge() != pet_edge;
                         player.set_expression(
-                            controller.state.selected_character().pack_id(),
+                            pack,
                             controller.state.active_pet_clip_name(),
                             pet_edge,
                         );
-                        if !player.has_clip_ready() {
+                        if !player.has_action() && stage.take().is_some() {
+                            pet_win.move_to(pet_pos);
+                            rest_until = Instant::now() + Duration::from_secs(3);
+                        }
+                        if changed_canvas && !player.has_clip_ready() {
                             let _ = pet_win.present_portrait_fallback(
                                 pet_pos,
                                 pet_edge,
@@ -515,34 +561,25 @@ mod native {
                         }
                     }
                     DesktopEffect::RequestCompanionSay => {
-                        let ch = match controller.state.selected_character() {
-                            CharacterThemeId::StarlightNeko => CompanionCharacter::Starlight,
-                            CharacterThemeId::MomoMonkey => CompanionCharacter::Monkey,
-                            CharacterThemeId::TaroDragon => CompanionCharacter::Dragon,
-                        };
                         if let Some(b) = bridge.as_ref() {
-                            b.send(UiCommand::RequestCompanionSay { character: ch });
+                            b.send(UiCommand::RequestCompanionSay { character: controller.state.companion_character() });
+                        } else {
+                            controller.show_notice_bubble("陪伴服务未连接", 3_000);
                         }
                     }
-                    DesktopEffect::SnoozeCompanion2h => {
-                        if let Some(b) = bridge.as_ref() {
-                            b.send(UiCommand::SnoozeCompanion2h);
-                        }
-                    }
+                    DesktopEffect::SetMurmurEnabled(enabled) =>
+                        save_companion_setting(&bridge, &mut controller, UiCommand::SetMurmurEnabled(enabled)),
+                    DesktopEffect::SnoozeCompanion2h =>
+                        save_companion_setting(&bridge, &mut controller, UiCommand::SnoozeCompanion2h),
                     DesktopEffect::UpdateRoutine {
                         version,
                         frequency,
                         hourly,
                         break_minutes,
                     } => {
-                        if let Some(b) = bridge.as_ref() {
-                            b.send(UiCommand::UpdateRoutine {
-                                version,
-                                frequency,
-                                hourly,
-                                break_minutes,
-                            });
-                        }
+                        save_companion_setting(&bridge, &mut controller, UiCommand::UpdateRoutine {
+                            version, frequency, hourly, break_minutes,
+                        });
                     }
                     DesktopEffect::FetchUsageOverview { force_refresh } => {
                         if let Some(b) = bridge.as_ref() {
@@ -676,6 +713,15 @@ mod native {
 
             let now = Instant::now();
             let now_ms = now_utc_ms();
+            if now >= next_visibility_check {
+                next_visibility_check = now + Duration::from_secs(1);
+                controller.state.pet_visible = pet_win.is_visible();
+                let center = PixelPoint {
+                    x: pet_pos.x + pet_edge as i32 / 2,
+                    y: pet_pos.y + pet_edge as i32 / 2,
+                };
+                controller.state.pet_fullscreen_paused = fullscreen_or_presenting(center);
+            }
 
             // 消费全局快捷键事件
             while hotkey_rx.try_recv().is_ok() {
@@ -720,6 +766,7 @@ mod native {
             }
 
             // 消费后台异步桥事件
+            let mut candidate = None;
             if let Some(b) = bridge.as_ref() {
                 while let Some(ev) = b.try_recv() {
                     match ev {
@@ -727,13 +774,20 @@ mod native {
                             runtime_connected,
                             ws_connected,
                         } => {
+                            // 前一连接尚未展示的候选不能用新租约显示或回执。
+                            candidate = None;
                             controller.on_runtime_connection_changed(runtime_connected, ws_connected);
+                            if !ws_connected {
+                                pending_effects.push(DesktopEffect::SyncPetVisual);
+                            }
                         }
                         BackendEvent::FullSnapshot(snap) => {
-                            controller.on_full_snapshot(snap, now_ms);
+                            pending_effects.extend(controller.on_full_snapshot(snap, now_ms));
+                            pending_effects.push(DesktopEffect::SyncPetVisual);
                         }
                         BackendEvent::SessionsSnapshot(snap) => {
                             pending_effects.extend(controller.on_sessions_snapshot(snap, now_ms));
+                            pending_effects.push(DesktopEffect::SyncPetVisual);
                         }
                         BackendEvent::WsEvent(typed) => {
                             pending_effects.extend(controller.on_ws_event(typed, now_ms));
@@ -800,8 +854,18 @@ mod native {
                             pending_effects
                                 .extend(controller.on_focus_outcome(&selection_id, outcome, now_ms));
                         }
-                        BackendEvent::CompanionSayReply(text) => {
-                            controller.on_companion_say_reply(text);
+                        BackendEvent::CompanionUtterance(line) => {
+                            if let Some(old) = candidate.replace(line) {
+                                b.send(UiCommand::CompanionAck { utterance_id: old.utterance_id, displayed: false });
+                            }
+                        }
+                        BackendEvent::CompanionPreferences(prefs) => {
+                            controller.state.murmur_enabled = prefs.murmur_enabled;
+                            controller.state.murmur_snoozed_until_ms = prefs.murmur_snoozed_until;
+                            controller.dirty = true;
+                        }
+                        BackendEvent::CompanionNotice(text) => {
+                            controller.show_notice_bubble(text, 3_000);
                         }
                         BackendEvent::RuntimeShutdownComplete(_) => {
                             should_exit = true;
@@ -817,6 +881,12 @@ mod native {
                         slide = None;
                         inertia = None;
                         player.stop_active(now);
+                        if stage.take().is_some() {
+                            pet_win.move_to(pet_pos);
+                            rest_until = now + Duration::from_secs(3);
+                            controller.dirty = true;
+                            continue;
+                        }
                         pet_win.set_capture(true);
                         drag = Some(DragTracker::start(
                             pet_pos,
@@ -887,18 +957,14 @@ mod native {
                         pending_effects.push(DesktopEffect::SyncPetVisual);
                         controller.dirty = true;
                     }
-                    PetWindowEvent::ThemeOrMotionChanged { wparam, lparam } => {
-                        // SAFETY: 仅传入来自 Win32 `WM_SETTINGCHANGE` 的原始参数。
-                        let theme_changed = unsafe { is_theme_setting_change_lparam(lparam) };
-                        let motion_changed =
-                            unsafe { is_motion_setting_change_lparam(wparam, lparam) };
-                        if theme_changed {
-                            controller.on_system_theme_changed(detect_windows_theme());
-                        }
-                        if motion_changed {
-                            let rm = is_reduce_motion_enabled();
-                            controller.on_reduce_motion_changed(rm);
-                            player.set_reduced_motion(rm);
+                    PetWindowEvent::ThemeOrMotionChanged => {
+                        controller.on_system_theme_changed(detect_windows_theme());
+                        let rm = is_reduce_motion_enabled();
+                        controller.on_reduce_motion_changed(rm);
+                        player.set_reduced_motion(rm);
+                        if rm {
+                            slide = None;
+                            inertia = None;
                         }
                     }
                     PetWindowEvent::PowerBroadcast { wparam } => {
@@ -961,6 +1027,35 @@ mod native {
             let dt_ms = dt.as_millis() as u64;
             pending_effects.extend(controller.tick(dt_ms, now_ms));
 
+            // 优先处理同一批到达的提醒、待答、拖拽和换装，再判断轻陪伴能否真正显示。
+            if stage.is_some() && (controller.state.reduce_motion || controller.state.important_bubble()
+                || controller.state.waiting_count() > 0 || controller.state.arc_dock_open
+                || controller.state.active_flyout.is_some() || !controller.state.pet_visible)
+            {
+                stage = None;
+                player.stop_active(now);
+                pet_win.move_to(pet_pos);
+                rest_until = now + Duration::from_secs(3);
+            }
+            let mut offered_id = None;
+            if let Some(b) = &bridge {
+                let playing = stage.is_some() || player.has_action() || slide.is_some() || inertia.is_some()
+                    || pending_effects.iter().any(|effect|
+                        matches!(effect, DesktopEffect::PlayPetAction(_) | DesktopEffect::PlayShow(_)));
+                let mut display = controller.state.companion_display(activity_seq, drag.is_some(), playing);
+                if display != last_display {
+                    if drag.is_some() || controller.state.active_flyout.is_some() || controller.state.arc_dock_open {
+                        activity_seq = activity_seq.saturating_add(1);
+                        display.activity_seq = activity_seq;
+                    }
+                    last_display = display;
+                    b.send(UiCommand::CompanionDisplay(last_display.clone()));
+                }
+                if let Some(line) = &candidate {
+                    offered_id = controller.offer_companion(line, now_ms, &last_display);
+                }
+            }
+
             if controller.state.arc_dock_open && controller.state.arc_dock_motion.is_active() {
                 controller
                     .state
@@ -969,6 +1064,27 @@ mod native {
                 controller.dirty = true;
             }
 
+            // 已开始的位移也必须在来任务、打开菜单或进入全屏时立即让位。
+            let synced = controller.state.runtime_connected && controller.state.ws_connected
+                && controller.state.sessions_synced;
+            let popup_open = controller.state.arc_dock_open
+                || controller.state.active_flyout.is_some()
+                || controller.state.active_bubble.is_some();
+            let is_idle_state = controller.state.active_pet_clip_name() == "idle";
+            let can_travel = can_auto_move(
+                controller.state.motion_mode(), synced, is_idle_state, controller.state.dnd_enabled,
+                controller.state.reduce_motion, controller.state.pet_fullscreen_paused,
+                popup_open, drag.is_some(), controller.state.pet_visible,
+            );
+            if !can_travel {
+                slide = None;
+                player.cancel_travel(now);
+            }
+            if popup_open || controller.state.pet_fullscreen_paused || !controller.state.pet_visible
+                || controller.state.reduce_motion || !is_idle_state
+            {
+                inertia = None;
+            }
             // 桌宠物理推进
             if let Some(s) = slide.as_mut() {
                 let (next_p, done) = s.step(dt);
@@ -993,27 +1109,13 @@ mod native {
                 pet_win.move_to(pet_pos);
             }
 
-            let is_idle_state = controller.state.active_pet_clip_name() == "idle";
-            let popup_open = controller.state.arc_dock_open
-                || controller.state.active_flyout.is_some()
-                || controller.state.active_bubble.is_some();
-
             // 自由漫游/巡逻/探头/栖息调度
-            if drag.is_none()
+            if can_travel
+                && stage.is_none()
+                && !player.has_action()
                 && slide.is_none()
                 && inertia.is_none()
                 && now >= rest_until
-                && can_auto_move(
-                    controller.state.motion_mode(),
-                    controller.state.runtime_connected,
-                    is_idle_state,
-                    controller.state.dnd_enabled,
-                    controller.state.reduce_motion,
-                    controller.state.pet_fullscreen_paused,
-                    popup_open,
-                    false,
-                    controller.state.pet_visible,
-                )
             {
                 let cursor = current_cursor_point();
                 let center = PetPoint {
@@ -1058,7 +1160,12 @@ mod native {
             }
 
             // 悬停 650ms 问候 + 三角色空闲节律 + SMTC 音乐起舞
-            let idle_eligible = is_idle_state
+            let idle_eligible = synced && is_idle_state
+                && inertia.is_none() && slide.is_none()
+                && stage.is_none()
+                && !player.has_action()
+                && controller.state.pet_visible
+                && !controller.state.pet_fullscreen_paused
                 && !controller.state.dnd_enabled
                 && !controller.state.reduce_motion
                 && !popup_open
@@ -1077,22 +1184,30 @@ mod native {
                 now,
                 controller.state.selected_character().pack_id(),
                 local_hour,
-                idle_eligible,
+                idle_eligible && !player.has_action(),
             ) {
                 player.play_action(clip, None);
             }
-            if music_planner.should_poll(
-                now,
-                controller.state.preferences.music_dance(),
-                idle_eligible && controller.state.runtime_connected,
-            ) {
-                music_planner.record_poll_started(now);
-                match is_music_playing() {
-                    Ok(true) => {
+            // SMTC 的 RequestAsync().join() 可能阻塞；最多保留一次只读查询，不阻塞窗口消息。
+            let music_enabled = controller.state.preferences.music_dance();
+            let music_idle = idle_eligible && !player.has_action();
+            // 调用期间有过任意一次让位，即使此刻已经恢复空闲也丢弃旧结果。
+            music_query_valid &= music_enabled && music_idle;
+            if music_query.as_ref().is_some_and(|q| q.is_finished()) {
+                match music_query.take().and_then(|q| q.join().ok()).flatten() {
+                    Some(true) if music_query_valid => {
                         player.play_action(music_planner.next_dance_clip(), None);
                     }
-                    Ok(false) => {}
-                    Err(_) => music_planner.record_error_backoff(now),
+                    Some(_) => {}
+                    None => music_planner.record_error_backoff(now),
+                }
+            } else if music_query.is_none() && music_planner.should_poll(now, music_enabled, music_idle) {
+                music_planner.record_poll_started(now);
+                music_query_valid = true;
+                music_query = std::thread::Builder::new().name("maneki-smtc".into())
+                    .spawn(|| is_music_playing().ok()).ok();
+                if music_query.is_none() {
+                    music_planner.record_error_backoff(now);
                 }
             }
 
@@ -1115,9 +1230,45 @@ mod native {
             }
 
             // 推进桌宠动作帧提交
-            let _ = player.update(now);
-            if let Some((clip, frame)) = player.next_frame_to_paint(now) {
-                let _ = pet_win.present_clip(pet_pos, pet_edge, clip, frame);
+            let had_action = player.has_action();
+            if player.update(now) && !player.has_clip_ready() {
+                let _ = pet_win.present_portrait_fallback(
+                    pet_pos, pet_edge, controller.state.selected_character(), &portraits,
+                );
+            }
+            if stage.as_mut().is_some_and(|s| !s.advance(&mut player)) {
+                stage = None;
+                pet_win.move_to(pet_pos);
+                rest_until = now + Duration::from_secs(3);
+            }
+            // 先让连续表演排入下一段，最后一段结束的同一帧就可开始补齐基础循环。
+            if had_action && !player.has_action() {
+                release_heap_cache();
+                player.start_load(now);
+            }
+            if !player.has_action() && controller.state.active_preview_clip.is_none()
+                && controller.state.active_action_id.is_some()
+                && !pending_effects.iter().any(|e| matches!(e, DesktopEffect::PlayPetAction(_))) {
+                controller.state.active_action_id = None;
+                controller.dirty = true;
+            }
+            let mut displayed = false;
+            let mut frame_presented = false;
+            if stage.is_none() || player.active_action().is_some() {
+                if let Some((clip, frame)) = player.next_frame_to_paint(now) {
+                    let ready = clip.has_frame(frame);
+                    if let Some(s) = &mut stage {
+                        if s.paint(&mut pet_win, clip, frame).is_err() {
+                            stage = None;
+                            player.stop_active(now);
+                            pet_win.move_to(pet_pos);
+                        } else {
+                            frame_presented = ready;
+                        }
+                    } else {
+                        frame_presented = pet_win.present_clip(pet_pos, pet_edge, clip, frame).is_ok() && ready;
+                    }
+                }
             }
 
             // 按需重绘所有可见的 Tier 0 / 1 / 2 / 3 窗口（隐藏时立即释放 D2D 表面！）
@@ -1156,13 +1307,17 @@ mod native {
                         },
                         work_area,
                     );
-                    let _ = ambient_win.render_and_show(&render_ctx, &amb_scene, pos, dpi, None);
+                    if overlays.context().and_then(|ctx| {
+                        ambient_win.render_and_show(ctx, &amb_scene, pos, dpi, None)
+                    }).is_err() {
+                        ambient_win.hide_and_release();
+                    }
                 } else {
                     ambient_win.hide_and_release();
                 }
 
                 // Tier 1: Bubble
-                if let Some(bub_scene) = controller.state.build_bubble_scene() {
+                if let Some(mut bub_scene) = controller.state.build_bubble_scene() {
                     let (w_dip, h_dip) = bub_scene.logical_size();
                     let w_px = dip_to_px(w_dip, dpi) as i32;
                     let h_px = dip_to_px(h_dip, dpi) as i32;
@@ -1175,7 +1330,21 @@ mod native {
                         },
                         work_area,
                     );
-                    let _ = bubble_win.render_and_show(&render_ctx, &bub_scene, pos, dpi, None);
+                    // 屏幕两侧夹取后，气泡尖角仍尽量指向桌宠中心。
+                    if let maneki_render::widgets::UiView::Bubble(m) = &mut bub_scene.view {
+                        let padding = dip_to_px(bub_scene.outer_shadow_padding, dpi) as i32;
+                        m.tail_ratio = (pet_rect.x + pet_rect.width / 2 - pos.x - padding) as f32
+                            / (w_px - 2 * padding).max(1) as f32;
+                    }
+                    let shown = overlays.context().and_then(|ctx| {
+                        bubble_win.render_and_show(ctx, &bub_scene, pos, dpi, Some(&portraits))
+                    }).is_ok();
+                    displayed = shown && offered_id.is_some()
+                        && offered_id == controller.state.active_bubble.as_ref().map(|b| b.id);
+                    if !shown {
+                        bubble_win.hide_and_release();
+                        controller.state.active_bubble = None;
+                    }
                 } else {
                     bubble_win.hide_and_release();
                 }
@@ -1195,7 +1364,12 @@ mod native {
                         },
                         work_area,
                     );
-                    let _ = dock_win.render_and_show(&render_ctx, &dock_scene, pos, dpi, None);
+                    if overlays.context().and_then(|ctx| {
+                        dock_win.render_and_show(ctx, &dock_scene, pos, dpi, None)
+                    }).is_err() {
+                        dock_win.hide_and_release();
+                        controller.state.arc_dock_open = false;
+                    }
                 } else {
                     dock_win.hide_and_release();
                 }
@@ -1227,36 +1401,73 @@ mod native {
                         } else {
                             None
                         };
-                    let _ = flyout_win.render_and_show(
-                        &render_ctx,
-                        &fly_scene,
-                        pos,
-                        dpi,
-                        Some(&portraits),
-                        edit_binding,
-                    );
+                    if overlays.context().and_then(|ctx| {
+                        flyout_win.render_and_show(ctx, &fly_scene, pos, dpi, Some(&portraits), edit_binding)
+                    }).is_err() {
+                        flyout_win.close_and_release();
+                        pending_effects.extend(controller.close_flyout());
+                        controller.show_notice_bubble("面板暂时无法显示，请重新打开", 3_000);
+                    }
                 } else {
                     flyout_win.close_and_release();
                 }
             }
 
-            // 按需阻塞等待（空闲且减少动态时几乎零唤醒，播放中按 30fps / 60fps 步进）
-            let wait_ms = if player.active_leg().is_some()
+            if let (Some(b), Some(line)) = (&bridge, candidate) {
+                b.send(UiCommand::CompanionAck { utterance_id: line.utterance_id, displayed });
+                if displayed && !controller.state.reduce_motion && !controller.state.has_busy_or_waiting()
+                    && !player.has_action() {
+                    if let Some(action @ ("wave" | "stretch")) = line.action_id.as_deref() {
+                        player.play_action(action, None);
+                    }
+                }
+            }
+
+            let overlay_visible = ambient_win.is_visible() || bubble_win.is_visible()
+                || dock_win.is_visible() || flyout_win.is_visible();
+            let playing = player.has_action() || player.is_loading();
+            let release = overlay_visible && overlays.can_release(now);
+            if release {
+                // 只释放绘图资源。保留窗口、命中区、原生按钮、IME 输入与键盘焦点。
+                ambient_win.release_surface();
+                bubble_win.release_surface();
+                dock_win.release_surface();
+                flyout_win.release_surface();
+            }
+            overlays.after_paint(overlay_visible && !release, playing);
+            if paths.mode == RunMode::Trial {
+                use crate::pet_window::TrialPhase;
+                let phase = if !playing && !player.has_clip_ready() {
+                    TrialPhase::Fallback
+                } else if overlay_visible {
+                    TrialPhase::Overlay
+                } else if playing || slide.is_some() || inertia.is_some() || drag.is_some() {
+                    TrialPhase::Action
+                } else if synced && is_idle_state && controller.state.pet_visible
+                    && !controller.state.pet_fullscreen_paused && !controller.state.reduce_motion {
+                    TrialPhase::Idle
+                } else {
+                    TrialPhase::Other
+                };
+                pet_win.mark_trial_scene(
+                    controller.state.selected_character(), pet_edge, phase, frame_presented,
+                );
+            }
+
+            // 按下一源帧的绝对时刻唤醒。渲染、窗口消息或堆回收用掉的时间不重复计入等待。
+            if !pending_effects.is_empty() {
+                continue;
+            }
+            let moving = player.active_leg().is_some()
                 || slide.is_some()
                 || inertia.is_some()
-                || (controller.state.arc_dock_open && controller.state.arc_dock_motion.is_active())
-            {
-                16
-            } else if player.has_clip_ready() && !controller.state.reduce_motion {
-                33
-            } else if controller.state.active_bubble.is_some() {
-                100
-            } else {
-                250
-            };
-            unsafe {
-                let _ = MsgWaitForMultipleObjects(None, false, wait_ms, QS_ALLINPUT);
-            }
+                || (controller.state.arc_dock_open && controller.state.arc_dock_motion.is_active());
+            frame_wait.wait(
+                player.next_frame_deadline(now),
+                player.is_loading(),
+                moving,
+                controller.state.active_bubble.is_some(),
+            );
         }
 
         // 清理全部浮层与桥线程（绝不停止后台 Runtime，除非用户通过「退出助理」已发关机指令）
@@ -1302,17 +1513,18 @@ mod native {
                 }
                 SurfaceEvent::PointerLeave => {
                     if is_bubble {
-                        controller.set_bubble_reading_paused(false);
+                        controller.set_bubble_reading_paused(focused_hit(win.last_output(), controller).is_some());
                     }
                     if controller.state.interaction.hovered_id.take().is_some() {
                         controller.dirty = true;
                     }
                 }
                 SurfaceEvent::Click(pt) => {
-                    if let Some(hit) = win.last_output().hit_test(pt) {
-                        let act = hit.action.clone();
-                        effects.extend(controller.handle_hit_action(act, now_ms));
-                    }
+                    handle_control(win.last_output().hit_test(pt), true, is_bubble, controller, effects, now_ms);
+                }
+                SurfaceEvent::NativeControl { hwnd, invoke } => {
+                    let hit = win.buttons.resolve(hwnd, win.last_output());
+                    handle_control(hit, invoke, is_bubble, controller, effects, now_ms);
                 }
                 SurfaceEvent::KeyDigit(d) if is_arc_dock => {
                     let act = match d {
@@ -1334,12 +1546,13 @@ mod native {
                     advance_keyboard_focus(win.last_output(), controller, delta < 0);
                 }
                 SurfaceEvent::KeyActivate => {
-                    activate_keyboard_focus(win.last_output(), controller, effects, now_ms);
+                    let hit = focused_hit(win.last_output(), controller);
+                    handle_control(hit, true, is_bubble, controller, effects, now_ms);
                 }
                 SurfaceEvent::KeyEscape => {
                     effects.extend(controller.on_escape());
                 }
-                SurfaceEvent::LightDismiss if is_arc_dock => {
+                SurfaceEvent::LightDismiss if is_arc_dock && controller.state.arc_dock_open => {
                     debounce.record_light_dismiss();
                     controller.state.arc_dock_open = false;
                     controller.dirty = true;
@@ -1371,10 +1584,11 @@ mod native {
                     }
                 }
                 SurfaceEvent::Click(pt) => {
-                    if let Some(hit) = win.last_output().hit_test(pt) {
-                        let act = hit.action.clone();
-                        effects.extend(controller.handle_hit_action(act, now_ms));
-                    }
+                    handle_control(win.last_output().hit_test(pt), true, false, controller, effects, now_ms);
+                }
+                SurfaceEvent::NativeControl { hwnd, invoke } => {
+                    let hit = win.buttons.resolve(hwnd, win.last_output());
+                    handle_control(hit, invoke, false, controller, effects, now_ms);
                 }
                 SurfaceEvent::Wheel { delta_dip } => {
                     let max_scroll = (win.last_output().scroll_content_height - 260.0).max(0.0);
@@ -1398,13 +1612,18 @@ mod native {
                     }
                 }
                 SurfaceEvent::KeyTab { shift } => {
-                    advance_keyboard_focus(win.last_output(), controller, shift);
+                    controller.state.interaction.keyboard_focused_id =
+                        win.cycle_focus(controller.state.interaction.keyboard_focused_id.as_deref(), shift);
+                    controller.dirty = true;
                 }
                 SurfaceEvent::KeyArrow { delta } => {
-                    advance_keyboard_focus(win.last_output(), controller, delta < 0);
+                    controller.state.interaction.keyboard_focused_id =
+                        win.cycle_focus(controller.state.interaction.keyboard_focused_id.as_deref(), delta < 0);
+                    controller.dirty = true;
                 }
                 SurfaceEvent::KeyActivate => {
-                    activate_keyboard_focus(win.last_output(), controller, effects, now_ms);
+                    let hit = focused_hit(win.last_output(), controller);
+                    handle_control(hit, true, false, controller, effects, now_ms);
                 }
                 SurfaceEvent::KeyEscape => {
                     effects.extend(controller.on_escape());
@@ -1412,14 +1631,15 @@ mod native {
                 SurfaceEvent::EditChanged { edit_id, text } => {
                     controller.on_edit_text_changed(&edit_id, text);
                 }
+                SurfaceEvent::Repaint if win.is_visible() => controller.dirty = true,
                 SurfaceEvent::LightDismiss => {
-                    debounce.record_light_dismiss();
-                    // 初次引导卡允许用户点击桌面其它位置而不丢失步骤；常规浮窗失焦即轻关闭
-                    if controller.state.active_flyout != Some(ActiveFlyout::Welcome) {
+                    // 已隐藏面板的 WA_INACTIVE 可能在下次打开浮坞时才到达，不能关闭新浮层。
+                    if controller.state.active_flyout.is_some_and(|f| f != ActiveFlyout::Welcome) {
+                        debounce.record_light_dismiss();
                         effects.extend(controller.handle_hit_action(HitAction::Close, now_ms));
                     }
                 }
-                SurfaceEvent::KeyDigit(_) => {}
+                SurfaceEvent::KeyDigit(_) | SurfaceEvent::Repaint => {}
             }
         }
     }
@@ -1437,18 +1657,78 @@ mod native {
         controller.dirty = true;
     }
 
-    fn activate_keyboard_focus(
-        output: &UiRenderOutput,
+    fn focused_hit<'a>(output: &'a UiRenderOutput, controller: &DesktopController) -> Option<&'a HitTarget> {
+        let id = controller.state.interaction.keyboard_focused_id.as_deref()?;
+        output.hits.iter().find(|h| h.focusable && h.id == id)
+    }
+
+    fn handle_control(
+        hit: Option<&HitTarget>,
+        invoke: bool,
+        is_bubble: bool,
         controller: &mut DesktopController,
         effects: &mut Vec<DesktopEffect>,
         now_ms: i64,
     ) {
-        let Some(focused_id) = controller.state.interaction.keyboard_focused_id.as_deref() else {
-            return;
+        let Some(hit) = hit else { return };
+        if !invoke {
+            if is_bubble {
+                controller.set_bubble_reading_paused(true);
+            }
+            if controller.state.interaction.keyboard_focused_id.as_ref() != Some(&hit.id) {
+                controller.state.interaction.keyboard_focused_id = Some(hit.id.clone());
+                controller.dirty = true;
+            }
+        } else if is_bubble && hit.action == HitAction::Close {
+            controller.state.active_bubble = None;
+            controller.dirty = true;
+        } else {
+            effects.extend(controller.handle_hit_action(hit.action.clone(), now_ms));
+        }
+    }
+
+    fn save_companion_setting(
+        bridge: &Option<RuntimeBridge>, controller: &mut DesktopController, command: UiCommand,
+    ) {
+        if let Some(b) = bridge {
+            b.send(command);
+        } else {
+            controller.show_notice_bubble("陪伴服务未连接，设置未保存", 3_000);
+        }
+    }
+
+    fn fullscreen_or_presenting(center: PixelPoint) -> bool {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::Graphics::Gdi::ClientToScreen;
+        use windows::Win32::UI::Shell::{
+            SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
         };
-        if let Some(hit) = output.hits.iter().find(|h| h.id == focused_id) {
-            let act = hit.action.clone();
-            effects.extend(controller.handle_hit_action(act, now_ms));
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetClientRect, GetDesktopWindow, GetForegroundWindow, GetShellWindow, IsWindowVisible,
+        };
+        // SAFETY: 只读取枚举与前台窗口的几何边界，不获取程序名、标题或屏幕内容。
+        unsafe {
+            match SHQueryUserNotificationState() {
+                Ok(QUNS_PRESENTATION_MODE | QUNS_RUNNING_D3D_FULL_SCREEN) => return true,
+                // 非活动桌面也可能返回 BUSY。只有前台客户区实际覆盖当前屏幕才暂停。
+                Ok(QUNS_BUSY) => {}
+                _ => return false,
+            }
+            let foreground = GetForegroundWindow();
+            let mut rect = RECT::default();
+            let mut origin = POINT::default();
+            if foreground.is_invalid() || foreground == GetDesktopWindow() || foreground == GetShellWindow()
+                || !IsWindowVisible(foreground).as_bool() || GetClientRect(foreground, &mut rect).is_err()
+                || !ClientToScreen(foreground, &mut origin).as_bool()
+            {
+                return false;
+            }
+            monitor_at_point(center).is_ok_and(|m| {
+                let screen = m.monitor_rect;
+                origin.x <= screen.x && origin.y <= screen.y
+                    && origin.x + rect.right >= screen.x + screen.width
+                    && origin.y + rect.bottom >= screen.y + screen.height
+            })
         }
     }
 

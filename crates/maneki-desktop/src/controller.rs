@@ -10,7 +10,8 @@
 use maneki_cli::setup::HostDoctorInspection;
 use maneki_core::routine::{AppearanceMode, DesktopMotionMode, RoutineFrequency, RoutineView};
 use maneki_core::{
-    move_usage_provider, sanitize_plain_text, AgentUsageReason, AuditEvent, HostRegistry,
+    move_usage_provider, sanitize_plain_text, AgentUsageReason, AuditEvent, CompanionCharacter,
+    CompanionMode, CompanionUtterance, HostRegistry,
     ObservationHost, ObservationPhase, SessionBoardRow, SessionObservationSource,
     UsageProviderConfigSummary, UsageProviderId, UsageRegion, USAGE_PROVIDERS,
 };
@@ -42,6 +43,7 @@ pub enum DesktopEffect {
     SavePreferences(NativePreferences),
     /// 播放桌宠单次动作（如 `"wave"`, `"click-response"`, `"dance"`）。
     PlayPetAction(String),
+    PlayShow(maneki_render::widgets::StageShow),
     /// 更新桌宠窗口基础状态 / 角色 / 尺寸 / 置顶。
     SyncPetVisual,
     /// 将桌宠恢复到显示器工作区可见位置并显示。
@@ -97,6 +99,7 @@ pub enum DesktopEffect {
     SetDnd(bool),
     /// 触发一次主动轻陪伴「来一句」（`POST /v1/assistant/companion/say`）。
     RequestCompanionSay,
+    SetMurmurEnabled(bool),
     /// 静默自动轻陪伴 2 小时（`POST /v1/assistant/mutations` `companion.snooze`）。
     SnoozeCompanion2h,
     /// 更新日常陪伴配置（`PUT /v1/assistant/routine`）。
@@ -151,8 +154,6 @@ pub struct DesktopController {
     pub state: DesktopAppState,
     /// 等待切窗复核结果的目标请求。
     pending_focus: Option<PendingFocusTarget>,
-    /// 记录最近一次由本客户端发起的测试招手目标与耗时（用于收到 WS `observations.test_ping` 关联）。
-    pending_test_ping_host: Option<(String, bool)>,
     /// 内部状态变更标记（供 Win32 渲染层决定是否重绘）。
     pub dirty: bool,
 }
@@ -177,7 +178,6 @@ impl DesktopController {
         Self {
             state,
             pending_focus: None,
-            pending_test_ping_host: None,
             dirty: true,
         }
     }
@@ -190,10 +190,8 @@ impl DesktopController {
         open_menu_on_launch: bool,
         now_ms: i64,
     ) -> Vec<DesktopEffect> {
-        let mut effects = vec![
-            DesktopEffect::FetchFullSnapshot,
-            DesktopEffect::RefreshConnections,
-        ];
+        // 桥在每次 WS 建连后主动读取第一份完整快照。
+        let effects = vec![DesktopEffect::RefreshConnections];
 
         if let Some(msg) = migration_welcome_msg {
             self.show_bubble(
@@ -208,7 +206,6 @@ impl DesktopController {
             );
         } else if open_progress_on_launch {
             self.open_flyout(ActiveFlyout::Progress);
-            effects.push(DesktopEffect::FetchSessionsSnapshot);
         } else if open_menu_on_launch {
             self.open_arc_dock();
         } else if self.state.should_show_welcome_onboarding() {
@@ -226,14 +223,19 @@ impl DesktopController {
     pub fn tick(&mut self, dt_ms: u64, now_ms: i64) -> Vec<DesktopEffect> {
         let mut effects = Vec::new();
 
-        if let Some(until) = self.state.preview_until_ms {
-            if now_ms >= until {
-                self.state.preview_until_ms = None;
-                self.state.active_preview_clip = None;
-                self.state.active_action_id = None;
-                self.dirty = true;
-                effects.push(DesktopEffect::SyncPetVisual);
-            }
+        if self.state.active_bubble.as_ref().is_some_and(|b| {
+            matches!(b.context, BubbleContext::AutomaticCompanion)
+                && (!self.allow_automatic_companion(now_ms) || self.state.has_busy_or_waiting()
+                    || self.state.active_pet_clip_name() != "idle")
+        }) {
+            self.state.active_bubble = None;
+            self.dirty = true;
+        }
+
+        if self.state.preview_until_ms.is_some_and(|until| now_ms >= until
+            || self.state.active_flyout != Some(ActiveFlyout::Settings)) && self.cancel_preview()
+        {
+            effects.push(DesktopEffect::SyncPetVisual);
         }
 
         if let Some(bubble) = self.state.active_bubble.as_mut() {
@@ -242,14 +244,16 @@ impl DesktopController {
                 if bubble.is_expired() {
                     self.state.active_bubble = None;
                     self.dirty = true;
-                    // 若还有排队的待答且当前空闲，弹出下一条
-                    self.try_dequeue_next_waiting(&mut effects);
                 } else {
                     self.dirty = true;
                 }
             }
         }
 
+        // 面板关闭、全屏退出、提醒结束后均可继续展示下一条有效待答。
+        if !self.state.queued_waitings.is_empty() {
+            self.try_dequeue_next_waiting(&mut effects);
+        }
         if self
             .state
             .copied_session_id
@@ -304,7 +308,7 @@ impl DesktopController {
         } else {
             self.open_arc_dock();
         }
-        Vec::new()
+        self.cancel_preview().then_some(DesktopEffect::SyncPetVisual).into_iter().collect()
     }
 
     /// 全局快捷键 `Ctrl+Alt+M` / `Ctrl+Alt+Shift+M` 触发（§4.2 严格优先级）。
@@ -486,7 +490,7 @@ impl DesktopController {
                 vec![DesktopEffect::FetchUsageOverview { force_refresh: false }]
             }
             HitAction::TriggerCompanionSay => {
-                self.state.arc_dock_open = false;
+                self.close_popups();
                 vec![DesktopEffect::RequestCompanionSay]
             }
             HitAction::ToggleDnd => {
@@ -643,7 +647,7 @@ impl DesktopController {
             // ---------------- Tier 3 Progress ----------------
             HitAction::ProgressSetGrouping(mode) => {
                 self.state.progress_group_mode = mode;
-                self.state.rebuild_session_board(now_ms);
+                self.state.regroup_session_board();
                 Vec::new()
             }
             HitAction::ProgressRefresh => vec![DesktopEffect::FetchSessionsSnapshot],
@@ -932,17 +936,20 @@ impl DesktopController {
                 self.state.open_host_detail_id = None;
                 self.state.pending_revoke_client_id = None;
                 // 离开形象动作页自动取消 3 秒状态预览
-                if tab != SettingsTab::Character && self.state.active_preview_clip.take().is_some() {
-                    self.state.preview_until_ms = None;
-                    self.state.active_action_id = None;
+                if tab != SettingsTab::Character {
+                    self.cancel_preview();
                 }
-                match tab {
+                let mut effects = match tab {
                     SettingsTab::Connections => vec![DesktopEffect::RefreshConnections],
                     SettingsTab::Diagnostics => vec![DesktopEffect::RefreshDiagnostics {
                         filter: self.state.audit_filter,
                     }],
                     _ => Vec::new(),
+                };
+                if tab != SettingsTab::Character {
+                    effects.push(DesktopEffect::SyncPetVisual);
                 }
+                effects
             }
             HitAction::SettingsCycleAppearance => {
                 let next = match self.state.appearance_mode() {
@@ -961,11 +968,19 @@ impl DesktopController {
                 Vec::new()
             }
             HitAction::SettingsSelectCharacter(char_id) => {
-                self.select_character(char_id, false)
+                self.select_character(char_id, true)
             }
             HitAction::SettingsSelectActionCategory(cat) => {
                 self.state.action_category = cat;
-                Vec::new()
+                self.cancel_preview().then_some(DesktopEffect::SyncPetVisual).into_iter().collect()
+            }
+            HitAction::SettingsPlayShow(show) => {
+                let mut effects = self.close_flyout();
+                self.state.active_action_id = None;
+                if !self.state.important_bubble() && self.state.waiting_count() == 0 {
+                    effects.push(DesktopEffect::PlayShow(show));
+                }
+                effects
             }
             HitAction::SettingsPlayAction(action_id) => {
                 self.state.active_action_id = Some(action_id.clone());
@@ -974,7 +989,9 @@ impl DesktopController {
                     self.state.preview_until_ms = Some(now_ms + 3_000);
                     vec![DesktopEffect::SyncPetVisual]
                 } else {
-                    vec![DesktopEffect::PlayPetAction(action_id)]
+                    self.state.preview_until_ms = None;
+                    self.state.active_preview_clip = None;
+                    vec![DesktopEffect::SyncPetVisual, DesktopEffect::PlayPetAction(action_id)]
                 }
             }
             HitAction::SettingsToggleMusicDance => {
@@ -985,8 +1002,7 @@ impl DesktopController {
                 vec![DesktopEffect::SavePreferences(self.state.preferences.clone())]
             }
             HitAction::SettingsToggleMurmur => {
-                self.state.murmur_enabled = !self.state.murmur_enabled;
-                Vec::new()
+                vec![DesktopEffect::SetMurmurEnabled(!self.state.murmur_enabled)]
             }
             HitAction::SettingsSelectMurmurHours(hours) => {
                 let freq = match hours {
@@ -994,7 +1010,6 @@ impl DesktopController {
                     8 => RoutineFrequency::Quiet,
                     _ => RoutineFrequency::Normal,
                 };
-                self.state.routine.frequency = freq;
                 vec![DesktopEffect::UpdateRoutine {
                     version: self.state.routine.version,
                     frequency: Some(freq),
@@ -1003,12 +1018,10 @@ impl DesktopController {
                 }]
             }
             HitAction::SettingsSnoozeMurmur2h => {
-                self.state.murmur_snoozed_until_ms = Some(now_ms + 2 * 3600 * 1000);
                 vec![DesktopEffect::SnoozeCompanion2h]
             }
             HitAction::SettingsToggleHourlyChime => {
                 let next = !self.state.routine.hourly;
-                self.state.routine.hourly = next;
                 vec![DesktopEffect::UpdateRoutine {
                     version: self.state.routine.version,
                     frequency: None,
@@ -1017,7 +1030,6 @@ impl DesktopController {
                 }]
             }
             HitAction::SettingsSelectBreakMinutes(mins) => {
-                self.state.routine.break_minutes = mins;
                 vec![DesktopEffect::UpdateRoutine {
                     version: self.state.routine.version,
                     frequency: None,
@@ -1051,7 +1063,6 @@ impl DesktopController {
                 vec![DesktopEffect::UninstallWatchdogHost { host_id }]
             }
             HitAction::SettingsTestPingHost(host_id) => {
-                self.pending_test_ping_host = Some((host_id.clone(), false));
                 if let Some(conn) = self.state.connections.get_mut(&host_id) {
                     conn.test_ping_error = None;
                 }
@@ -1201,7 +1212,6 @@ impl DesktopController {
                     .find(|h| h.installed_ok || h.checked)
                     .map(|h| h.host_id.clone())
                     .unwrap_or_else(|| "codex".to_string());
-                self.pending_test_ping_host = Some((target_host.clone(), true));
                 vec![DesktopEffect::RunTestPing {
                     host_id: target_host,
                     from_welcome: true,
@@ -1222,26 +1232,51 @@ impl DesktopController {
     ) {
         self.state.runtime_connected = runtime_connected;
         self.state.ws_connected = ws_connected;
-        if !runtime_connected {
+        if !ws_connected || !runtime_connected {
             self.pending_focus = None;
+            self.state.sessions_synced = false;
+            self.state.expression_state = maneki_core::PetState::Idle;
+            self.state.queued_waitings.clear();
+            if self.state.active_bubble.as_ref().is_some_and(|b|
+                matches!(b.context, BubbleContext::Waiting { .. } | BubbleContext::AutomaticCompanion))
+            {
+                self.state.active_bubble = None;
+            }
+            for source in &mut self.state.observation_sources {
+                source.connected = false;
+            }
+            self.state.rebuild_session_board(0);
         }
         self.dirty = true;
     }
 
-    pub fn on_full_snapshot(&mut self, snap: AssistantSnapshotResponse, now_ms: i64) {
+    pub fn on_full_snapshot(&mut self, snap: AssistantSnapshotResponse, now_ms: i64) -> Vec<DesktopEffect> {
         self.state.runtime_connected = true;
         self.state.reminders = snap.reminders;
-        if let Some(sources) = snap.observations {
-            self.record_real_events_from_sources(&sources);
-            self.state.observation_sources = sources;
-            self.state.rebuild_session_board(now_ms);
-        }
         self.dirty = true;
+        self.on_sessions_snapshot(AssistantSessionsViewResponse {
+            observation_report: snap.observation_report,
+            observations: snap.observations,
+        }, now_ms)
     }
 
     pub fn on_sessions_snapshot(&mut self, snap: AssistantSessionsViewResponse, now_ms: i64) -> Vec<DesktopEffect> {
         self.state.runtime_connected = true;
-        let sources = snap.observations.unwrap_or_default();
+        let Some(sources) = snap.observations else {
+            self.state.sessions_synced = false;
+            return Vec::new();
+        };
+        self.state.sessions_synced = self.state.ws_connected;
+        // 不把定期刷新、心跳或排序变化误判为新任务。只在短暂预览期间检查会话与阶段。
+        if self.state.active_preview_clip.is_some() && sources.iter().filter(|s| s.connected).any(|source| {
+            let previous = self.state.observation_sources.iter().find(|s| s.connected
+                && s.client_id == source.client_id && s.source_id == source.source_id);
+            source.sessions.iter().any(|session| !session.phase.is_terminal()
+                && !previous.is_some_and(|s| s.sessions.iter().any(|old|
+                    old.session_id == session.session_id && old.phase == session.phase)))
+        }) {
+            self.cancel_preview();
+        }
         self.record_real_events_from_sources(&sources);
         self.state.observation_sources = sources;
         self.state.rebuild_session_board(now_ms);
@@ -1354,15 +1389,24 @@ impl DesktopController {
         self.dirty = true;
         match event {
             TypedWsEvent::ObservationsWaiting(payload) => {
-                self.handle_waiting_event(payload, now_ms)
+                self.state.sessions_synced = false;
+                let mut effects = self.handle_waiting_event(payload, now_ms);
+                if self.cancel_preview() {
+                    effects.insert(0, DesktopEffect::SyncPetVisual);
+                }
+                effects
             }
             TypedWsEvent::ObservationsWaitingCleared(payload) => {
+                self.state.sessions_synced = false;
                 self.handle_waiting_cleared(payload)
             }
             TypedWsEvent::ObservationsTestPing(payload) => {
                 self.handle_test_ping_ws_event(payload, now_ms)
             }
             TypedWsEvent::ExpressionState(st) => {
+                if st.state != self.state.expression_state {
+                    self.cancel_preview();
+                }
                 self.state.expression_state = st.state;
                 vec![DesktopEffect::SyncPetVisual]
             }
@@ -1383,17 +1427,21 @@ impl DesktopController {
                 }
                 vec![DesktopEffect::SyncPetVisual]
             }
-            TypedWsEvent::AssistantChanged(_) => vec![DesktopEffect::FetchFullSnapshot],
+            // 这些事件由桥先使在途响应失效并请求刷新，UI 不再重复发起相同的 GET。
+            TypedWsEvent::AssistantChanged(_) => Vec::new(),
             TypedWsEvent::AssistantObservationsChanged => {
-                vec![DesktopEffect::FetchSessionsSnapshot]
+                self.state.sessions_synced = false;
+                Vec::new()
             }
             TypedWsEvent::Unknown { kind, payload } => {
                 if kind == maneki_protocol::WS_EVENT_ASSISTANT_REMINDER {
                     let body = payload
-                        .get("text")
+                        .get("body")
+                        .or_else(|| payload.get("text"))
                         .or_else(|| payload.get("message"))
                         .and_then(|v| v.as_str())
                         .map(|s| sanitize_plain_text(s, 140))
+                        .filter(|s| !s.is_empty())
                         .unwrap_or_else(|| "有一条定时提醒到期啦".to_string());
                     self.show_bubble(
                         BubbleTone::Reminder,
@@ -1405,32 +1453,11 @@ impl DesktopController {
                         BubbleContext::Reminder,
                         10_000,
                     );
-                    return vec![
-                        DesktopEffect::PlayPetAction("wave".to_string()),
-                        DesktopEffect::FetchFullSnapshot,
-                    ];
-                }
-                if kind == maneki_protocol::WS_EVENT_ASSISTANT_COMPANION
-                    && !self.state.dnd_enabled
-                    && !self.state.has_busy_or_waiting()
-                {
-                    if let Some(text) = payload
-                        .get("text")
-                        .and_then(|v| v.as_str())
-                        .map(|s| sanitize_plain_text(s, 140))
-                        .filter(|s| !s.is_empty())
-                    {
-                        self.show_bubble(
-                            BubbleTone::Companion,
-                            self.state.selected_character().display_name(),
-                            text,
-                            None,
-                            None,
-                            None,
-                            BubbleContext::Companion,
-                            6_500,
-                        );
+                    let mut effects = vec![DesktopEffect::FetchFullSnapshot];
+                    if !self.state.reduce_motion && !self.state.dnd_enabled {
+                        effects.push(DesktopEffect::PlayPetAction("wave".to_string()));
                     }
+                    return effects;
                 }
                 Vec::new()
             }
@@ -1592,6 +1619,8 @@ impl DesktopController {
             Err(err) => {
                 let conn = self.state.connections.entry(host_id.to_string()).or_default();
                 conn.test_ping_error = Some(err.clone());
+                conn.test_ping_latency_ms = None;
+                conn.test_ping_verified_at_ms = None;
                 if from_welcome {
                     self.state.welcome_test_ping_verified = false;
                     self.state.welcome_test_ping_message = Some(format!("! 验证失败：{err}"));
@@ -1663,21 +1692,35 @@ impl DesktopController {
         }
     }
 
-    pub fn on_companion_say_reply(&mut self, text: String) {
-        let clean = sanitize_plain_text(&text, 160);
-        if !clean.is_empty() {
-            self.show_bubble(
-                BubbleTone::Companion,
-                self.state.selected_character().display_name(),
-                clean,
-                None,
-                None,
-                None,
-                BubbleContext::Companion,
-                6_500,
-            );
-            self.dirty = true;
+    fn allow_automatic_companion(&self, now_ms: i64) -> bool {
+        self.state.runtime_connected && self.state.ws_connected && self.state.sessions_synced && !self.state.dnd_enabled
+            && self.state.murmur_enabled && self.state.pet_visible && !self.state.pet_fullscreen_paused
+            && !self.state.murmur_snoozed_until_ms.is_some_and(|until| until > now_ms)
+    }
+
+    /// 桥校验租约，UI 在提交前复核角色、时效及消息优先级。返回气泡 ID 供首帧回执匹配。
+    pub fn offer_companion(&mut self, line: &CompanionUtterance, now_ms: i64,
+        display: &maneki_core::CompanionDisplayState) -> Option<u64> {
+        let expected = self.state.companion_character();
+        let automatic = line.mode == CompanionMode::Automatic;
+        let clean = sanitize_plain_text(&line.text, 160);
+        if !self.state.ws_connected || !display.visible || clean.is_empty() || now_ms >= line.expires_at
+            || self.state.important_bubble() || self.state.waiting_count() > 0
+            || !self.state.queued_waitings.is_empty()
+            || display.busy_reasons.contains(&maneki_core::CompanionBusyReason::Drag)
+            || line.character.is_some_and(|c| c != expected
+                && !(c == CompanionCharacter::Cat && expected == CompanionCharacter::Starlight))
+            || (automatic && (!self.allow_automatic_companion(now_ms) || !display.busy_reasons.is_empty()))
+        {
+            return None;
         }
+        self.show_bubble(
+            BubbleTone::Companion, self.state.selected_character().display_name(), clean,
+            None, None, None,
+            if automatic { BubbleContext::AutomaticCompanion } else { BubbleContext::Companion },
+            line.display_duration_ms.clamp(2_000, 15_000),
+        );
+        self.state.active_bubble.as_ref().map(|b| b.id)
     }
 
     // -----------------------------------------------------------------------
@@ -1701,15 +1744,23 @@ impl DesktopController {
         self.dirty = true;
     }
 
-    fn close_flyout(&mut self) -> Vec<DesktopEffect> {
+    fn cancel_preview(&mut self) -> bool {
+        if self.state.active_preview_clip.take().is_none() {
+            return false;
+        }
+        self.state.preview_until_ms = None;
+        self.state.active_action_id = None;
+        self.dirty = true;
+        true
+    }
+
+    pub(crate) fn close_flyout(&mut self) -> Vec<DesktopEffect> {
         self.state.active_flyout = None;
         // 收起时清除未提交的 API 密钥、选择与状态预览
         self.state.usage_drawer = None;
         self.state.pending_revoke_client_id = None;
         let mut effects = Vec::new();
-        if self.state.active_preview_clip.take().is_some() {
-            self.state.preview_until_ms = None;
-            self.state.active_action_id = None;
+        if self.cancel_preview() {
             effects.push(DesktopEffect::SyncPetVisual);
         }
         self.dirty = true;
@@ -1732,7 +1783,7 @@ impl DesktopController {
             .state
             .active_bubble
             .as_ref()
-            .is_some_and(|b| matches!(b.context, BubbleContext::Companion))
+            .is_some_and(|b| b.context.is_companion())
         {
             self.state.active_bubble = None;
         }
@@ -1740,7 +1791,7 @@ impl DesktopController {
             DesktopEffect::SavePreferences(self.state.preferences.clone()),
             DesktopEffect::SyncPetVisual,
         ];
-        if greeting_wave {
+        if greeting_wave && !self.state.reduce_motion {
             effects.push(DesktopEffect::PlayPetAction("wave".to_string()));
         }
         effects
@@ -1883,20 +1934,20 @@ impl DesktopController {
             .or_default()
             .last_real_event_at_ms = Some(now_ms);
 
-        // 勿扰 / 全屏 / 隐藏时静默排队，待可见再消费
-        if self.state.dnd_enabled || !self.state.pet_visible || self.state.pet_fullscreen_paused {
-            self.enqueue_waiting(payload);
-            return vec![DesktopEffect::FetchSessionsSnapshot];
+        if self.state.dnd_enabled {
+            return Vec::new();
         }
 
-        // 若已有浮出面板打开，排队并刷新快照
-        if self.state.active_flyout.is_some() {
+        if !self.state.pet_visible || self.state.pet_fullscreen_paused
+            || self.state.active_flyout.is_some() || self.state.arc_dock_open
+            || self.state.important_bubble()
+        {
             self.enqueue_waiting(payload);
-            return vec![DesktopEffect::FetchSessionsSnapshot];
+            return Vec::new();
         }
 
         self.present_waiting_bubble(payload);
-        let mut effects = vec![DesktopEffect::FetchSessionsSnapshot];
+        let mut effects = Vec::new();
         if !self.state.reduce_motion {
             effects.push(DesktopEffect::PlayPetAction("wave".to_string()));
         }
@@ -1910,7 +1961,7 @@ impl DesktopController {
         let cleared_active = self.state.active_bubble.as_ref().is_some_and(|b| {
             matches!(&b.context, BubbleContext::Waiting { waiting_id, .. } if waiting_id == &payload.waiting_id)
         });
-        let mut effects = vec![DesktopEffect::FetchSessionsSnapshot];
+        let mut effects = Vec::new();
         if cleared_active {
             self.state.active_bubble = None;
             self.try_dequeue_next_waiting(&mut effects);
@@ -1924,24 +1975,26 @@ impl DesktopController {
         now_ms: i64,
     ) -> Vec<DesktopEffect> {
         let host_id = payload.host.as_str().to_string();
-        let conn = self.state.connections.entry(host_id.clone()).or_default();
-        conn.test_ping_verified_at_ms = Some(now_ms);
+        let conn = self.state.connections.entry(host_id).or_default();
+        // WS 只有服务端接收时间。本次 CLI 结果可能先到，后到的同次回执应保留实测值。
+        if conn.test_ping_verified_at_ms < Some(payload.received_at) {
+            conn.test_ping_latency_ms = None;
+            conn.test_ping_verified_at_ms = Some(payload.received_at);
+        }
         conn.test_ping_error = None;
-        let latency = conn.test_ping_latency_ms.unwrap_or(15);
-
-        let is_welcome = self.state.active_flyout == Some(ActiveFlyout::Welcome)
-            || self
-                .pending_test_ping_host
-                .as_ref()
-                .is_some_and(|(h, w)| h == &host_id && *w);
+        let is_welcome = self.state.active_flyout == Some(ActiveFlyout::Welcome);
         if is_welcome {
             self.state.welcome_test_ping_verified = true;
-            self.state.welcome_test_ping_message =
-                Some(format!("✓ 验证通过 · 本机延迟 {latency} ms"));
+            self.state.welcome_test_ping_message = Some(match conn.test_ping_latency_ms {
+                Some(ms) => format!("✓ 验证通过 · 本机延迟 {ms} ms"),
+                None => "✓ 本机通道正常".into(),
+            });
         }
 
-        // §10.5：无论勿扰开关是否开启，验证回执始终更新；仅勿扰关闭时招手并弹出确认气泡
-        if !self.state.dnd_enabled {
+        // 卡片始终回执，过期的动画不要补播，也不要打断重要提醒。
+        if !self.state.dnd_enabled && !self.state.important_bubble() && self.state.waiting_count() == 0
+            && now_ms.saturating_sub(payload.received_at) < 3_000
+        {
             let shortcut = self
                 .state
                 .hotkey_status
@@ -1950,7 +2003,7 @@ impl DesktopController {
             let body = if is_welcome {
                 format!("你好！通路已就绪，按 {shortcut} 可随时回到等待你的窗口")
             } else {
-                format!("✓ 本机通道正常（{} · 延迟 {latency} ms）", host_display_name(payload.host))
+                format!("✓ 本机通道正常（{}）", host_display_name(payload.host))
             };
             self.show_bubble(
                 BubbleTone::Companion,
@@ -1962,13 +2015,15 @@ impl DesktopController {
                 BubbleContext::TestPing,
                 4_500,
             );
-            return vec![DesktopEffect::PlayPetAction("wave".to_string())];
+            if !self.state.reduce_motion {
+                return vec![DesktopEffect::PlayPetAction("wave".to_string())];
+            }
         }
         Vec::new()
     }
 
     fn handle_expression_say(&mut self, say: ExpressionSayPayload) -> Vec<DesktopEffect> {
-        if self.state.dnd_enabled {
+        if self.state.dnd_enabled || self.state.important_bubble() {
             return Vec::new();
         }
         let body = sanitize_plain_text(&say.text, 160);
@@ -1989,7 +2044,7 @@ impl DesktopController {
             None,
             None,
             None,
-            BubbleContext::Companion,
+            BubbleContext::Expression,
             ttl,
         );
         // §7 结果反馈动作：仅成功/失败原因且空闲时播放一次动作
@@ -2009,7 +2064,10 @@ impl DesktopController {
 
     fn handle_expression_play(&mut self, play: ExpressionPlayPayload) -> Vec<DesktopEffect> {
         // 外部点播不能盖住任务状态
-        if self.state.has_busy_or_waiting() {
+        if self.state.has_busy_or_waiting() || self.state.important_bubble()
+            || self.state.dnd_enabled || self.state.reduce_motion
+            || self.state.active_pet_clip_name() != "idle"
+        {
             return Vec::new();
         }
         let action = play.action.trim();
@@ -2033,6 +2091,8 @@ impl DesktopController {
         if self.state.dnd_enabled
             || self.state.active_bubble.is_some()
             || self.state.active_flyout.is_some()
+            || self.state.arc_dock_open
+            || self.state.pet_fullscreen_paused
             || !self.state.pet_visible
         {
             return;
@@ -2093,6 +2153,10 @@ impl DesktopController {
         context: BubbleContext,
         ttl_ms: u64,
     ) {
+        if self.state.important_bubble() && !context.is_important() {
+            return;
+        }
+        self.dirty = true;
         let id = self.state.next_bubble_id;
         self.state.next_bubble_id = self.state.next_bubble_id.saturating_add(1);
         self.state.active_bubble = Some(ActiveBubble {
@@ -2254,6 +2318,145 @@ mod tests {
                 focus_pid_at: Some(now_ms),
             }],
         }
+    }
+
+    #[test]
+    fn terminal_history_does_not_block_idle_or_murmurs_and_reconnect_requires_fresh_snapshot() {
+        let mut ctrl = make_controller();
+        assert!(!ctrl.state.companion_display(0, false, false).busy_reasons.is_empty());
+        for phase in [ObservationPhase::Completed, ObservationPhase::Failed, ObservationPhase::Cancelled] {
+            let mut source = sample_waiting_source("sel", "session", 500);
+            source.sessions[0].phase = phase;
+            ctrl.on_sessions_snapshot(AssistantSessionsViewResponse {
+                observation_report: None, observations: Some(vec![source])
+            }, 500);
+            assert_eq!(ctrl.state.active_pet_clip_name(), "idle");
+            assert!(ctrl.state.companion_display(0, false, false).busy_reasons.is_empty());
+        }
+        ctrl.on_runtime_connection_changed(false, false);
+        ctrl.on_runtime_connection_changed(true, true);
+        assert!(!ctrl.state.sessions_synced);
+        assert!(!ctrl.state.companion_display(0, false, false).busy_reasons.is_empty());
+    }
+
+    #[test]
+    fn regrouping_and_twenty_row_limit_do_not_acknowledge_an_unseen_waiting() {
+        let mut ctrl = make_controller();
+        ctrl.handle_hit_action(HitAction::OpenSettings, 100);
+        ctrl.on_ws_event(TypedWsEvent::ObservationsWaiting(WaitingObservationPayload {
+            client_id: "c-codex".into(), source_id: "hook-codex".into(), host: ObservationHost::Codex,
+            project_name: "maneki-pet".into(), session_id: "session".into(), waiting_id: "w".into(),
+            selection_id: Some("sel".into()), summary: None, waiting_count: 1,
+        }), 101);
+        // WS 比下一份 HTTP 快照先到，此时只是切换本地分组。
+        ctrl.handle_hit_action(HitAction::ProgressSetGrouping(
+            maneki_render::widgets::ProgressGroupMode::ByHost,
+        ), 102);
+        assert_eq!(ctrl.state.queued_waitings.len(), 1);
+        let mut source = sample_waiting_source("sel", "session", 101);
+        for i in 0..20 {
+            let mut row = source.sessions[0].clone();
+            row.session_id = format!("another-{i}");
+            row.selection_id = Some(format!("sel-{i}"));
+            row.observed_at += 1 + i;
+            source.sessions.push(row);
+        }
+        let snapshot = |s| AssistantSessionsViewResponse { observation_report: None, observations: Some(vec![s]) };
+        ctrl.on_sessions_snapshot(snapshot(source.clone()), 150);
+        assert_eq!(ctrl.state.board_rows.len(), 20);
+        assert_eq!(ctrl.state.waiting_count(), 21);
+        assert_eq!(ctrl.state.queued_waitings.len(), 1);
+        source.sessions[0].acknowledged = Some(true);
+        ctrl.on_sessions_snapshot(snapshot(source), 160);
+        assert!(ctrl.state.queued_waitings.is_empty());
+    }
+
+    #[test]
+    fn new_task_and_leaving_the_action_grid_cancel_the_preview_immediately() {
+        let mut ctrl = make_controller();
+        let preview = |ctrl: &mut DesktopController| {
+            ctrl.handle_hit_action(HitAction::OpenSettings, 100);
+            ctrl.handle_hit_action(HitAction::SettingsPlayAction("preview:error".into()), 101);
+            assert_eq!(ctrl.state.active_pet_clip_name(), "error");
+        };
+        preview(&mut ctrl);
+        ctrl.on_ws_event(TypedWsEvent::ExpressionState(maneki_protocol::ExpressionStatePayload {
+            state: maneki_core::PetState::Working,
+        }), 102);
+        assert_eq!(ctrl.state.active_pet_clip_name(), "working");
+        assert!(ctrl.state.preview_until_ms.is_none());
+        preview(&mut ctrl);
+        let snapshot = || AssistantSessionsViewResponse {
+            observation_report: None,
+            observations: Some(vec![sample_waiting_source("sel", "session", 103)]),
+        };
+        ctrl.on_sessions_snapshot(snapshot(), 103);
+        assert_eq!(ctrl.state.active_pet_clip_name(), "waiting");
+        assert!(ctrl.state.active_action_id.is_none());
+        preview(&mut ctrl);
+        ctrl.on_sessions_snapshot(snapshot(), 105);
+        assert_eq!(ctrl.state.active_pet_clip_name(), "error", "重复快照不能打断用户预览");
+        assert!(ctrl.on_pet_context_menu().iter().any(|e| matches!(e, DesktopEffect::SyncPetVisual)));
+        assert_eq!(ctrl.state.active_pet_clip_name(), "waiting");
+    }
+
+    #[test]
+    fn waiting_for_a_fresh_board_inhibits_autoplay_without_a_second_request() {
+        let mut ctrl = make_controller();
+        let idle = || AssistantSessionsViewResponse {
+            observation_report: None,
+            observations: Some(Vec::new()),
+        };
+        ctrl.on_sessions_snapshot(idle(), 0);
+        assert!(ctrl.state.sessions_synced);
+        let effects = ctrl.on_ws_event(TypedWsEvent::AssistantObservationsChanged, 2);
+        assert!(!ctrl.state.sessions_synced);
+        assert!(effects.is_empty(), "桥已在投递 WS 事件前申请刷新");
+        ctrl.on_sessions_snapshot(idle(), 3);
+        assert!(ctrl.state.sessions_synced);
+        ctrl.on_sessions_snapshot(AssistantSessionsViewResponse {
+            observation_report: None, observations: None,
+        }, 4);
+        assert!(!ctrl.state.sessions_synced);
+    }
+
+    #[test]
+    fn disconnect_invalidates_persistent_expression_and_sync() {
+        let mut ctrl = make_controller();
+        ctrl.state.sessions_synced = true;
+        ctrl.state.expression_state = maneki_core::PetState::Working;
+        ctrl.on_runtime_connection_changed(false, false);
+        ctrl.on_runtime_connection_changed(true, true);
+        assert_eq!(ctrl.state.active_pet_clip_name(), "idle");
+        assert!(!ctrl.state.sessions_synced);
+    }
+
+    #[test]
+    fn read_reminder_body_and_resume_valid_waiting_after_panel_and_reminder() {
+        let mut ctrl = make_controller();
+        ctrl.handle_hit_action(HitAction::OpenSettings, 100);
+        ctrl.on_ws_event(TypedWsEvent::ObservationsWaiting(WaitingObservationPayload {
+            client_id: "c-codex".into(), source_id: "hook-codex".into(), host: ObservationHost::Codex,
+            project_name: "maneki-pet".into(), session_id: "session".into(), waiting_id: "w".into(),
+            selection_id: Some("sel".into()), summary: None, waiting_count: 1,
+        }), 101);
+        ctrl.on_sessions_snapshot(AssistantSessionsViewResponse {
+            observation_report: None, observations: Some(vec![sample_waiting_source("sel", "session", 101)])
+        }, 102);
+        ctrl.on_ws_event(TypedWsEvent::Unknown {
+            kind: maneki_protocol::WS_EVENT_ASSISTANT_REMINDER.into(),
+            payload: serde_json::json!({"body":"该喝水了", "text":"旧字段"}),
+        }, 103);
+        ctrl.on_escape();
+        ctrl.show_notice_bubble("普通消息", 5000);
+        ctrl.tick(500, 603);
+        assert_eq!(ctrl.state.active_bubble.as_ref().unwrap().body, "该喝水了");
+        ctrl.tick(9500, 10103);
+        let current = &ctrl.state.active_bubble.as_ref().unwrap().context;
+        assert!(matches!(current, BubbleContext::Waiting { waiting_id, .. } if waiting_id == "w"));
+        ctrl.on_runtime_connection_changed(false, false);
+        assert!(ctrl.state.active_bubble.is_none());
+        assert_eq!(ctrl.state.waiting_count(), 0);
     }
 
     #[test]
@@ -2481,6 +2684,64 @@ mod tests {
         // Esc 收起抽屉立即清除内存中的密钥文本
         ctrl.on_escape();
         assert!(ctrl.state.usage_drawer.is_none());
+    }
+
+    #[test]
+    fn test_ping_receipt_never_invents_latency_or_reuses_a_previous_sample() {
+        let now = 1_767_088_800_000_i64;
+        let mut ctrl = make_controller();
+        let receipt = |received_at| TypedWsEvent::ObservationsTestPing(TestPingPayload {
+            host: ObservationHost::Codex,
+            client_id: "c-codex".into(),
+            received_at,
+        });
+        ctrl.handle_hit_action(HitAction::SettingsSelectTab(SettingsTab::Connections), now);
+        ctrl.handle_hit_action(HitAction::SettingsOpenHostDetail("codex".into()), now);
+        ctrl.on_ws_event(receipt(now), now + 2);
+        let body = &ctrl.state.active_bubble.as_ref().unwrap().body;
+        assert!(body.contains("通道正常") && !body.contains("ms"), "{body}");
+        let status = |ctrl: &DesktopController| {
+            ctrl.state.build_settings_model(now).host_detail.unwrap().test_ping_status.unwrap()
+        };
+        assert_eq!(status(&ctrl), "✓ 本机通道正常");
+        ctrl.on_test_ping_cli_result("codex", false, Ok(24), now + 24);
+        assert!(status(&ctrl).contains("24 ms"));
+        ctrl.on_ws_event(receipt(now + 5_000), now + 5_005);
+        assert_eq!(status(&ctrl), "✓ 本机通道正常");
+        assert!(!ctrl.state.active_bubble.as_ref().unwrap().body.contains("ms"));
+
+        ctrl.on_test_ping_cli_result("codex", false, Err("连接超时".into()), now + 6_000);
+        assert!(status(&ctrl).contains("连接超时"));
+        assert!(ctrl.state.connections["codex"].test_ping_verified_at_ms.is_none());
+    }
+
+    #[test]
+    fn test_ping_does_not_replace_a_reminder_or_reopen_a_finished_welcome() {
+        let now = 1_767_088_800_000_i64;
+        let mut ctrl = make_controller();
+        let receipt = |received_at| TypedWsEvent::ObservationsTestPing(TestPingPayload {
+            host: ObservationHost::Codex,
+            client_id: "c-codex".into(),
+            received_at,
+        });
+        ctrl.state.active_flyout = Some(ActiveFlyout::Welcome);
+        ctrl.handle_hit_action(HitAction::WelcomeSendTestPing, now);
+        ctrl.on_ws_event(receipt(now), now);
+        assert!(ctrl.state.welcome_test_ping_verified);
+        assert!(!ctrl.state.welcome_test_ping_message.as_deref().unwrap().contains("ms"));
+        ctrl.handle_hit_action(HitAction::WelcomeFinish, now + 200);
+        ctrl.on_ws_event(receipt(now + 1_000), now + 1_000);
+        assert!(ctrl.state.active_bubble.as_ref().unwrap().body.contains("Codex"));
+        ctrl.show_bubble(BubbleTone::Companion, "提醒", "喝水", None, None, None,
+            BubbleContext::Reminder, 4_000);
+        let effects = ctrl.on_ws_event(receipt(now + 2_000), now + 2_000);
+        assert!(effects.is_empty());
+        assert_eq!(ctrl.state.active_bubble.as_ref().unwrap().body, "喝水");
+        assert_eq!(ctrl.state.connections["codex"].test_ping_verified_at_ms, Some(now + 2_000));
+        ctrl.state.active_bubble = None;
+        assert!(ctrl.on_ws_event(receipt(now + 3_000), now + 6_000).is_empty());
+        assert!(ctrl.state.active_bubble.is_none(), "过期招手不能补播");
+        assert_eq!(ctrl.state.connections["codex"].test_ping_verified_at_ms, Some(now + 3_000));
     }
 
     #[test]

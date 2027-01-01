@@ -18,7 +18,7 @@ pub fn frame_at(elapsed: Duration, hz: u64) -> u64 {
     (elapsed.as_nanos() * u128::from(hz) / 1_000_000_000) as u64
 }
 
-/// 计算距离下一源帧的精确间隔。
+/// 下一源帧在播放时间轴上的起始时刻，向上取整，避免提前唤醒仍落在同一帧。
 pub fn next_frame(elapsed: Duration, hz: u64) -> Duration {
     Duration::from_nanos(((frame_at(elapsed, hz) + 1) * 1_000_000_000).div_ceil(hz))
 }
@@ -423,7 +423,7 @@ fn select_idle_clip(pack_id: &str, local_hour: u32, index: usize) -> &'static st
     }
     match pack_id {
         "momo-monkey" => {
-            const CLIPS: [&str; 3] = ["scratch-ear", "tail-swish", "look-around"];
+            const CLIPS: [&str; 3] = ["scratch-ear", "rub-face", "look-around"];
             CLIPS[index % CLIPS.len()]
         }
         "taro-dragon" => {
@@ -431,7 +431,7 @@ fn select_idle_clip(pack_id: &str, local_hour: u32, index: usize) -> &'static st
             CLIPS[index % CLIPS.len()]
         }
         _ => {
-            const CLIPS: [&str; 3] = ["stretch", "tail-swish", "head-tilt"];
+            const CLIPS: [&str; 3] = ["stretch", "knead", "head-tilt"];
             CLIPS[index % CLIPS.len()]
         }
     }
@@ -472,7 +472,7 @@ impl HoverGreetingGuard {
     }
 }
 
-/// SMTC 随音乐起舞节流与动作轮换器（至少 5 秒查询间隔，轮换 `dance` / `paw-tap` / `spin` / `tail-swish`）。
+/// SMTC 随音乐起舞节流与动作轮换器（至少 5 秒查询间隔，轮换三套内置角色共有的起舞和转圈）。
 #[derive(Debug, Clone)]
 pub struct MusicDancePlanner {
     last_poll: Option<Instant>,
@@ -488,7 +488,7 @@ impl Default for MusicDancePlanner {
 
 impl MusicDancePlanner {
     pub const MIN_POLL_INTERVAL: Duration = Duration::from_secs(5);
-    const CLIPS: [&'static str; 4] = ["dance", "paw-tap", "spin", "tail-swish"];
+    const CLIPS: [&'static str; 2] = ["dance", "spin"];
 
     pub fn new() -> Self {
         Self {
@@ -551,6 +551,34 @@ pub fn can_auto_move(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deadlines_are_phase_locked_after_early_messages_and_late_paints() {
+        for ns in [0, 1, 33_333_333, 33_333_334, 99_000_000, 987_654_321_234] {
+            let elapsed = Duration::from_nanos(ns);
+            let due = next_frame(elapsed, 30);
+            assert!(due > elapsed);
+            assert!(due - elapsed <= Duration::from_nanos(33_333_334));
+            assert_eq!(frame_at(due - Duration::from_nanos(1), 30), frame_at(elapsed, 30));
+            assert_eq!(frame_at(due, 30), frame_at(elapsed, 30) + 1);
+        }
+    }
+
+    #[test]
+    fn idle_and_music_rotations_only_use_clips_in_each_shipped_pack() {
+        let packs = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/desktop/public/packs");
+        for id in ["starlight-neko", "momo-monkey", "taro-dragon"] {
+            let raw = std::fs::read(packs.join(id).join("pet-pack.json")).unwrap();
+            let manifest: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+            let clips = manifest["clips"].as_object().unwrap();
+            for clip in MusicDancePlanner::CLIPS.into_iter().chain(
+                (0..3).flat_map(|i| [select_idle_clip(id, 12, i), select_idle_clip(id, 0, i)]),
+            ) {
+                assert!(clips.contains_key(clip), "{id} missing clip {clip}");
+            }
+        }
+    }
 
     #[test]
     fn idle_rhythm_matches_three_characters_and_doubles_during_quiet_hours() {
@@ -638,7 +666,8 @@ mod tests {
         assert!(!music.should_poll(t0 + Duration::from_secs(4), true, true));
         assert!(music.should_poll(t0 + Duration::from_secs(5), true, true));
         assert_eq!(music.next_dance_clip(), "dance");
-        assert_eq!(music.next_dance_clip(), "paw-tap");
+        assert_eq!(music.next_dance_clip(), "spin");
+        assert_eq!(music.next_dance_clip(), "dance");
 
         assert!(can_auto_move(
             DesktopMotionMode::Roam,

@@ -58,6 +58,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         momo_light,
         UiView::Bubble(BubbleModel {
             tone: BubbleTone::Waiting,
+            illustrated: false,
             source_tag: "Codex · maneki-pet".into(),
             body: "已完成 Direct2D 燃料条与时间标尺绘制，等待你确认是否合并到主分支。".into(),
             primary_action_label: Some("切回宿主".into()),
@@ -297,6 +298,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &diag_path,
     )?;
     println!("Exported {}", diag_path.display());
+
+    // 6–8. 三位角色的本机碎碎念，使用桌面端相同的头像缓存和纯文本正文。
+    for (theme, text, backdrop, name) in [
+        (
+            starlight_dark,
+            "你说，把星星串成项链，会不会有点烫？",
+            0x0D101A,
+            "06-companion-starlight-dark-150dpi.png",
+        ),
+        (
+            momo_light,
+            "来，隔空击个掌！啪！",
+            0xF5EBE8,
+            "07-companion-momo-light-150dpi.png",
+        ),
+        (
+            dragon_light,
+            "如果云有味道，会不会像刚蒸好的青团？",
+            0xE2F0EC,
+            "08-companion-dragon-light-150dpi.png",
+        ),
+    ] {
+        let scene = UiScene::new(
+            theme,
+            UiView::Bubble(BubbleModel {
+                tone: BubbleTone::Companion,
+                illustrated: true,
+                source_tag: theme.character.display_name().into(),
+                body: text.into(),
+                primary_action_label: None,
+                secondary_action_label: None,
+                overflow_link_label: None,
+                countdown_progress: Some(0.76),
+                reading_paused: false,
+                tail_ratio: 0.5,
+            }),
+        )
+        .with_shadow_padding(16.0);
+        let path = out_dir.join(name);
+        render_scene_to_png(&scene, 144, Some(&portraits), Some(Color::hex(backdrop)), &path)?;
+        println!("Exported {}", path.display());
+    }
 
     Ok(())
 }

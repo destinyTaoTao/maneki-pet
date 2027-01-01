@@ -72,6 +72,26 @@ impl ActionCategory {
     }
 }
 
+/// 仅供本机点播的短表演，不作为动作包或外部命令的动作 ID。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StageShow {
+    Twins,
+    Dance,
+    Mischief,
+}
+
+impl StageShow {
+    pub const ALL: [Self; 3] = [Self::Twins, Self::Dance, Self::Mischief];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Twins => "影分身",
+            Self::Dance => "跳支舞",
+            Self::Mischief => "捣个乱",
+        }
+    }
+}
+
 /// 动作网格单个按钮模型。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionGridItem {
@@ -300,6 +320,89 @@ fn split_boundary_lines(raw: &str) -> (&str, Option<&str>) {
         return (a.trim(), Some(b.trim()));
     }
     (raw.trim(), None)
+}
+
+/// 三张点播卡共用角色头像和当前主题，用重叠、音符与倾斜的星芒区分表演。
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn draw_stage(
+    ctx: &crate::d2d::RenderContext,
+    target: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    scene: &UiScene,
+    model: &SettingsFlyoutModel,
+    portraits: Option<&crate::atlas::PortraitSet>,
+    rect: RectDip,
+    dpi: u32,
+    out: &mut UiRenderOutput,
+) -> RenderResult<()> {
+    use crate::d2d::{dpi_scale, hairline_width_dip, TextAlign, TextVAlign};
+    use crate::icons::{draw_icon, IconKind};
+    use crate::theme::{Radii, TypographyScale};
+    use super::primitives::{draw_focus_ring, draw_portrait, draw_rounded_box, draw_text};
+
+    if rect.height < 67.0 {
+        return Ok(());
+    }
+    let theme = &scene.theme;
+    let p = &theme.palette;
+    let heading = RectDip::new(rect.x + 2.0, rect.y, rect.width - 4.0, 18.0);
+    draw_text(ctx, target, "小剧场", 12, heading, TypographyScale::TITLE_SECTION,
+        p.ink_primary, TextAlign::Leading, TextVAlign::Center, false, false)?;
+    let hint = "点桌宠可停止 · 结束后回到原位";
+    draw_text(ctx, target, hint, 24, heading, TypographyScale::CAPTION_META,
+        p.ink_secondary, TextAlign::Trailing, TextVAlign::Center, false, false)?;
+
+    let w = (rect.width - 16.0) / 3.0;
+    let h = (rect.height - 26.0).min(84.0);
+    let size = (h - 28.0).clamp(20.0, 41.0);
+    let portrait = portraits.and_then(|s| s.get(model.selected_character, (size * dpi_scale(dpi)).round() as u32));
+    for (i, show) in StageShow::ALL.into_iter().enumerate() {
+        let id = format!("show_{i}");
+        let hovered = scene.interaction.is_hovered(&id);
+        let r = RectDip::new(rect.x + (w + 8.0) * i as f32, rect.y + 25.0, w, h);
+        let tint = [p.accent_primary, p.accent_spark, theme.semantic.waiting.text][i];
+        let bg = p.surface_card.lerp(tint, if hovered { 0.19 } else { 0.09 });
+        let stroke = if hovered { p.accent_primary } else { p.surface_card.lerp(tint, 0.32) };
+        draw_rounded_box(ctx, target, r, Radii::CONTROL, Some(bg),
+            Some((stroke, if hovered { 1.7 } else { hairline_width_dip(dpi) })), dpi)?;
+        let cx = r.x + w * 0.5;
+        let cy = r.y + (h - 19.0) * 0.5;
+        let stamp = |dx: f32, dy: f32, scale: f32| {
+            let s = size * scale;
+            draw_portrait(ctx, target, RectDip::new(cx + dx - s * 0.5, cy + dy - s * 0.5, s, s),
+                portrait, p.accent_primary, p.surface_card, theme, dpi)
+        };
+        match show {
+            StageShow::Twins => {
+                stamp(-size * 0.55, 2.0, 0.74)?;
+                stamp(size * 0.55, 2.0, 0.74)?;
+            }
+            StageShow::Dance => {
+                // 成对的音符，直接用几何图元，避免字体回退。
+                for (x, y) in [(cx - size * 0.5 - 13.0, cy + 3.0), (cx + size * 0.5 + 8.0, cy - 2.0)] {
+                    for (dx, dy, width, height) in [(-4.0, 0.0, 6.0, 4.5), (0.0, -10.0, 2.0, 12.0), (0.0, -10.0, 6.0, 2.5)] {
+                        draw_rounded_box(ctx, target, RectDip::new(x + dx, y + dy, width, height),
+                            Radii::PILL, Some(p.accent_primary), None, dpi)?;
+                    }
+                }
+            }
+            StageShow::Mischief => {
+                for (dx, dy, s) in [(-35.0, -11.0, 11.0), (24.0, -4.0, 13.0), (31.0, -12.0, 6.0)] {
+                    draw_icon(ctx, target, IconKind::Sparkle, cx + dx, cy + dy, s, tint, 1.6)?;
+                }
+            }
+        }
+        stamp(0.0, if hovered { -2.0 } else { 0.0 }, 1.0)?;
+        let label = show.label();
+        draw_text(ctx, target, label, 16, RectDip::new(r.x, r.bottom() - 23.0, w, 19.0),
+            TypographyScale::BODY_PRIMARY, if hovered { p.accent_primary } else { p.ink_primary },
+            TextAlign::Center, TextVAlign::Center, false, false)?;
+        if scene.interaction.is_keyboard_focused(&id) {
+            draw_focus_ring(ctx, target, r, Radii::CONTROL, theme)?;
+        }
+        out.push_hit(id, r, HitAction::SettingsPlayShow(show), label);
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -562,7 +665,13 @@ pub fn render_settings_flyout(
                     false,
                     false,
                 )?;
-                let sub = if selected { "当前伙伴" } else { "点击切换" };
+                let sub = if selected { "当前伙伴" } else {
+                    match char_id {
+                        CharacterThemeId::StarlightNeko => "星夜手帐",
+                        CharacterThemeId::MomoMonkey => "暖笺送信",
+                        CharacterThemeId::TaroDragon => "云纹守夜",
+                    }
+                };
                 draw_text(
                     ctx,
                     target,
@@ -573,7 +682,7 @@ pub fn render_settings_flyout(
                     if selected {
                         cp.accent_primary
                     } else {
-                        theme.palette.ink_tertiary
+                        theme.palette.ink_secondary
                     },
                     TextAlign::Center,
                     TextVAlign::Center,
@@ -586,6 +695,13 @@ pub fn render_settings_flyout(
                     HitAction::SettingsSelectCharacter(char_id),
                     format!("选择角色 {}", char_id.display_name()),
                 );
+                if selected {
+                    draw_icon(ctx, target, IconKind::CheckCircle, card.right() - 21.0,
+                        card.y + 7.0, 14.0, cp.accent_primary, 1.6)?;
+                }
+                if scene.interaction.is_keyboard_focused(&format!("char_card_{i}")) {
+                    super::primitives::draw_focus_ring(ctx, target, card, Radii::CONTROL, theme)?;
+                }
             }
 
             // 4 分类动作舞台
@@ -623,13 +739,14 @@ pub fn render_settings_flyout(
                     24.0,
                 );
                 let active = model.action_category == cat;
-                if active {
+                let id = format!("act_cat_{ci}");
+                if active || scene.interaction.is_hovered(&id) {
                     draw_rounded_box(
                         ctx,
                         target,
                         r,
                         6.0,
-                        Some(theme.palette.surface_card),
+                        Some(if active { theme.palette.surface_card } else { theme.palette.surface_hover }),
                         None,
                         dpi,
                     )?;
@@ -651,8 +768,11 @@ pub fn render_settings_flyout(
                     false,
                     false,
                 )?;
+                if scene.interaction.is_keyboard_focused(&id) {
+                    super::primitives::draw_focus_ring(ctx, target, r, 6.0, theme)?;
+                }
                 out.push_hit(
-                    format!("act_cat_{ci}"),
+                    id,
                     r,
                     HitAction::SettingsSelectActionCategory(cat),
                     format!("动作分类：{}", cat.label()),
@@ -697,6 +817,9 @@ pub fn render_settings_flyout(
                     format!("播放动作：{}", item.label),
                 );
             }
+            let show_y = grid_y + (model.actions.len().min(12).div_ceil(3) as f32) * (btn_h + 8.0) + 8.0;
+            draw_stage(ctx, target, scene, model, portraits,
+                RectDip::new(vp_rect.x, show_y, vp_rect.width, vp_rect.bottom() - show_y), dpi, &mut out)?;
         }
 
         SettingsTab::Companionship => {
@@ -711,7 +834,7 @@ pub fn render_settings_flyout(
             draw_text(
                 ctx,
                 target,
-                "随本机音乐起舞（SMTC 只读）",
+                "随音乐起舞",
                 32,
                 RectDip::new(card1.x + 12.0, card1.y + 10.0, 250.0, 22.0),
                 TypographyScale::BODY_PRIMARY,
@@ -721,6 +844,10 @@ pub fn render_settings_flyout(
                 false,
                 true,
             )?;
+            draw_text(ctx, target, "仅读取播放状态", 20,
+                RectDip::new(card1.right() - 193.0, card1.y + 10.0, 132.0, 22.0),
+                TypographyScale::CAPTION_META, theme.palette.ink_secondary,
+                TextAlign::Trailing, TextVAlign::Center, false, false)?;
             let t_music = draw_toggle_switch(
                 ctx,
                 target,
@@ -740,7 +867,7 @@ pub fn render_settings_flyout(
             draw_text(
                 ctx,
                 target,
-                "自动轻陪伴碎碎念",
+                "自动碎碎念",
                 24,
                 RectDip::new(card1.x + 12.0, card1.y + 46.0, 180.0, 20.0),
                 TypographyScale::BODY_PRIMARY,
@@ -759,26 +886,32 @@ pub fn render_settings_flyout(
                 theme,
                 dpi,
                 scene.interaction.is_hovered("comp_murmur"),
-                false,
+                scene.interaction.is_keyboard_focused("comp_murmur"),
             )?;
             out.push_hit("comp_murmur", t_mur, HitAction::SettingsToggleMurmur, "自动碎碎念开关");
 
+            let say = RectDip::new(card1.right() - 139.0, card1.y + 45.0, 82.0, 23.0);
+            draw_button(ctx, target, say, "来一句", Some(IconKind::Sparkle), ButtonVariant::Tonal,
+                Radii::PILL, theme, dpi, scene.interaction.is_hovered("comp_say"),
+                scene.interaction.is_keyboard_focused("comp_say"))?;
+            out.push_hit("comp_say", say, HitAction::TriggerCompanionSay, "来一句图文碎碎念");
+
             let mut ix = card1.x + 12.0;
             for &hrs in &[2u8, 4, 8] {
-                let r = RectDip::new(ix, card1.y + 72.0, 44.0, 22.0);
+                let r = RectDip::new(ix, card1.y + 72.0, 62.0, 22.0);
                 let active = c.murmur_interval_hours == hrs;
                 draw_button(
                     ctx,
                     target,
                     r,
-                    &format!("{hrs}h"),
+                    &format!("{hrs} 小时"),
                     None,
                     if active { ButtonVariant::Primary } else { ButtonVariant::Ghost },
                     Radii::PILL,
                     theme,
                     dpi,
                     scene.interaction.is_hovered(&format!("mur_{hrs}")),
-                    false,
+                    scene.interaction.is_keyboard_focused(&format!("mur_{hrs}")),
                 )?;
                 out.push_hit(
                     format!("mur_{hrs}"),
@@ -786,21 +919,21 @@ pub fn render_settings_flyout(
                     HitAction::SettingsSelectMurmurHours(hrs),
                     format!("碎碎念间隔 {hrs} 小时"),
                 );
-                ix += 50.0;
+                ix += 68.0;
             }
-            let snooze_r = RectDip::new(card1.right() - 84.0, card1.y + 72.0, 72.0, 22.0);
+            let snooze_r = RectDip::new(card1.right() - 112.0, card1.y + 72.0, 100.0, 22.0);
             draw_button(
                 ctx,
                 target,
                 snooze_r,
-                if c.murmur_snoozed { "已静默" } else { "静默 2h" },
+                if c.murmur_snoozed { "已静默" } else { "静默 2 小时" },
                 None,
                 ButtonVariant::Tonal,
                 Radii::PILL,
                 theme,
                 dpi,
                 scene.interaction.is_hovered("comp_snooze"),
-                false,
+                scene.interaction.is_keyboard_focused("comp_snooze"),
             )?;
             out.push_hit("comp_snooze", snooze_r, HitAction::SettingsSnoozeMurmur2h, "静默碎碎念 2 小时");
 
@@ -829,7 +962,7 @@ pub fn render_settings_flyout(
                 theme,
                 dpi,
                 scene.interaction.is_hovered("comp_hourly"),
-                false,
+                scene.interaction.is_keyboard_focused("comp_hourly"),
             )?;
             out.push_hit("comp_hourly", t_hr, HitAction::SettingsToggleHourlyChime, "整点报时开关");
 
@@ -879,7 +1012,7 @@ pub fn render_settings_flyout(
                     theme,
                     dpi,
                     scene.interaction.is_hovered(&format!("brk_{mins}")),
-                    false,
+                    scene.interaction.is_keyboard_focused(&format!("brk_{mins}")),
                 )?;
                 out.push_hit(
                     format!("brk_{mins}"),
@@ -940,7 +1073,7 @@ pub fn render_settings_flyout(
                     theme,
                     dpi,
                     scene.interaction.is_hovered(&format!("mot_{m_id}")),
-                    false,
+                    scene.interaction.is_keyboard_focused(&format!("mot_{m_id}")),
                 )?;
                 out.push_hit(
                     format!("mot_{m_id}"),
@@ -953,14 +1086,18 @@ pub fn render_settings_flyout(
             y = card3.bottom() + 10.0;
 
             // Card 4: 折叠天气卡片
-            let card4 = RectDip::new(vp_rect.x, y, vp_rect.width, 44.0);
+            let expanded = c.weather_expanded;
+            let card4 = RectDip::new(vp_rect.x, y, vp_rect.width, if expanded { 56.0 } else { 44.0 });
             draw_card(ctx, target, card4, theme, dpi, false, scene.interaction.is_hovered("comp_weather"))?;
+            if scene.interaction.is_keyboard_focused("comp_weather") {
+                super::primitives::draw_focus_ring(ctx, target, card4, Radii::CARD, theme)?;
+            }
             draw_text(
                 ctx,
                 target,
-                "本地天气晨报（可选）",
+                "本地天气晨报",
                 24,
-                RectDip::new(card4.x + 12.0, card4.y + 12.0, 150.0, 20.0),
+                RectDip::new(card4.x + 12.0, card4.y + if expanded { 6.0 } else { 12.0 }, 150.0, 20.0),
                 TypographyScale::BODY_PRIMARY,
                 theme.palette.ink_primary,
                 TextAlign::Leading,
@@ -972,11 +1109,15 @@ pub fn render_settings_flyout(
                 ctx,
                 target,
                 &c.weather_summary,
-                28,
-                RectDip::new(card4.right() - 150.0, card4.y + 12.0, 120.0, 20.0),
+                64,
+                if expanded {
+                    RectDip::new(card4.x + 12.0, card4.y + 28.0, card4.width - 24.0, 20.0)
+                } else {
+                    RectDip::new(card4.right() - 210.0, card4.y + 12.0, 180.0, 20.0)
+                },
                 TypographyScale::CAPTION_META,
                 theme.palette.ink_secondary,
-                TextAlign::Trailing,
+                if expanded { TextAlign::Leading } else { TextAlign::Trailing },
                 TextVAlign::Center,
                 false,
                 true,
@@ -984,9 +1125,9 @@ pub fn render_settings_flyout(
             draw_icon(
                 ctx,
                 target,
-                IconKind::ChevronRight,
+                if expanded { IconKind::ArrowUp } else { IconKind::ChevronRight },
                 card4.right() - 24.0,
-                card4.y + 15.0,
+                card4.y + if expanded { 9.0 } else { 15.0 },
                 14.0,
                 theme.palette.ink_tertiary,
                 1.5,
@@ -995,7 +1136,7 @@ pub fn render_settings_flyout(
                 "comp_weather",
                 card4,
                 HitAction::SettingsToggleWeatherCard,
-                "展开或折叠本地天气设置",
+                "展开或折叠天气详情",
             );
         }
 

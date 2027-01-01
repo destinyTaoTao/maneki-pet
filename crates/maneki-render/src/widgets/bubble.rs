@@ -1,8 +1,11 @@
 //! Tier 1 — 表达 / 待答 / 告急气泡（`148–288 dip` + 左侧 `3 dip` 语义竖条 + 三联底栏 + 底部 `2 dip` 悬停暂停细线 + `8 dip` 圆润指针尖角）。
 
-use crate::theme::LayoutDimensions;
+use crate::theme::{LayoutDimensions, TypographyScale};
 use crate::widgets::{HitAction, PointDip, RectDip, UiRenderOutput, UiScene};
 use crate::RenderResult;
+
+#[cfg(windows)]
+mod stamp;
 
 /// 气泡语气分类（决定左侧 3 dip 语义条与操作色）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +24,8 @@ pub enum BubbleTone {
 #[derive(Debug, Clone, PartialEq)]
 pub struct BubbleModel {
     pub tone: BubbleTone,
+    /// 只由桌面端为本机模板碎碎念开启。外部表达即使使用 Companion 色调也保持纯文本。
+    pub illustrated: bool,
     /// 顶部来源标签（如 `"Codex · maneki-pet"` 或 `"订阅额度告急"`）。
     pub source_tag: String,
     /// 气泡正文（外部输入，渲染期强制纯文本清洗，最多 3 行省略）。
@@ -46,26 +51,57 @@ impl BubbleModel {
             || self.overflow_link_label.is_some()
     }
 
-    /// 预估气泡逻辑尺寸（宽 `148–288 dip`，高 `52–176 dip + 8 dip` 指针尖角）。
+    fn wants_stamp(&self) -> bool {
+        self.illustrated && self.tone == BubbleTone::Companion && !self.has_footer()
+    }
+
+    #[cfg(windows)]
+    fn body_rect(&self, card: RectDip, stamped: bool) -> RectDip {
+        let (left, right) = if stamped { (STAMP_TEXT_X, STAMP_RIGHT) } else { (18.0, 10.0) };
+        let width = card.width - left - right;
+        let single_line = stamped
+            && self.body.chars().take(180).count() as f32 * TypographyScale::BODY_PRIMARY.size_dip <= width;
+        let top = if single_line { 39.0 } else { 32.0 };
+        let bottom = if self.has_footer() { 48.0 } else { 14.0 };
+        RectDip::new(card.x + left, card.y + top, width, card.height - top - bottom)
+    }
+
+    /// 窗口、卡片、命中区使用同一尺寸。DirectWrite 只在分配好的正文区域内换行和省略。
     pub fn logical_size(&self) -> (f32, f32) {
+        let chars = self.body.chars().take(180).count() as f32;
+        let style = TypographyScale::BODY_PRIMARY;
+        if self.wants_stamp() {
+            // 为左侧邮票留出固定空间，常规短笺容纳两行，较长的句子最多三行。
+            let width = (126.0 + chars * style.size_dip / 2.0)
+                .ceil()
+                .clamp(232.0, LayoutDimensions::BUBBLE_MAX_WIDTH);
+            let lines = (chars * style.size_dip / (width - STAMP_TEXT_X - STAMP_RIGHT))
+                .ceil()
+                .clamp(2.0, 3.0);
+            let card_h = 50.0 + lines * style.line_height_dip;
+            return (width, card_h + LayoutDimensions::BUBBLE_TAIL_HEIGHT);
+        }
         let width = if self.has_footer() {
             LayoutDimensions::BUBBLE_MAX_WIDTH
         } else {
-            let est = 52.0 + (self.body.chars().count().min(36) as f32) * 8.0;
+            let est = 52.0 + chars * 8.0;
             est.clamp(
                 LayoutDimensions::BUBBLE_MIN_WIDTH,
                 LayoutDimensions::BUBBLE_MAX_WIDTH,
             )
         };
-        let approx_lines = ((self.body.chars().count() as f32 * 13.0) / (width - 36.0))
+        let approx_lines = (chars * style.size_dip / (width - 36.0))
             .ceil()
             .clamp(1.0, 3.0);
-        let body_h = approx_lines * 19.0;
+        let body_h = approx_lines * style.line_height_dip;
         let footer_h = if self.has_footer() { 34.0 } else { 0.0 };
         let card_h = (12.0 + 20.0 + 4.0 + body_h + footer_h + 12.0).clamp(56.0, 176.0);
         (width, card_h + LayoutDimensions::BUBBLE_TAIL_HEIGHT)
     }
 }
+
+const STAMP_TEXT_X: f32 = 86.0;
+const STAMP_RIGHT: f32 = 16.0;
 
 #[cfg(windows)]
 pub fn render_bubble(
@@ -76,43 +112,37 @@ pub fn render_bubble(
     origin: PointDip,
     dpi: u32,
 ) -> RenderResult<UiRenderOutput> {
+    render_with_portraits(ctx, target, scene, model, origin, dpi, None)
+}
+
+#[cfg(windows)]
+pub(super) fn render_with_portraits(
+    ctx: &crate::d2d::RenderContext,
+    target: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    scene: &UiScene,
+    model: &BubbleModel,
+    origin: PointDip,
+    dpi: u32,
+    portraits: Option<&crate::atlas::PortraitSet>,
+) -> RenderResult<UiRenderOutput> {
     use windows::Win32::Graphics::Direct2D::Common::{
         D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
     };
 
     use crate::d2d::{hairline_width_dip, TextAlign, TextVAlign};
     use crate::icons::{draw_icon, IconKind};
-    use crate::theme::{Radii, TextStyleSpec, TypographyScale};
+    use crate::theme::{Radii, TextStyleSpec};
     use crate::widgets::primitives::{
         draw_button, draw_rounded_box, draw_soft_shadow, draw_text, rounded, sanitize_ui_text,
-        snapped_stroke_rect, vec2, ButtonVariant,
+        vec2, ButtonVariant,
     };
     use crate::RenderError;
 
     let theme = &scene.theme;
-    let width = if model.has_footer() {
-        LayoutDimensions::BUBBLE_MAX_WIDTH
-    } else {
-        let (bw, _) = ctx.measure_text(
-            &sanitize_ui_text(&model.body, 180),
-            TypographyScale::BODY_PRIMARY,
-            LayoutDimensions::BUBBLE_MAX_WIDTH - 36.0,
-            true,
-        )?;
-        (bw + 44.0).clamp(
-            LayoutDimensions::BUBBLE_MIN_WIDTH,
-            LayoutDimensions::BUBBLE_MAX_WIDTH,
-        )
-    };
-
-    let clean_body = sanitize_ui_text(&model.body, 180);
-    let (_, measured_body_h) =
-        ctx.measure_text(&clean_body, TypographyScale::BODY_PRIMARY, width - 34.0, true)?;
-    let body_h = measured_body_h.clamp(19.0, 58.0); // 最多 3 行 (3 × 19 dip)
-    let footer_h = if model.has_footer() { 34.0 } else { 0.0 };
-    let card_h = (10.0 + 20.0 + 4.0 + body_h + footer_h + 12.0).clamp(56.0, 176.0);
+    let (width, total_h) = model.logical_size();
     let tail_h = LayoutDimensions::BUBBLE_TAIL_HEIGHT;
-    let total_h = card_h + tail_h;
+    let card_h = total_h - tail_h;
+    let clean_body = sanitize_ui_text(&model.body, 180);
 
     let card_rect = RectDip::new(origin.x, origin.y, width, card_h);
 
@@ -199,14 +229,21 @@ pub fn render_bubble(
         target.DrawGeometry(&tail_outline, &stroke_b, hairline_width_dip(dpi), &ctx.round_stroke);
     }
 
-    // 左侧 3 dip 垂直语义色条（12 dip 上下内收，全圆角）
-    let bar_rect = RectDip::new(card_rect.x + 8.0, card_rect.y + 12.0, 3.0, (card_rect.height - 24.0).max(16.0));
-    draw_rounded_box(ctx, target, bar_rect, Radii::PILL, Some(tone_bar_color), None, dpi)?;
+    // 只取当前角色的内存头像。缺图时把邮票位置还给正文，窗口大小与关闭按钮保持不动。
+    let portrait = portraits
+        .filter(|_| model.wants_stamp())
+        .and_then(|set| set.get(theme.character, crate::dip_to_px(stamp::IMAGE_EDGE, dpi)));
+    let body_rect = model.body_rect(card_rect, portrait.is_some());
+    let header_w = body_rect.width - if portrait.is_some() { 68.0 } else { 24.0 };
+    let header_rect = RectDip::new(body_rect.x, body_rect.y - 22.0, header_w, 20.0);
+    if let Some(portrait) = portrait {
+        stamp::draw(ctx, target, theme, card_rect, header_rect, portrait, dpi)?;
+    } else {
+        let bar_rect = RectDip::new(card_rect.x + 8.0, card_rect.y + 12.0, 3.0, card_h - 24.0);
+        draw_rounded_box(ctx, target, bar_rect, Radii::PILL, Some(tone_bar_color), None, dpi)?;
+    }
 
     // 顶部来源标签 + 右上角 20×20 圆形关闭按钮
-    let content_x = card_rect.x + 18.0;
-    let content_w = card_rect.width - 28.0;
-    let header_rect = RectDip::new(content_x, card_rect.y + 10.0, content_w - 24.0, 20.0);
     let tag_spec = TextStyleSpec {
         size_dip: 11.5,
         weight: 600,
@@ -257,7 +294,6 @@ pub fn render_bubble(
     )?;
 
     // 正文（13 dip Medium，最多 3 行省略）
-    let body_rect = RectDip::new(content_x, card_rect.y + 32.0, content_w, body_h + 2.0);
     draw_text(
         ctx,
         target,
@@ -288,7 +324,7 @@ pub fn render_bubble(
     // 待答 / 告急三联底栏（切回宿主 / 已看 / 另有 N 项）
     if model.has_footer() {
         let fy = card_rect.bottom() - 36.0;
-        let mut cursor_x = content_x;
+        let mut cursor_x = body_rect.x;
         if let Some(primary) = &model.primary_action_label {
             let pw = ((primary.chars().count() as f32) * 12.5 + 32.0).clamp(72.0, 112.0);
             let prect = RectDip::new(cursor_x, fy, pw, 26.0);
@@ -384,8 +420,34 @@ pub fn render_bubble(
         }
     }
 
-    // 保持未使用的 snapped_stroke_rect 导入警告为零的防线（由 draw_rounded_box 使用）
-    let _ = snapped_stroke_rect;
-
     Ok(out)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn every_builtin_companion_line_fits_the_postcard() {
+    use maneki_core::{DRAGON_TEMPLATES, MONKEY_TEMPLATES, STARLIGHT_TEMPLATES};
+
+    let ctx = crate::RenderContext::new().unwrap();
+    for template in STARLIGHT_TEMPLATES.iter().chain(MONKEY_TEMPLATES).chain(DRAGON_TEMPLATES) {
+        let bubble = BubbleModel {
+            tone: BubbleTone::Companion,
+            illustrated: true,
+            source_tag: String::new(),
+            body: template.text.to_string(),
+            primary_action_label: None,
+            secondary_action_label: None,
+            overflow_link_label: None,
+            countdown_progress: None,
+            reading_paused: false,
+            tail_ratio: 0.5,
+        };
+        let (width, height) = bubble.logical_size();
+        let card = RectDip::new(0.0, 0.0, width, height - LayoutDimensions::BUBBLE_TAIL_HEIGHT);
+        let body = bubble.body_rect(card, true);
+        let (_, text_height) = ctx
+            .measure_text(template.text, TypographyScale::BODY_PRIMARY, body.width, true)
+            .unwrap();
+        assert!(text_height <= body.height, "{}: {text_height} > {}", template.id, body.height);
+    }
 }

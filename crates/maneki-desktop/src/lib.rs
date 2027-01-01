@@ -21,6 +21,8 @@ pub mod motion_engine;
 pub mod pet_window;
 pub mod runtime_launcher;
 pub mod single_instance;
+#[cfg(any(windows, test))]
+mod stage;
 pub mod state;
 pub mod windows_ui;
 

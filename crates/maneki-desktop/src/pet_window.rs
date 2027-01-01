@@ -6,11 +6,12 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use maneki_render::atlas::{
-    load_with_index, AtlasIndex, Clip, DecodedPortrait, Display, PortraitSet, Request,
+    load_with_preview, AtlasIndex, Clip, DecodedPortrait, Display, PortraitSet, Request,
     ACTIVE_ATLAS_EXTENSION, HIT_ALPHA,
 };
 use maneki_render::theme::CharacterThemeId;
@@ -22,23 +23,31 @@ use crate::{DesktopError, DesktopResult};
 pub struct PetClipPlayer {
     atlas_root: Option<PathBuf>,
     atlas_index: Option<AtlasIndex>,
+    // home 始终是最新的角色、尺寸和基础状态，换装期间的一次动作也以它为准。
     home: Request,
-    idle: Option<Clip>,
+    base_pending: bool,
+    base_clip: Option<Clip>,
     active: Option<ActiveClip>,
-    wanted: Option<WantedClip>,
-    loading: Option<(Request, JoinHandle<Option<Clip>>)>,
+    pending_action: Option<PendingAction>,
+    loading: Option<Loading>,
     since: Instant,
     painted_frame: Option<u64>,
     reduced_motion: bool,
 }
 
+struct Loading {
+    key: Request,
+    previews: mpsc::Receiver<Clip>,
+    job: JoinHandle<Option<Clip>>,
+}
+
 struct ActiveClip {
+    name: String,
     clip: Clip,
     leg: Option<TravelLeg>,
 }
 
-struct WantedClip {
-    base: bool,
+struct PendingAction {
     key: Request,
     leg: Option<TravelLeg>,
 }
@@ -50,27 +59,18 @@ impl PetClipPlayer {
         edge: u32,
         reduced_motion: bool,
     ) -> Self {
-        let index_file = if ACTIVE_ATLAS_EXTENSION == "vp9" {
-            "vp9-index.json"
-        } else {
-            "native-index.json"
-        };
         let atlas_index = atlas_root
             .as_deref()
-            .and_then(|dir| AtlasIndex::from_file(&dir.join(index_file)));
+            .and_then(|dir| AtlasIndex::from_file(&atlas_index_path(dir)));
         let home = Request::new(character, "idle", edge.clamp(112, 1120), false);
-        let wanted = atlas_index.as_ref().map(|_| WantedClip {
-            base: true,
-            key: home.clone(),
-            leg: None,
-        });
         Self {
             atlas_root,
+            base_pending: atlas_index.is_some(),
             atlas_index,
             home,
-            idle: None,
+            base_clip: None,
             active: None,
-            wanted,
+            pending_action: None,
             loading: None,
             since: Instant::now(),
             painted_frame: None,
@@ -79,7 +79,12 @@ impl PetClipPlayer {
     }
 
     pub fn has_clip_ready(&self) -> bool {
-        self.idle.is_some()
+        self.base_clip.is_some()
+    }
+
+    /// 在途解码完成后由主循环收取，期间以短间隔轮询，失败后恢复空闲等待。
+    pub fn is_loading(&self) -> bool {
+        self.loading.is_some()
     }
 
     pub fn character(&self) -> &str {
@@ -93,6 +98,9 @@ impl PetClipPlayer {
     pub fn set_reduced_motion(&mut self, reduced: bool) {
         if self.reduced_motion != reduced {
             self.reduced_motion = reduced;
+            if reduced {
+                self.stop_active(Instant::now());
+            }
             self.painted_frame = None;
         }
     }
@@ -100,29 +108,25 @@ impl PetClipPlayer {
     pub fn set_expression(&mut self, character: &str, clip: &str, edge: u32) {
         let edge = edge.clamp(112, 1120);
         let next_key = Request::new(character, clip, edge, false);
-        let already_matches = self
-            .wanted
-            .as_ref()
-            .filter(|w| w.base)
-            .map_or(&self.home, |w| &w.key)
-            == &next_key;
-        if already_matches {
+        if self.home == next_key && (self.base_pending || self.base_clip.is_some()) {
             return;
         }
-        if self.atlas_index.is_some() {
-            self.wanted = Some(WantedClip {
-                base: true,
-                key: next_key,
-                leg: None,
-            });
-        } else {
-            self.home = next_key;
-            self.painted_frame = None;
-        }
+        self.stop_active(Instant::now());
+        self.home = next_key;
+        self.base_pending = self.atlas_index.is_some();
+        // 同一角色切换状态时，现有窗口 DIB 和命中位图仍可显示到新首帧就绪。
+        self.base_clip = None;
+        self.painted_frame = None;
     }
 
     pub fn play_action(&mut self, clip: &str, leg: Option<TravelLeg>) {
-        if self.atlas_index.is_none() {
+        if (self.reduced_motion && leg.is_some())
+            || (!self.base_pending && self.base_clip.is_none())
+            || !self
+                .atlas_index
+                .as_ref()
+                .is_some_and(|i| i.lookup(self.character(), clip).is_some())
+        {
             return;
         }
         let key = Request::new(
@@ -131,21 +135,40 @@ impl PetClipPlayer {
             self.edge(),
             leg.as_ref().is_some_and(TravelLeg::facing_left),
         );
-        self.wanted = Some(WantedClip {
-            base: false,
-            key,
-            leg,
-        });
+        self.pending_action = Some(PendingAction { key, leg });
     }
 
     pub fn stop_active(&mut self, now: Instant) {
-        if !self.wanted.as_ref().is_some_and(|w| w.base) {
-            self.wanted = None;
-        }
+        self.pending_action = None;
         if self.active.take().is_some() {
             self.since = now;
             self.painted_frame = None;
         }
+    }
+
+    /// 当前实际播放的一次动作，不含仍在排队或解码的片段。
+    pub fn active_action(&self) -> Option<&str> {
+        self.active.as_ref().map(|a| a.name.as_str())
+    }
+
+    pub(crate) fn action_decoded(&self) -> bool {
+        self.active.as_ref().is_some_and(|a| a.clip.is_complete())
+    }
+
+    pub(crate) fn cancel_travel(&mut self, now: Instant) {
+        if self.pending_action.as_ref().is_some_and(|a| a.leg.is_some()) {
+            self.pending_action = None;
+        }
+        if self.active_leg().is_some() {
+            self.active = None;
+            self.since = now;
+            self.painted_frame = None;
+        }
+    }
+
+    /// 包含排队、解码和播放中的一次动作。取消后仍在退出的旧解码任务不计入。
+    pub fn has_action(&self) -> bool {
+        self.pending_action.is_some() || self.active.is_some()
     }
 
     pub fn active_leg(&self) -> Option<&TravelLeg> {
@@ -156,55 +179,91 @@ impl PetClipPlayer {
         now.saturating_duration_since(self.since)
     }
 
+    /// 与 next_frame_to_paint 共享时间轴，静态头像和减少动态的基础帧无需定时刷新。
+    #[cfg(windows)]
+    pub(crate) fn next_frame_deadline(&self, now: Instant) -> Option<Instant> {
+        (self.base_clip.is_some() && (!self.reduced_motion || self.active.is_some()))
+            .then(|| self.since + crate::motion_engine::next_frame(self.elapsed(now), 30))
+    }
+
+    fn next_load(&self) -> Option<&Request> {
+        if self.base_pending {
+            Some(&self.home)
+        } else if let Some(action) = &self.pending_action {
+            Some(&action.key)
+        } else if self.active.is_none() && self.base_clip.as_ref().is_some_and(|clip| !clip.is_complete()) {
+            // 连续点播和小剧场只在最后一段结束后补齐一次基础循环。
+            Some(&self.home)
+        } else {
+            None
+        }
+    }
+
+    fn finish_load(&mut self, key: &Request, decoded: Option<Clip>, now: Instant) -> bool {
+        // 只有一个在途任务。若首批帧仍在播放，原位换成完整缓存，不能重置时钟或重播片头。
+        if let Some(active) = self.active.as_mut().filter(|a| !a.clip.is_complete() && a.name == key.clip) {
+            if let Some(clip) = decoded {
+                active.clip = clip;
+            } else {
+                // 保留解码期间新点播的动作。
+                self.active = None;
+                self.since = now;
+                self.painted_frame = None;
+            }
+            return true;
+        }
+        if self.base_clip.as_ref().is_some_and(|c| !c.is_complete()) && key == &self.home {
+            self.base_clip = decoded;
+            if self.base_clip.is_none() {
+                self.stop_active(now);
+            }
+            return true;
+        }
+        // 换装、状态更新、拖动或后续点播可能已使当前解码结果失效。
+        if self.next_load() != Some(key) {
+            return false;
+        }
+        if self.base_pending {
+            self.base_pending = false;
+            self.base_clip = decoded;
+            if self.base_clip.is_none() {
+                self.pending_action = None;
+                return false;
+            }
+        } else if let (Some(action), Some(clip)) = (self.pending_action.take(), decoded) {
+            if let Some(base) = &mut self.base_clip {
+                base.retain_intro();
+            }
+            self.active = Some(ActiveClip {
+                name: action.key.clip,
+                clip,
+                leg: action.leg,
+            });
+        } else {
+            return false;
+        }
+        self.since = now;
+        self.painted_frame = None;
+        true
+    }
+
     /// 轮询后台解码并推进单次动作生命周期；返回 `true` 表示片段发生了切换。
     pub fn update(&mut self, now: Instant) -> bool {
+        let awaiting_base = self.base_pending;
         let mut changed = false;
-        if self
-            .loading
-            .as_ref()
-            .is_some_and(|(_, job)| job.is_finished())
-        {
-            let (key, job) = self.loading.take().unwrap();
-            let decoded = job.join().ok().flatten();
-            if self.wanted.as_ref().is_some_and(|w| w.key == key) {
-                let wanted = self.wanted.take().unwrap();
-                if let Some(clip) = decoded {
-                    if wanted.base {
-                        self.home = key;
-                        self.idle = Some(clip);
-                        self.active = None;
-                    } else {
-                        self.active = Some(ActiveClip {
-                            clip,
-                            leg: wanted.leg,
-                        });
-                    }
-                    self.since = now;
-                    self.painted_frame = None;
-                    changed = true;
-                }
-            }
-        }
-
-        if let (None, Some(wanted), Some(index), Some(root)) = (
-            &self.loading,
-            &self.wanted,
-            &self.atlas_index,
-            &self.atlas_root,
-        ) {
-            let key = wanted.key.clone();
-            let index_clone = index.clone();
-            let root_clone = root.clone();
-            if let Ok(job) = thread::Builder::new()
-                .name("maneki-clip-decode".to_string())
-                .spawn(move || load_with_index(&index_clone, &root_clone, &key))
-            {
-                self.loading = Some((wanted.key.clone(), job));
+        if let Some(load) = self.loading.take() {
+            if load.job.is_finished() {
+                let decoded = load.job.join().ok().flatten();
+                changed = self.finish_load(&load.key, decoded, now);
             } else {
-                self.wanted = None;
+                if let Some(preview) = load.previews.try_iter().last() {
+                    changed = self.finish_load(&load.key, Some(preview), now);
+                }
+                self.loading = Some(load);
             }
         }
 
+        self.start_load(now);
         if let Some(active) = &self.active {
             let elapsed = self.elapsed(now);
             let done = match &active.leg {
@@ -218,13 +277,46 @@ impl PetClipPlayer {
                 changed = true;
             }
         }
+        // 未能交付任何基础帧时，也通知主窗从上一帧原画切到安全头像。
+        changed || (awaiting_base && !self.base_pending)
+    }
 
-        changed
+    pub(crate) fn start_load(&mut self, now: Instant) {
+        if let (None, Some(request), Some(index), Some(root)) = (
+            &self.loading,
+            self.next_load(),
+            &self.atlas_index,
+            &self.atlas_root,
+        ) {
+            let request = request.clone();
+            let key = request.clone();
+            let index_clone = index.clone();
+            let root_clone = root.clone();
+            // 插播结束后还有一段可用的基础循环，只接收比它更长的片头，不能倒退。
+            let retained = self.base_clip.as_ref()
+                .filter(|c| !c.is_complete() && request == self.home)
+                .map_or(0, Clip::ready_frames);
+            let (tx, previews) = mpsc::sync_channel(2);
+            if let Ok(job) = thread::Builder::new()
+                .name("maneki-clip-decode".to_string())
+                .spawn(move || {
+                    load_with_preview(&index_clone, &root_clone, &key, Some(&mut |clip| {
+                        if clip.ready_frames() > retained {
+                            let _ = tx.try_send(clip);
+                        }
+                    }))
+                })
+            {
+                self.loading = Some(Loading { key: request, job, previews });
+            } else {
+                self.finish_load(&request, None, now);
+            }
+        }
     }
 
     /// 获取当前需刷新的 `(Clip, frame_index)`（若本帧未变化返回 `None`）。
     pub fn next_frame_to_paint(&mut self, now: Instant) -> Option<(&Clip, usize)> {
-        let idle = self.idle.as_ref()?;
+        let base = self.base_clip.as_ref()?;
         let idx = if self.reduced_motion && self.active.is_none() {
             0
         } else {
@@ -234,7 +326,7 @@ impl PetClipPlayer {
             return None;
         }
         self.painted_frame = Some(idx);
-        let clip = self.active.as_ref().map_or(idle, |a| &a.clip);
+        let clip = self.active.as_ref().map_or(base, |a| &a.clip);
         Some((clip, idx as usize))
     }
 
@@ -244,7 +336,7 @@ impl PetClipPlayer {
             .active
             .as_ref()
             .map(|a| &a.clip)
-            .or(self.idle.as_ref())?;
+            .or(self.base_clip.as_ref())?;
         let idx = if self.reduced_motion && self.active.is_none() {
             0
         } else {
@@ -302,18 +394,34 @@ impl DragTracker {
     }
 }
 
+fn atlas_layout() -> (&'static str, &'static str) {
+    if ACTIVE_ATLAS_EXTENSION == "vp9" {
+        ("vp9", "vp9-index.json")
+    } else {
+        ("atlas", "native-index.json")
+    }
+}
+
+fn workspace_root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("crates/maneki-desktop 位于工作区内")
+}
+
+fn atlas_index_path(dir: &Path) -> PathBuf {
+    let (sub, index) = atlas_layout();
+    let local = dir.join(index);
+    // 只有本仓库的离线构建目录把索引和素材目录并排存放。安装包只读目录内的索引。
+    if dir == workspace_root().join("apps/desktop/native/target").join(sub) && !local.exists() {
+        return dir.with_file_name(index);
+    }
+    local
+}
+
 /// 查找可用的动作片段目录（优先可执行文件同目录 `vp9/` / `atlas/`，其次开发目录）。
 pub fn locate_atlas_dir(current_exe: &Path) -> Option<PathBuf> {
-    let sub = if ACTIVE_ATLAS_EXTENSION == "vp9" {
-        "vp9"
-    } else {
-        "atlas"
-    };
-    let idx = if ACTIVE_ATLAS_EXTENSION == "vp9" {
-        "vp9-index.json"
-    } else {
-        "native-index.json"
-    };
+    let (sub, _) = atlas_layout();
     let mut candidates = Vec::new();
     if let Some(dir) = current_exe.parent() {
         candidates.push(dir.join(sub));
@@ -321,11 +429,14 @@ pub fn locate_atlas_dir(current_exe: &Path) -> Option<PathBuf> {
     }
     if let Ok(cwd) = std::env::current_dir() {
         candidates.push(cwd.join("target").join(sub));
-        candidates.push(cwd.join("apps").join("desktop").join("native").join("target").join(sub));
+        candidates.push(cwd.join("apps/desktop/native/target").join(sub));
+    }
+    if current_exe.starts_with(workspace_root().join("target")) {
+        candidates.push(workspace_root().join("apps/desktop/native/target").join(sub));
     }
     candidates
         .into_iter()
-        .find(|dir| dir.join(idx).is_file())
+        .find(|dir| dir.is_dir() && atlas_index_path(dir).is_file())
 }
 
 /// 查找角色头像 `variants/` 目录（支持安装目录与源码工作区）。
@@ -362,7 +473,7 @@ pub enum PetWindowEvent {
     ContextKey,
     CaptureLost,
     DpiChanged { dpi: u32 },
-    ThemeOrMotionChanged { wparam: usize, lparam: isize },
+    ThemeOrMotionChanged,
     PowerBroadcast { wparam: usize },
     CloseRequested,
     BackendWake,
@@ -378,12 +489,13 @@ pub struct PetWindow {
     events: std::sync::mpsc::Receiver<PetWindowEvent>,
     hit_mask: std::sync::Arc<std::sync::Mutex<AlphaHitMask>>,
     surface: Option<PetDibSurface>,
+    trial_scene: usize,
 }
 
 #[cfg(windows)]
 struct AlphaHitMask {
     edge: u32,
-    alpha: Vec<u8>,
+    bits: Vec<u8>,
 }
 
 #[cfg(windows)]
@@ -391,30 +503,30 @@ impl AlphaHitMask {
     fn empty(edge: u32) -> Self {
         Self {
             edge,
-            alpha: Vec::new(),
+            bits: Vec::new(),
         }
     }
 
     fn update_from_pbgra_u32(&mut self, edge: u32, pixels: &[u32]) {
         self.edge = edge;
-        self.alpha.clear();
-        self.alpha.reserve(pixels.len());
-        for &px in pixels {
-            self.alpha.push((px >> 24) as u8);
+        // 命中只依赖阈值，完整色阶仍保留在 DIB 中。
+        self.bits.resize(pixels.len().div_ceil(8), 0);
+        for (byte, group) in self.bits.iter_mut().zip(pixels.chunks(8)) {
+            *byte = group.iter().enumerate().fold(0, |bits, (i, &px)| {
+                bits | (u8::from(px >> 24 >= HIT_ALPHA) << i)
+            });
         }
     }
 
     fn is_opaque(&self, x: i32, y: i32) -> bool {
-        if self.alpha.is_empty() {
+        if self.bits.is_empty() {
             return true;
         }
         if x < 0 || y < 0 || x >= self.edge as i32 || y >= self.edge as i32 {
             return false;
         }
         let idx = (y as usize) * (self.edge as usize) + (x as usize);
-        self.alpha
-            .get(idx)
-            .is_some_and(|&a| u32::from(a) >= HIT_ALPHA)
+        self.bits.get(idx / 8).is_some_and(|&byte| byte & (1 << (idx % 8)) != 0)
     }
 }
 
@@ -481,13 +593,14 @@ impl PetDibSurface {
         pos: PetPoint,
         clip: &Clip,
         frame: usize,
-        mask: &mut AlphaHitMask,
+        mask: &std::sync::Mutex<AlphaHitMask>,
     ) -> DesktopResult<()> {
         let count = (self.edge * self.edge) as usize;
         // SAFETY: 顶向下 32bpp DIB 仅在 UI 线程写入并提交。
         let dst = unsafe { std::slice::from_raw_parts_mut(self.bits, count) };
         self.display.draw(clip, frame, dst)?;
-        mask.update_from_pbgra_u32(self.edge, dst);
+        // UpdateLayeredWindow 可能重入消息处理，提交时不能持有 WM_NCHITTEST 使用的锁。
+        mask.lock().expect("hit_mask poisoned").update_from_pbgra_u32(self.edge, dst);
         self.commit_layered(hwnd, pos)
     }
 
@@ -496,7 +609,7 @@ impl PetDibSurface {
         hwnd: windows::Win32::Foundation::HWND,
         pos: PetPoint,
         portrait: &DecodedPortrait,
-        mask: &mut AlphaHitMask,
+        mask: &std::sync::Mutex<AlphaHitMask>,
     ) -> DesktopResult<()> {
         let count = (self.edge * self.edge) as usize;
         let dst = unsafe { std::slice::from_raw_parts_mut(self.bits, count) };
@@ -531,7 +644,7 @@ impl PetDibSurface {
                 }
             }
         }
-        mask.update_from_pbgra_u32(self.edge, dst);
+        mask.lock().expect("hit_mask poisoned").update_from_pbgra_u32(self.edge, dst);
         self.commit_layered(hwnd, pos)
     }
 
@@ -540,7 +653,7 @@ impl PetDibSurface {
         hwnd: windows::Win32::Foundation::HWND,
         pos: PetPoint,
         accent_bgra: u32,
-        mask: &mut AlphaHitMask,
+        mask: &std::sync::Mutex<AlphaHitMask>,
     ) -> DesktopResult<()> {
         let edge = self.edge as i32;
         let cx = edge / 2;
@@ -558,7 +671,7 @@ impl PetDibSurface {
                 };
             }
         }
-        mask.update_from_pbgra_u32(self.edge, dst);
+        mask.lock().expect("hit_mask poisoned").update_from_pbgra_u32(self.edge, dst);
         self.commit_layered(hwnd, pos)
     }
 
@@ -566,6 +679,15 @@ impl PetDibSurface {
         &self,
         hwnd: windows::Win32::Foundation::HWND,
         pos: PetPoint,
+    ) -> DesktopResult<()> {
+        self.commit_with_alpha(hwnd, pos, 255)
+    }
+
+    fn commit_with_alpha(
+        &self,
+        hwnd: windows::Win32::Foundation::HWND,
+        pos: PetPoint,
+        opacity: u8,
     ) -> DesktopResult<()> {
         use windows::Win32::Foundation::{COLORREF, POINT, SIZE};
         use windows::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION};
@@ -580,7 +702,7 @@ impl PetDibSurface {
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
-            SourceConstantAlpha: 255,
+            SourceConstantAlpha: opacity,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
         unsafe {
@@ -622,6 +744,14 @@ pub const WM_APP_IPC: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x
 #[cfg(windows)]
 impl PetWindow {
     pub fn create(always_on_top: bool) -> DesktopResult<Self> {
+        Self::create_window(always_on_top, false)
+    }
+
+    pub(crate) fn create_shadow(always_on_top: bool) -> DesktopResult<Self> {
+        Self::create_window(always_on_top, true)
+    }
+
+    fn create_window(always_on_top: bool, shadow: bool) -> DesktopResult<Self> {
         use std::sync::atomic::{AtomicU64, Ordering};
         use std::sync::{mpsc, Arc, Mutex};
         use windows::core::{w, HSTRING, PCWSTR};
@@ -630,7 +760,7 @@ impl PetWindow {
         use windows::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, LoadCursorW, RegisterClassExW, SetWindowLongPtrW, UnregisterClassW,
             GWLP_USERDATA, IDC_HAND, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-            WS_POPUP,
+            WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_POPUP,
         };
 
         static SEQ: AtomicU64 = AtomicU64::new(1);
@@ -657,11 +787,14 @@ impl PetWindow {
             if RegisterClassExW(&wc) == 0 {
                 return Err(DesktopError::Platform("RegisterClassExW(pet) failed".into()));
             }
-            let ex_style = if always_on_top {
+            let mut ex_style = if always_on_top {
                 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST
             } else {
                 WS_EX_LAYERED | WS_EX_TOOLWINDOW
             };
+            if shadow {
+                ex_style |= WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+            }
             let hwnd = match CreateWindowExW(
                 ex_style,
                 PCWSTR::from_raw(class_name.as_ptr()),
@@ -684,6 +817,7 @@ impl PetWindow {
             };
             let state = Box::new(PetWndState {
                 tx,
+                shadow,
                 hit_mask: Arc::clone(&hit_mask),
             });
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
@@ -695,12 +829,45 @@ impl PetWindow {
                 events: rx,
                 hit_mask,
                 surface: None,
+                trial_scene: 0,
             })
         }
     }
 
     pub fn raw_hwnd(&self) -> isize {
         self.hwnd.0 as isize
+    }
+
+    pub(crate) fn is_visible(&self) -> bool {
+        // SAFETY: 宿主窗口在 UI 循环结束之后才释放。
+        unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(self.hwnd).as_bool() }
+    }
+
+    /// 仅供隔离试用采样。低 18 位为场景，上方 12 位是成功提交的源帧计数。
+    pub(crate) fn mark_trial_scene(
+        &mut self,
+        character: CharacterThemeId,
+        edge: u32,
+        phase: TrialPhase,
+        presented: bool,
+    ) {
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::UI::WindowsAndMessaging::SetPropW;
+        let role = match character {
+            CharacterThemeId::StarlightNeko => 1,
+            CharacterThemeId::MomoMonkey => 2,
+            CharacterThemeId::TaroDragon => 3,
+        };
+        let sequence = ((self.trial_scene >> 18) + usize::from(presented)) & 0xfff;
+        let value = (sequence << 18) | (role << 16) | ((edge as usize) << 4) | phase as usize;
+        if value == self.trial_scene {
+            return;
+        }
+        // SAFETY: 使用本进程拥有的 HWND，非零整数作为属性值，接收方不解引用。
+        let value_handle = HANDLE(value as *mut _);
+        if unsafe { SetPropW(self.hwnd, windows::core::w!("ManekiV3.TrialScene"), Some(value_handle)) }.is_ok() {
+            self.trial_scene = value;
+        }
     }
 
     pub fn try_recv_event(&self) -> Option<PetWindowEvent> {
@@ -770,11 +937,37 @@ impl PetWindow {
         frame: usize,
     ) -> DesktopResult<()> {
         self.ensure_surface(edge)?;
-        let mut mask = self.hit_mask.lock().expect("hit_mask poisoned");
         self.surface
             .as_mut()
             .unwrap()
-            .present_clip(self.hwnd, pos, clip, frame, &mut mask)
+            .present_clip(self.hwnd, pos, clip, frame, &self.hit_mask)
+    }
+
+    pub(crate) fn present_shadow(
+        &mut self,
+        pos: PetPoint,
+        clip: &Clip,
+        frame: usize,
+        opacity: u8,
+        mirror: bool,
+    ) -> DesktopResult<()> {
+        let first = self.surface.is_none();
+        self.ensure_surface(clip.display_edge())?;
+        let surface = self.surface.as_mut().unwrap();
+        let edge = surface.edge as usize;
+        // SAFETY: 本窗口独占 32bpp DIB，缓冲区大小由 ensure_surface 校验。
+        let pixels = unsafe { std::slice::from_raw_parts_mut(surface.bits, edge * edge) };
+        surface.display.draw(clip, frame, pixels)?;
+        if mirror {
+            for row in pixels.chunks_exact_mut(edge) {
+                row.reverse();
+            }
+        }
+        surface.commit_with_alpha(self.hwnd, pos, opacity)?;
+        if first {
+            self.show_no_activate();
+        }
+        Ok(())
     }
 
     pub fn present_portrait_fallback(
@@ -785,12 +978,11 @@ impl PetWindow {
         portraits: &PortraitSet,
     ) -> DesktopResult<()> {
         self.ensure_surface(edge)?;
-        let mut mask = self.hit_mask.lock().expect("hit_mask poisoned");
         if let Some(decoded) = portraits.get(character, edge.min(256)) {
             self.surface
                 .as_mut()
                 .unwrap()
-                .present_portrait(self.hwnd, pos, decoded, &mut mask)
+                .present_portrait(self.hwnd, pos, decoded, &self.hit_mask)
         } else {
             // 安全圆形色块兜底
             let accent = match character {
@@ -801,7 +993,7 @@ impl PetWindow {
             self.surface
                 .as_mut()
                 .unwrap()
-                .present_placeholder(self.hwnd, pos, accent, &mut mask)
+                .present_placeholder(self.hwnd, pos, accent, &self.hit_mask)
         }
     }
 
@@ -815,10 +1007,24 @@ impl PetWindow {
 }
 
 #[cfg(windows)]
+pub(crate) enum TrialPhase {
+    Idle = 1,
+    Action = 2,
+    Overlay = 3,
+    Other = 4,
+    Fallback = 5,
+}
+
+#[cfg(windows)]
 impl Drop for PetWindow {
     fn drop(&mut self) {
         self.surface = None;
         unsafe {
+            if self.trial_scene != 0 {
+                let _ = windows::Win32::UI::WindowsAndMessaging::RemovePropW(
+                    self.hwnd, windows::core::w!("ManekiV3.TrialScene"),
+                );
+            }
             let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(self.hwnd);
             let _ = windows::Win32::UI::WindowsAndMessaging::UnregisterClassW(
                 windows::core::PCWSTR::from_raw(self.class_name.as_ptr()),
@@ -830,6 +1036,7 @@ impl Drop for PetWindow {
 
 #[cfg(windows)]
 struct PetWndState {
+    shadow: bool,
     tx: std::sync::mpsc::Sender<PetWindowEvent>,
     hit_mask: std::sync::Arc<std::sync::Mutex<AlphaHitMask>>,
 }
@@ -863,6 +1070,7 @@ unsafe extern "system" fn pet_wnd_proc(
 
     match msg {
         WM_ERASEBKGND => LRESULT(1),
+        WM_NCHITTEST if state.shadow => LRESULT(HTTRANSPARENT as isize),
         WM_NCHITTEST => {
             let sx = (lparam.0 & 0xFFFF) as i16 as i32;
             let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
@@ -928,10 +1136,8 @@ unsafe extern "system" fn pet_wnd_proc(
             LRESULT(0)
         }
         WM_SETTINGCHANGE => {
-            let _ = state.tx.send(PetWindowEvent::ThemeOrMotionChanged {
-                wparam: wparam.0,
-                lparam: lparam.0,
-            });
+            // lParam 的字符串仅在消息回调期间有效，出队时直接重读系统设置。
+            let _ = state.tx.send(PetWindowEvent::ThemeOrMotionChanged);
             LRESULT(0)
         }
         WM_POWERBROADCAST => {
@@ -951,5 +1157,264 @@ unsafe extern "system" fn pet_wnd_proc(
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+#[cfg(test)]
+mod player_tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn hit_mask_matches_every_alpha_across_odd_rows_and_resizes() {
+        let mut mask = AlphaHitMask::empty(17);
+        for edge in [17u32, 112, 9, 396] {
+            let pixels: Vec<_> = (0..edge * edge).map(|i| (i % 256) << 24).collect();
+            mask.update_from_pbgra_u32(edge, &pixels);
+            assert_eq!(mask.bits.len(), pixels.len().div_ceil(8));
+            for (i, &px) in pixels.iter().enumerate() {
+                let x = (i as u32 % edge) as i32;
+                let y = (i as u32 / edge) as i32;
+                assert_eq!(mask.is_opaque(x, y), px >> 24 >= HIT_ALPHA);
+            }
+            assert!(!mask.is_opaque(-1, 2));
+            assert!(!mask.is_opaque(edge as i32, 2));
+        }
+    }
+
+    fn switching_player() -> PetClipPlayer {
+        let mut player = PetClipPlayer::new(None, "starlight-neko", 224, false);
+        player.atlas_index = Some(
+            AtlasIndex::from_json_str(
+                r#"{"momo-monkey":{
+                    "idle":{"frames":3,"bytes":1,"sha256":""},
+                    "wave":{"frames":3,"bytes":1,"sha256":""},
+                    "walk":{"frames":3,"bytes":1,"sha256":""}
+                }}"#,
+            )
+            .unwrap(),
+        );
+        player.set_expression("momo-monkey", "idle", 264);
+        player.play_action("wave", None);
+        player
+    }
+
+    #[test]
+    fn switching_character_then_waving_uses_the_new_pack_and_size() {
+        let mut player = switching_player();
+        assert_eq!(player.character(), "momo-monkey");
+        assert_eq!(player.edge(), 264);
+        assert_eq!(player.active_action(), None);
+        assert!(player.has_action());
+        let base = Request::new("momo-monkey", "idle", 264, false);
+        assert_eq!(player.next_load(), Some(&base));
+        let wave = Request::new("momo-monkey", "wave", 264, false);
+        assert_eq!(player.pending_action.as_ref().unwrap().key, wave);
+        player.set_expression("momo-monkey", "idle", 264);
+        assert!(player.has_action());
+        player.stop_active(Instant::now());
+        assert!(!player.has_action());
+        assert_eq!(player.next_load(), Some(&base));
+    }
+
+    #[test]
+    fn stale_results_are_discarded_when_the_pack_changes() {
+        let mut player = switching_player();
+        let stale = player.home.clone();
+        player.set_expression("taro-dragon", "working", 224);
+        assert!(!player.has_action());
+        assert!(!player.finish_load(&stale, None, Instant::now()));
+        assert_eq!(player.next_load(), Some(&player.home));
+    }
+
+    #[test]
+    fn failed_base_drops_the_pending_action_and_allows_an_explicit_retry() {
+        let mut player = switching_player();
+        let base = player.home.clone();
+        assert!(!player.finish_load(&base, None, Instant::now()));
+        assert!(!player.has_clip_ready());
+        assert!(!player.has_action());
+        assert!(!player.is_loading());
+        assert!(player.next_load().is_none());
+        player.set_expression("momo-monkey", "idle", 264);
+        assert_eq!(player.next_load(), Some(&base));
+    }
+
+    #[test]
+    fn reduced_motion_stops_pending_motion_but_allows_new_manual_actions() {
+        let mut player = switching_player();
+        player.set_reduced_motion(true);
+        assert!(!player.has_action());
+        let leg = TravelLeg {
+            from: PetPoint::default(),
+            to: PetPoint { x: 120, y: 0 },
+            duration: Duration::from_secs(1),
+            run: false,
+        };
+        player.play_action("walk", Some(leg));
+        player.play_action("unknown", None);
+        assert!(!player.has_action());
+        player.play_action("wave", None);
+        assert!(player.has_action());
+    }
+
+    #[test]
+    fn installed_atlas_never_uses_a_parent_index() {
+        let (sub, index) = atlas_layout();
+        let installed = workspace_root().join("install").join(sub);
+        assert_eq!(atlas_index_path(&installed), installed.join(index));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "需要离线动作包验证首批画面与完整片段交接"]
+    fn real_preview_keeps_the_timeline_and_never_revives_cancelled_actions() {
+        let root = locate_atlas_dir(&workspace_root().join("target/debug/maneki-desktop.exe"))
+            .expect("离线动作包");
+        let index = AtlasIndex::from_file(&atlas_index_path(&root)).unwrap();
+        let mut player = PetClipPlayer::new(Some(root.clone()), "taro-dragon", 112, false);
+        let load = |key: &Request| {
+            let mut previews = Vec::new();
+            let full = load_with_preview(&index, &root, key, Some(&mut |clip| {
+                previews.push(clip);
+            })).unwrap();
+            let [first, next]: [Clip; 2] = previews.try_into().unwrap();
+            assert_eq!([first.ready_frames(), next.ready_frames()], [6, 18]);
+            assert!(full.is_complete());
+            let mut a = vec![0; 112 * 112];
+            let mut b = a.clone();
+            for partial in [&first, &next] {
+                assert!(!partial.is_complete());
+                assert_eq!(partial.frame_count(), full.frame_count());
+                for i in 0..=partial.ready_frames() {
+                    assert_eq!(partial.has_frame(i), i < partial.ready_frames());
+                    assert!(full.has_frame(i));
+                    assert!(partial.paint(i, &mut a));
+                    assert!(full.paint(i.min(partial.ready_frames() - 1), &mut b));
+                    assert_eq!(a, b);
+                }
+            }
+            (first, next, full)
+        };
+        let start = Instant::now();
+        let later = start + Duration::from_millis(110);
+        let base = player.home.clone();
+        let (first, next, full) = load(&base);
+        assert!(player.finish_load(&base, Some(first), start));
+        assert_eq!(player.next_frame_to_paint(start).unwrap().1, 0);
+        assert!(player.finish_load(&base, Some(next), later));
+        assert_eq!(player.next_frame_to_paint(later).unwrap().1, 3);
+        let late = start + Duration::from_millis(405);
+        let (clip, frame) = player.next_frame_to_paint(late).unwrap();
+        assert_eq!(frame, 12);
+        assert!(clip.has_frame(frame));
+        assert!(player.finish_load(&base, Some(full), late));
+        assert!(player.next_frame_to_paint(late).is_none());
+        player.play_action("dance", None);
+        let dance = player.next_load().unwrap().clone();
+        let (first, next, full) = load(&dance);
+        assert!(player.finish_load(&dance, Some(first.clone()), start));
+        assert!(player.finish_load(&dance, Some(next), later));
+        assert!(!player.action_decoded());
+        player.stop_active(later);
+        assert!(!player.finish_load(&dance, Some(full), later));
+        assert!(!player.has_action());
+        player.play_action("dance", None);
+        assert!(player.finish_load(&dance, Some(first), start));
+        player.play_action("bow", None);
+        assert!(player.finish_load(&dance, None, later));
+        assert!(player.has_clip_ready());
+        assert_eq!(player.next_load().unwrap().clip, "bow");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "需要离线动作包验证大尺寸循环恢复"]
+    fn large_loop_restores_full_frames_on_the_same_clock_after_a_short_action() {
+        let root = locate_atlas_dir(&workspace_root().join("target/debug/maneki-desktop.exe"))
+            .expect("离线动作包");
+        let index = AtlasIndex::from_file(&atlas_index_path(&root)).unwrap();
+        let mut player = PetClipPlayer::new(Some(root.clone()), "starlight-neko", 396, false);
+        let start = Instant::now();
+        let base = player.home.clone();
+        let original = load_with_preview(&index, &root, &base, None).unwrap();
+        let mut expected = vec![0; original.stored_edge().pow(2) as usize];
+        let mut actual = expected.clone();
+        assert!(player.finish_load(&base, Some(original.clone()), start));
+        player.play_action("wave", None);
+        let wave = player.next_load().unwrap().clone();
+        let action = load_with_preview(&index, &root, &wave, None).unwrap();
+        assert!(player.finish_load(&wave, Some(action), start));
+        let retained = player.base_clip.as_ref().unwrap();
+        assert!(!retained.is_complete());
+        assert!(retained.pixel_storage_bytes() < original.pixel_storage_bytes() / 2);
+        assert!(player.next_load().is_none());
+        let end = start + Duration::from_secs(6);
+        assert!(player.update(end));
+        assert!(!player.has_action());
+        assert_eq!(player.next_load(), Some(&base));
+        player.start_load(end);
+        for frame in 0u64..9 {
+            let now = end + Duration::from_millis((frame * 1_000).div_ceil(30));
+            let (clip, idx) = player.next_frame_to_paint(now).unwrap();
+            assert_eq!(idx, frame as usize);
+            assert!(original.paint(idx, &mut expected) && clip.paint(idx, &mut actual));
+            assert_eq!(actual, expected);
+        }
+        let resumed = end + Duration::from_millis(450);
+        while player.is_loading() {
+            assert!(start.elapsed() < Duration::from_secs(15));
+            thread::sleep(Duration::from_millis(5));
+            player.update(resumed);
+        }
+        let (clip, idx) = player.next_frame_to_paint(resumed).unwrap();
+        assert!(clip.is_complete());
+        assert_eq!(idx, 13);
+        assert!(original.paint(idx, &mut expected) && clip.paint(idx, &mut actual));
+        assert_eq!(actual, expected);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "需要 apps/desktop/native/target 下的离线 PNG 或 VP9 动作包"]
+    fn real_atlas_switch_plays_wave_once_then_returns_to_static_base() {
+        let exe = workspace_root().join("target/debug/maneki-desktop.exe");
+        let root = locate_atlas_dir(&exe).expect("离线动作包");
+        let mut player = PetClipPlayer::new(Some(root), "starlight-neko", 112, false);
+        let start = Instant::now();
+        player.update(start);
+        assert!(player.is_loading());
+        player.set_expression("momo-monkey", "working", 128);
+        player.play_action("wave", None);
+        while player.active_action().is_none() || player.is_loading() {
+            assert!(start.elapsed() < Duration::from_secs(10), "动作解码超时");
+            assert!(player.has_action(), "动作未播放");
+            thread::sleep(Duration::from_millis(5));
+            player.update(start);
+        }
+        assert_eq!(player.character(), "momo-monkey");
+        assert_eq!(player.active_action(), Some("wave"));
+        assert!(!player.is_loading());
+        let (wave, frame) = player.next_frame_to_paint(start).unwrap();
+        assert_eq!(wave.display_edge(), 128);
+        assert_eq!(frame, 0);
+        let end = start + Duration::from_secs(5);
+        assert!(player.update(end));
+        assert!(!player.has_action());
+        assert_eq!(player.home.clip, "working");
+        // 一次动作解码失败也不能丢失正在使用的基础状态。
+        player.play_action("wave", None);
+        let failed = player.next_load().unwrap().clone();
+        assert!(!player.finish_load(&failed, None, end));
+        assert!(!player.has_action());
+        assert!(player.has_clip_ready());
+        player.set_reduced_motion(true);
+        assert_eq!(player.next_frame_to_paint(end).unwrap().1, 0);
+        assert!(player.next_frame_deadline(end).is_none());
+        assert!(player
+            .next_frame_to_paint(end + Duration::from_secs(1))
+            .is_none());
+        player.set_reduced_motion(false);
+        assert_eq!(player.next_frame_deadline(end), Some(end + Duration::from_nanos(33_333_334)));
     }
 }

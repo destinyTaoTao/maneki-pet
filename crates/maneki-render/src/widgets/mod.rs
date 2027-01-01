@@ -29,7 +29,7 @@ pub use settings::{
     ActionCategory, ActionGridItem, AuditFilterKind, AuditTimelineRow, CompanionshipSettingsModel,
     ConnectionHostRow, ConnectionHostStatus, DiagnosticsHealthStrip, DiagnosticsSettingsModel,
     HostDetailModel, PairedClientCard, PairedClientGroup, PreferenceSettingsModel,
-    SettingsFlyoutModel, SettingsTab,
+    SettingsFlyoutModel, SettingsTab, StageShow,
 };
 pub use usage::{
     ApiDrawerTestResult, ApiKeyDrawerModel, UsageFreshness, UsageFlyoutModel, UsageProviderCard,
@@ -161,6 +161,7 @@ pub enum HitAction {
     SettingsSelectCharacter(CharacterThemeId),
     SettingsSelectActionCategory(ActionCategory),
     SettingsPlayAction(String),
+    SettingsPlayShow(StageShow),
     SettingsToggleMusicDance,
     SettingsToggleMurmur,
     SettingsSelectMurmurHours(u8),
@@ -361,6 +362,7 @@ impl UiRenderOutput {
             .iter()
             .filter(|h| h.focusable)
             .map(|h| h.id.as_str())
+            .chain(self.edit_frames.iter().map(|frame| frame.id.as_str()))
             .collect()
     }
 
@@ -477,7 +479,7 @@ pub fn render_scene(
     let origin = PointDip { x: pad, y: pad };
     let mut output = match &scene.view {
         UiView::AmbientPill(m) => ambient::render_ambient_pill(ctx, target, scene, m, origin, dpi)?,
-        UiView::Bubble(m) => bubble::render_bubble(ctx, target, scene, m, origin, dpi)?,
+        UiView::Bubble(m) => bubble::render_with_portraits(ctx, target, scene, m, origin, dpi, portraits)?,
         UiView::ArcDock(m) => arc_dock::render_arc_dock(ctx, target, scene, m, origin, dpi)?,
         UiView::Progress(m) => progress::render_progress_flyout(ctx, target, scene, m, origin, dpi)?,
         UiView::Usage(m) => usage::render_usage_flyout(ctx, target, scene, m, origin, dpi)?,
@@ -540,5 +542,15 @@ mod tests {
         assert_eq!(out.cycle_focus(Some("card"), false).as_deref(), Some("ack_btn"));
         assert_eq!(out.cycle_focus(Some("ack_btn"), false).as_deref(), Some("card"));
         assert_eq!(out.cycle_focus(Some("card"), true).as_deref(), Some("ack_btn"));
+        out.push_edit_frame(EditFrameRect {
+            id: "key".into(),
+            outer_rect: RectDip::default(),
+            inner_edit_rect: RectDip::default(),
+            is_password: true,
+            placeholder: String::new(),
+            focused: false,
+        });
+        assert_eq!(out.cycle_focus(Some("card"), true).as_deref(), Some("key"));
+        assert_eq!(out.cycle_focus(Some("key"), false).as_deref(), Some("card"));
     }
 }

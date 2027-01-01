@@ -38,6 +38,7 @@ fn sample_arc_dock() -> ArcDockModel {
 fn sample_waiting_bubble() -> BubbleModel {
     BubbleModel {
         tone: BubbleTone::Waiting,
+        illustrated: false,
         source_tag: "Codex · maneki-pet".into(),
         body: "已完成 crates/maneki-render 初步实现，\u{202E}需要确认是否直接执行全量视觉快照回归？".into(),
         primary_action_label: Some("切回宿主".into()),
@@ -46,6 +47,80 @@ fn sample_waiting_bubble() -> BubbleModel {
         countdown_progress: Some(0.68),
         reading_paused: true,
         tail_ratio: 0.5,
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn companion_stamps_follow_character_and_fall_back_to_plain_text() {
+    let portraits = PortraitSet::load_from_variants_dir(&variants_dir(), 136);
+    for &character in ALL_CHARACTER_THEMES {
+        for polarity in [SystemTheme::Light, SystemTheme::Dark] {
+            let theme = ThemeTokens::new(character, polarity);
+            for (dpi, body) in [
+                (96, "早呀！".to_string()),
+                (144, "树叶底下凉快，我在这儿歇会儿。".to_string()),
+                (192, "星星排着队从桌角走过去。".repeat(14)),
+            ] {
+                let model = BubbleModel {
+                    tone: BubbleTone::Companion,
+                    illustrated: true,
+                    source_tag: character.display_name().into(),
+                    body,
+                    primary_action_label: None,
+                    secondary_action_label: None,
+                    overflow_link_label: None,
+                    countdown_progress: Some(0.63),
+                    reading_paused: false,
+                    tail_ratio: 0.5,
+                };
+                let scene = UiScene::new(theme, UiView::Bubble(model.clone()));
+                let render = |set| render_scene_to_png_bytes(&scene, dpi, set, None).unwrap();
+                let (illustrated, out) = render(Some(&portraits));
+                let (plain, fallback) = render(None);
+                assert!(illustrated.starts_with(PNG_MAGIC));
+                assert_ne!(illustrated, plain, "{character:?} {polarity:?} {dpi} DPI");
+                assert_eq!(fallback.hits, out.hits);
+                assert_eq!(out.hits.len(), 2);
+                assert_eq!(out.size_dip, scene.logical_size());
+                let card = out.hits[0].rect;
+                assert_eq!(card.width, model.logical_size().0);
+                assert_eq!(card.height + LayoutDimensions::BUBBLE_TAIL_HEIGHT, model.logical_size().1);
+                assert!(card.width <= LayoutDimensions::BUBBLE_MAX_WIDTH);
+                let close = &out.hits[1];
+                assert_eq!(close.id, "bubble_close");
+                assert_eq!(out.hit_test(close.rect.center()).unwrap().action, HitAction::Close);
+                assert!(close.rect.right() <= card.right());
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn only_local_companion_bubbles_can_use_portraits() {
+    let theme = ThemeTokens::new(CharacterThemeId::MomoMonkey, SystemTheme::Light);
+    let portraits = PortraitSet::load_from_variants_dir(&variants_dir(), 102);
+    let mut model = sample_waiting_bubble();
+    for tone in [BubbleTone::Waiting, BubbleTone::Reminder, BubbleTone::Alert, BubbleTone::Companion] {
+        model.tone = tone;
+        model.illustrated = tone != BubbleTone::Companion;
+        if tone != BubbleTone::Waiting {
+            model.primary_action_label = None;
+            model.secondary_action_label = None;
+            model.overflow_link_label = None;
+            model.body = "任务已完成，等待下一步操作。".into();
+        }
+        let scene = UiScene::new(theme, UiView::Bubble(model.clone()));
+        let (png, out) = render_scene_to_png_bytes(&scene, 144, Some(&portraits), None).unwrap();
+        let plain = render_scene_to_png_bytes(&scene, 144, None, None).unwrap().0;
+        assert_eq!(png, plain);
+        assert_eq!(out.hits[0].rect.width, model.logical_size().0);
+        assert_eq!(out.hits.len(), if model.has_footer() { 5 } else { 2 });
+        for hit in &out.hits {
+            assert!(hit.rect.right() <= out.size_dip.0);
+            assert!(hit.rect.bottom() <= out.size_dip.1);
+        }
     }
 }
 

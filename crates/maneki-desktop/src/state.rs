@@ -6,12 +6,13 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use maneki_cli::setup::{drop_reason_label_zh, HostDoctorInspection};
-use maneki_core::routine::{AppearanceMode, DesktopMotionMode, PetSize, RoutineFrequency, RoutineView};
+use maneki_core::routine::{AppearanceMode, DesktopMotionMode, PetSize, RoutineView};
 use maneki_core::{
     arbitrate_pet_state, build_session_board, calculate_pace, has_quota_ratio,
     normalize_usage_provider_order, sanitize_plain_text, select_tightest_window, session_location,
     sort_windows_lowest_remaining_first, AgentUsageReason, AgentUsageStatus, AgentUsageView,
-    AuditCategory, AuditEvent, AuditKind, FreshnessState, HostRegistry, ObservationHost,
+    AuditCategory, AuditEvent, AuditKind, CompanionBusyReason, CompanionCharacter,
+    CompanionDisplayState, FreshnessState, HostRegistry, ObservationHost,
     ObservationPhase, PersonalReminder, PetState, SessionBoardRow, SessionObservationSource,
     UsageProviderConfigSummary, UsageProviderId, UsageRegion, USAGE_PROVIDERS,
 };
@@ -62,10 +63,22 @@ pub enum BubbleContext {
     },
     Reminder,
     Companion,
+    AutomaticCompanion,
+    Expression,
     FocusConfirmation,
     MigrationWelcome,
     TestPing,
     Notice,
+}
+
+impl BubbleContext {
+    pub fn is_companion(&self) -> bool {
+        matches!(self, Self::Companion | Self::AutomaticCompanion)
+    }
+
+    pub fn is_important(&self) -> bool {
+        matches!(self, Self::Reminder | Self::Waiting { .. } | Self::QuotaAlert { .. })
+    }
 }
 
 /// 内存中活跃展示的 Tier 1 气泡状态。
@@ -100,6 +113,7 @@ impl ActiveBubble {
     pub fn to_widget_model(&self) -> BubbleModel {
         BubbleModel {
             tone: self.tone,
+            illustrated: self.context.is_companion(),
             source_tag: self.source_tag.clone(),
             body: self.body.clone(),
             primary_action_label: self.primary_action.clone(),
@@ -195,6 +209,8 @@ pub struct DesktopAppState {
     pub port: u16,
     pub runtime_connected: bool,
     pub ws_connected: bool,
+    /// 当前事件连接是否已收到会话快照，防止重连窗口误发主动陪伴。
+    pub sessions_synced: bool,
     pub dnd_enabled: bool,
     pub reduce_motion: bool,
     pub system_theme: SystemTheme,
@@ -217,6 +233,10 @@ pub struct DesktopAppState {
     // 活跃观察快照与等待队列
     pub observation_sources: Vec<SessionObservationSource>,
     pub board_rows: Vec<SessionBoardRow>,
+    // 看板只展示前 20 行；计数和常驻动画必须按完整快照仲裁。
+    board_waiting: u32,
+    board_active: u32,
+    board_state: PetState,
     pub queued_waitings: VecDeque<WaitingObservationPayload>,
     pub reminders: Vec<PersonalReminder>,
     pub show_reminders_view: bool,
@@ -299,6 +319,7 @@ impl DesktopAppState {
             port,
             runtime_connected: false,
             ws_connected: false,
+            sessions_synced: false,
             dnd_enabled: false,
             reduce_motion,
             system_theme,
@@ -315,6 +336,9 @@ impl DesktopAppState {
             pet_fullscreen_paused: false,
             observation_sources: Vec::new(),
             board_rows: Vec::new(),
+            board_waiting: 0,
+            board_active: 0,
+            board_state: PetState::Idle,
             queued_waitings: VecDeque::new(),
             reminders: Vec::new(),
             show_reminders_view: false,
@@ -390,25 +414,8 @@ impl DesktopAppState {
 
     /// 仲裁当前桌宠实际应展示的持续动画状态（结合观察快照 + 外部表达 + 勿扰睡眠）。
     pub fn arbitrated_pet_state(&self) -> PetState {
-        let mut states = vec![self.expression_state];
-        for row in &self.board_rows {
-            if !row.connected {
-                continue;
-            }
-            let st = match row.session.phase {
-                ObservationPhase::WaitingInput => PetState::WaitingInput,
-                ObservationPhase::Working => PetState::Working,
-                ObservationPhase::Thinking => PetState::Thinking,
-                ObservationPhase::Failed => PetState::Error,
-                ObservationPhase::Completed => PetState::Celebrating,
-                ObservationPhase::Cancelled => PetState::Idle,
-            };
-            states.push(st);
-        }
-        if self.dnd_enabled {
-            states.push(PetState::Sleeping);
-        }
-        arbitrate_pet_state(states)
+        arbitrate_pet_state([self.expression_state, self.board_state]
+            .into_iter().chain(self.dnd_enabled.then_some(PetState::Sleeping)))
     }
 
     /// 返回当前桌宠主画布应播放的循环基础片段名（含 3 秒状态预览优先覆盖）。
@@ -436,27 +443,48 @@ impl DesktopAppState {
     }
 
     pub fn waiting_count(&self) -> u32 {
-        self.board_rows
-            .iter()
-            .filter(|r| r.connected && r.session.phase == ObservationPhase::WaitingInput)
-            .count() as u32
+        self.board_waiting
     }
 
     pub fn active_working_count(&self) -> u32 {
-        self.board_rows
-            .iter()
-            .filter(|r| {
-                r.connected
-                    && matches!(
-                        r.session.phase,
-                        ObservationPhase::Working | ObservationPhase::Thinking
-                    )
-            })
-            .count() as u32
+        self.board_active
     }
 
     pub fn has_busy_or_waiting(&self) -> bool {
         self.waiting_count() > 0 || self.active_working_count() > 0
+    }
+
+    pub fn companion_character(&self) -> CompanionCharacter {
+        match self.selected_character() {
+            CharacterThemeId::StarlightNeko => CompanionCharacter::Starlight,
+            CharacterThemeId::MomoMonkey => CompanionCharacter::Monkey,
+            CharacterThemeId::TaroDragon => CompanionCharacter::Dragon,
+        }
+    }
+
+    pub fn important_bubble(&self) -> bool {
+        self.active_bubble.as_ref().is_some_and(|b| b.context.is_important())
+    }
+
+    pub fn companion_display(&self, activity_seq: u64, dragging: bool, playing: bool) -> CompanionDisplayState {
+        let mut busy_reasons = Vec::new();
+        if dragging {
+            busy_reasons.push(CompanionBusyReason::Drag);
+        }
+        if self.arc_dock_open || self.active_flyout.is_some() {
+            busy_reasons.push(CompanionBusyReason::Panel);
+        }
+        if !self.sessions_synced || playing || self.active_bubble.is_some() || !self.queued_waitings.is_empty()
+            || self.dnd_enabled || self.active_pet_clip_name() != "idle" || self.has_busy_or_waiting()
+        {
+            busy_reasons.push(CompanionBusyReason::Important);
+        }
+        CompanionDisplayState {
+            visible: self.pet_visible && !self.pet_fullscreen_paused,
+            activity_seq,
+            busy_reasons,
+            character: Some(self.companion_character()),
+        }
     }
 
     /// 判断是否应在首次启动时弹出可跳过两步初次引导卡（见 `docs/architecture.md §10.7`）。
@@ -474,12 +502,15 @@ impl DesktopAppState {
         !any_configured
     }
 
-    /// 重建规范化排序的守夜看板列表，并更新持续忙碌起点。
-    pub fn rebuild_session_board(&mut self, now_ms: i64) {
-        let view = build_session_board(&self.observation_sources, None);
-        let mut rows = view.visible;
+    /// 本地分组不参与待答撤回判定。WS 消息可能早于对应的快照。
+    pub(crate) fn regroup_session_board(&mut self) {
+        self.board_rows = build_session_board(&self.observation_sources, None).visible;
+        self.sort_board_rows();
+    }
+
+    fn sort_board_rows(&mut self) {
         if self.progress_group_mode == ProgressGroupMode::ByHost {
-            rows.sort_by(|a, b| {
+            self.board_rows.sort_by(|a, b| {
                 a.host
                     .as_str()
                     .cmp(b.host.as_str())
@@ -487,7 +518,34 @@ impl DesktopAppState {
                     .then_with(|| b.session.observed_at.cmp(&a.session.observed_at))
             });
         }
-        self.board_rows = rows;
+    }
+
+    /// 只在应用新快照或断开连接时刷新业务状态，避免分组和可见行截断影响待答。
+    pub fn rebuild_session_board(&mut self, now_ms: i64) {
+        let view = build_session_board(&self.observation_sources, None);
+        self.board_rows = view.visible;
+        self.sort_board_rows();
+        self.board_waiting = view.waiting as u32;
+        self.board_active = view.active as u32;
+        self.board_state = arbitrate_pet_state(view.rows.iter().filter(|row| row.connected)
+            .filter_map(|row| match row.session.phase {
+                ObservationPhase::WaitingInput => Some(PetState::WaitingInput),
+                ObservationPhase::Working => Some(PetState::Working),
+                ObservationPhase::Thinking => Some(PetState::Thinking),
+                ObservationPhase::Failed | ObservationPhase::Completed | ObservationPhase::Cancelled => None,
+            }));
+        self.queued_waitings.retain(|w| {
+            view.rows.iter().any(|row| {
+                row.connected && row.session.phase == ObservationPhase::WaitingInput
+                    && row.session.acknowledged != Some(true)
+                    && row.client_id == w.client_id && row.source_id == w.source_id
+                    && row.host == w.host && row.session.session_id == w.session_id
+                    && w.selection_id.as_ref().map_or(true, |id| row.session.selection_id.as_ref() == Some(id))
+            }) || self.observation_sources.iter().any(|source| {
+                source.connected && source.truncated && source.client_id == w.client_id
+                    && source.source_id == w.source_id && !source.sessions.iter().any(|s| s.session_id == w.session_id)
+            })
+        });
         if self.active_working_count() > 0 || self.waiting_count() > 0 {
             self.busy_since_ms.get_or_insert(now_ms);
         } else {
@@ -886,15 +944,17 @@ impl DesktopAppState {
     pub fn build_settings_model(&self, now_ms: i64) -> SettingsFlyoutModel {
         let actions = build_actions_for_category(self.action_category, self.active_action_id.as_deref());
 
-        let murmur_hours = match self.routine.frequency {
-            RoutineFrequency::Often => 2,
-            RoutineFrequency::Normal => 4,
-            RoutineFrequency::Quiet => 8,
-        };
+        let murmur_hours = self.routine.frequency.hours() as u8;
         let murmur_snoozed = self
             .murmur_snoozed_until_ms
             .is_some_and(|until| now_ms < until);
         let weather_summary = match (&self.routine.place, &self.routine.forecast) {
+            (Some(place), Some(fc)) if self.weather_expanded => {
+                let rain = fc.precipitation.map_or_else(String::new, |p| format!(" · 降水概率 {p:.0}%"));
+                format!("{} · {} · {:.0}–{:.0}°C{rain}", place.name, fc.date, fc.low, fc.high)
+            }
+            (Some(place), None) if self.weather_expanded => format!("{} · 暂无预报，等待下次刷新", place.name),
+            (None, _) if self.weather_expanded => "还没有选择城市，小招不会自动获取你的位置。".into(),
             (Some(place), Some(fc)) => format!("{} {:.0}°–{:.0}°C", place.name, fc.low, fc.high),
             (Some(place), None) => format!("{} · 待刷新", place.name),
             (None, _) => "未启用".to_string(),
@@ -1545,8 +1605,11 @@ fn build_host_detail_model(
     let test_ping_status = if let Some(err) = conn.and_then(|c| c.test_ping_error.as_deref()) {
         Some(format!("! 测试招手失败：{err}"))
     } else {
-        conn.and_then(|c| c.test_ping_latency_ms)
-            .map(|ms| format!("✓ 本机通道正常（延迟 {ms} ms）"))
+        conn.filter(|c| c.test_ping_verified_at_ms.is_some())
+            .map(|c| match c.test_ping_latency_ms {
+                Some(ms) => format!("✓ 本机通道正常（延迟 {ms} ms）"),
+                None => "✓ 本机通道正常".to_string(),
+            })
     };
 
     let (live_event_status, live_event_verified) =
@@ -1617,8 +1680,8 @@ fn build_actions_for_category(category: ActionCategory, active_id: Option<&str>)
             ("dance", "起舞"),
             ("jump", "轻跳"),
             ("spin", "转圈"),
-            ("paw-tap", "拍爪"),
-            ("tail-swish", "摇尾"),
+            ("knead", "踩奶"),
+            ("rub-face", "揉脸"),
             ("stretch", "伸懒腰"),
         ],
         ActionCategory::Outing => &[

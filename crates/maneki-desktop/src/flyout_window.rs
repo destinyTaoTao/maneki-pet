@@ -13,6 +13,7 @@ pub enum SurfaceEvent {
     PointerMove(PointDip),
     PointerLeave,
     Click(PointDip),
+    NativeControl { hwnd: isize, invoke: bool },
     Wheel { delta_dip: f32 },
     KeyTab { shift: bool },
     KeyArrow { delta: i32 },
@@ -21,10 +22,14 @@ pub enum SurfaceEvent {
     KeyEscape,
     EditChanged { edit_id: String, text: String },
     LightDismiss,
+    Repaint,
 }
 
 #[cfg(windows)]
 pub use native::{FlyoutWindow, LayeredOverlayWindow};
+
+#[cfg(windows)]
+mod accessibility;
 
 #[cfg(windows)]
 mod native {
@@ -50,22 +55,22 @@ mod native {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Controls::EM_SETPASSWORDCHAR;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_DOWN, VK_ESCAPE,
+        GetFocus, GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_DOWN, VK_ESCAPE,
         VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, GetWindowTextLengthW,
-        GetWindowTextW, LoadCursorW, RegisterClassExW, SendMessageW, SetWindowLongPtrW,
+        GetWindowTextW, IsChild, LoadCursorW, RegisterClassExW, SendMessageW, SetWindowLongPtrW,
         SetWindowPos, SetWindowTextW, ShowWindow, UnregisterClassW, EN_CHANGE, ES_AUTOHSCROLL,
         ES_PASSWORD, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
         SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WA_INACTIVE, WINDOW_EX_STYLE,
-        WINDOW_STYLE, WM_ACTIVATE, WM_COMMAND, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
+        WINDOW_STYLE, WM_ACTIVATE, WM_COMMAND, WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN,
         WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_SETFONT, WNDCLASSEXW,
         WS_CHILD, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
         WS_VISIBLE,
     };
 
-    use super::SurfaceEvent;
+    use super::{accessibility, SurfaceEvent};
     use crate::{DesktopError, DesktopResult};
 
     static OVERLAY_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -87,6 +92,7 @@ mod native {
         hinstance: HINSTANCE,
         events: Receiver<SurfaceEvent>,
         surface: Option<LayeredSurface>,
+        pub(crate) buttons: accessibility::Buttons,
         last_output: UiRenderOutput,
         visible: bool,
         allow_activate: bool,
@@ -155,6 +161,7 @@ mod native {
                     hinstance,
                     events: rx,
                     surface: None,
+                    buttons: accessibility::Buttons::default(),
                     last_output: UiRenderOutput::default(),
                     visible: false,
                     allow_activate,
@@ -175,7 +182,7 @@ mod native {
         }
 
         pub fn try_recv(&self) -> Option<SurfaceEvent> {
-            self.events.try_recv().ok()
+            next_event(self.hwnd, &self.events)
         }
 
         /// 懒创建分层 D2D 表面、绘制场景并提交至屏幕指定物理坐标。
@@ -233,6 +240,8 @@ mod native {
                     );
                 }
             }
+            self.buttons.sync(self.hwnd, dpi.max(96), &self.last_output, &output,
+                scene.interaction.keyboard_focused_id.as_deref());
             self.last_output = output;
             self.visible = true;
             Ok(())
@@ -246,13 +255,19 @@ mod native {
                 }
                 self.visible = false;
             }
+            self.buttons.clear();
             self.surface = None;
             self.last_output = UiRenderOutput::default();
+        }
+
+        pub(crate) fn release_surface(&mut self) {
+            self.surface = None;
         }
     }
 
     impl Drop for LayeredOverlayWindow {
         fn drop(&mut self) {
+            self.buttons.clear();
             self.surface = None;
             unsafe {
                 let _ = DestroyWindow(self.hwnd);
@@ -281,7 +296,13 @@ mod native {
         }
         let state = &mut *ptr;
         match msg {
-            WM_ERASEBKGND => LRESULT(1),
+            WM_ERASEBKGND | WM_DRAWITEM => LRESULT(1),
+            WM_COMMAND => {
+                if let Some(event) = accessibility::notification(wparam, lparam) {
+                    let _ = state.tx.send(event);
+                }
+                LRESULT(0)
+            }
             WM_MOUSEMOVE => {
                 if !state.tracking_leave {
                     let mut tme = TRACKMOUSEEVENT {
@@ -314,10 +335,10 @@ mod native {
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             WM_ACTIVATE => {
-                if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE {
+                if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE && !IsChild(hwnd, HWND(lparam.0 as *mut _)).as_bool() {
                     let _ = state.tx.send(SurfaceEvent::LightDismiss);
                 }
-                LRESULT(0)
+                DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
@@ -342,6 +363,7 @@ mod native {
         hinstance: HINSTANCE,
         events: Receiver<SurfaceEvent>,
         surface: Option<FlyoutSurface>,
+        pub(crate) buttons: accessibility::Buttons,
         edit_hwnd: HWND,
         edit_font: HFONT,
         last_output: UiRenderOutput,
@@ -417,6 +439,7 @@ mod native {
                 )
                 .unwrap_or(HWND(std::ptr::null_mut()));
 
+                accessibility::enable_edit_navigation(edit_hwnd);
                 let edit_font = CreateFontW(
                     -15,
                     0,
@@ -460,6 +483,7 @@ mod native {
                     surface: None,
                     edit_hwnd,
                     edit_font,
+                    buttons: accessibility::Buttons::default(),
                     last_output: UiRenderOutput::default(),
                     visible: false,
                     current_width_px: 348,
@@ -481,7 +505,7 @@ mod native {
         }
 
         pub fn try_recv(&self) -> Option<SurfaceEvent> {
-            self.events.try_recv().ok()
+            next_event(self.hwnd, &self.events)
         }
 
         /// 懒创建 HWND Direct2D 表面、应用 Win11 DWM 圆角/边框/Acrylic 并渲染当前浮出面板。
@@ -550,10 +574,8 @@ mod native {
                 let res = render_scene(ctx, target, scene, effective_dpi, portraits);
                 let end = target.EndDraw(None, None);
                 let output = res?;
-                if end.is_err() {
-                    // 设备丢失时自动释放表面以便下一帧无损重建
-                    self.surface = None;
-                }
+                // 失败时上层释放表面和敏感输入，不能把未画出的按钮当作可点击区域。
+                end.map_err(|e| DesktopError::Render(format!("EndDraw(flyout): {e}")))?;
                 let _ = ValidateRect(Some(self.hwnd), None);
                 output
             };
@@ -567,12 +589,18 @@ mod native {
                 }
                 self.visible = true;
             }
+            self.buttons.sync(self.hwnd, effective_dpi, &self.last_output, &output,
+                scene.interaction.keyboard_focused_id.as_deref());
             self.last_output = output;
             Ok(())
         }
 
-        /// 关闭浮出面板并**立即销毁 D2D 渲染目标**（保障空闲显存与私有内存归零），同步清空原生 `EDIT`。
+        /// 关闭浮出面板并立即释放绘图表面，同步清空原生 `EDIT`。
         pub fn close_and_release(&mut self) {
+            // 其他窗口的重绘不应重复给已清空的子控件发 WM_SETTEXT。
+            if !self.visible && self.surface.is_none() {
+                return;
+            }
             if !self.edit_hwnd.is_invalid() {
                 unsafe {
                     let ptr = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut FlyoutWndState;
@@ -594,8 +622,31 @@ mod native {
                 self.visible = false;
             }
             // 核心内存纪律：立即释放 ID2D1HwndRenderTarget
+            self.buttons.clear();
             self.surface = None;
             self.last_output = UiRenderOutput::default();
+        }
+
+        pub(crate) fn release_surface(&mut self) {
+            self.surface = None;
+        }
+
+        pub(crate) fn cycle_focus(&self, current: Option<&str>, backwards: bool) -> Option<String> {
+            let output = &self.last_output;
+            let Some(edit) = output.edit_frames.first().filter(|_| !self.edit_hwnd.is_invalid()) else {
+                return output.cycle_focus(current, backwards);
+            };
+            let focus = unsafe { GetFocus() };
+            let current = if focus == self.edit_hwnd { Some(edit.id.as_str()) } else { current };
+            let next = output.cycle_focus(current, backwards);
+            if focus == self.hwnd || unsafe { IsChild(self.hwnd, focus) }.as_bool() {
+                if next.as_deref() == Some(edit.id.as_str()) {
+                    let _ = unsafe { SetFocus(Some(self.edit_hwnd)) };
+                } else if focus == self.edit_hwnd {
+                    let _ = unsafe { SetFocus(Some(self.hwnd)) };
+                }
+            }
+            next
         }
 
         fn sync_edit_child(
@@ -611,7 +662,12 @@ mod native {
                 let ptr = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut FlyoutWndState;
                 let Some(frame) = frame else {
                     if !ptr.is_null() {
+                        let was_active = (*ptr).active_edit_id.is_some();
                         (*ptr).active_edit_id = None;
+                        if was_active {
+                            // 收起抽屉后清掉原生控件持有的副本，不能等到整个面板关闭。
+                            let _ = SetWindowTextW(self.edit_hwnd, w!(""));
+                        }
                     }
                     let _ = ShowWindow(self.edit_hwnd, SW_HIDE);
                     return;
@@ -677,6 +733,7 @@ mod native {
 
     impl Drop for FlyoutWindow {
         fn drop(&mut self) {
+            self.buttons.clear();
             self.surface = None;
             unsafe {
                 if !self.edit_hwnd.is_invalid() {
@@ -711,9 +768,10 @@ mod native {
         }
         let state = &mut *ptr;
         match msg {
-            WM_ERASEBKGND => LRESULT(1),
+            WM_ERASEBKGND | WM_DRAWITEM => LRESULT(1),
             WM_PAINT => {
                 let _ = ValidateRect(Some(hwnd), None);
+                let _ = state.tx.send(SurfaceEvent::Repaint);
                 LRESULT(0)
             }
             WM_MOUSEMOVE => {
@@ -761,24 +819,45 @@ mod native {
                         let text = read_hwnd_text(state.edit_hwnd);
                         let _ = state.tx.send(SurfaceEvent::EditChanged { edit_id, text });
                     }
+                } else if let Some(event) = accessibility::notification(wparam, lparam) {
+                    let _ = state.tx.send(event);
                 }
                 LRESULT(0)
             }
             WM_ACTIVATE => {
                 let active_state = (wparam.0 & 0xFFFF) as u32;
                 let other_hwnd = HWND(lparam.0 as *mut c_void);
-                // 焦点转到内嵌 EDIT 子控件时不触发轻关闭！
-                if active_state == WA_INACTIVE && other_hwnd != state.edit_hwnd {
+                if active_state == WA_INACTIVE && !IsChild(hwnd, other_hwnd).as_bool() {
                     let _ = state.tx.send(SurfaceEvent::LightDismiss);
                 }
-                LRESULT(0)
+                DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             WM_DPICHANGED => {
                 state.dpi = ((wparam.0 & 0xFFFF) as u32).max(96);
+                let _ = state.tx.send(SurfaceEvent::Repaint);
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
+    }
+
+    fn next_event(hwnd: HWND, events: &Receiver<SurfaceEvent>) -> Option<SurfaceEvent> {
+        // UIA 激活按钮会先让顶层窗口收到 WA_INACTIVE，等消息泵处理完再判断焦点归属。
+        while let Ok(event) = events.try_recv() {
+            if let SurfaceEvent::NativeControl { hwnd, invoke: false } = event {
+                if unsafe { GetFocus() }.0 as isize != hwnd {
+                    continue;
+                }
+            }
+            if matches!(event, SurfaceEvent::LightDismiss) {
+                let focus = unsafe { GetFocus() };
+                if hwnd == focus || unsafe { IsChild(hwnd, focus) }.as_bool() {
+                    continue;
+                }
+            }
+            return Some(event);
+        }
+        None
     }
 
     fn lparam_to_dip(lparam: LPARAM, dpi: u32) -> PointDip {

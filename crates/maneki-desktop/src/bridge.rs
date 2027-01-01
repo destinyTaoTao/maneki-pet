@@ -9,16 +9,14 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc as std_mpsc;
-use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use maneki_cli::setup::{inspect_host, HostDoctorInspection};
 use maneki_core::routine::{RoutineFrequency, RoutineView};
 use maneki_core::{
-    CompanionAcquireRequest, CompanionCharacter, CompanionDisplayState, CompanionLease,
-    CompanionSayRequest, CompanionSayResponse, HostRegistry, ObservationHost, UsageProviderId,
-    UsageRegion, USAGE_PROVIDERS,
+    CompanionCharacter, CompanionDisplayState, CompanionPreferences, CompanionUtterance,
+    HostRegistry, ObservationHost, UsageProviderId, UsageRegion, USAGE_PROVIDERS,
 };
 use maneki_platform_win::{
     detect_watchdog_hosts, focus_host_window, open_codex_thread, FocusMethod, FocusOutcome,
@@ -34,11 +32,15 @@ use maneki_protocol::{
 };
 use maneki_render::widgets::AuditFilterKind;
 use serde_json::{json, Value};
-use tokio::sync::mpsc as tokio_mpsc;
+use tokio::sync::{mpsc as tokio_mpsc, watch};
 
 use crate::cli::DesktopPaths;
 use crate::runtime_launcher::shutdown_runtime_gracefully;
 use crate::state::CachedUsageReading;
+
+mod companion;
+mod snapshots;
+use snapshots::Requests;
 
 /// UI 线程发往后台桥的指令。
 #[derive(Debug, Clone)]
@@ -66,6 +68,12 @@ pub enum UiCommand {
         version: u64,
     },
     SetDnd(bool),
+    CompanionDisplay(CompanionDisplayState),
+    CompanionAck {
+        utterance_id: String,
+        displayed: bool,
+    },
+    SetMurmurEnabled(bool),
     RequestCompanionSay {
         character: CompanionCharacter,
     },
@@ -163,7 +171,9 @@ pub enum BackendEvent {
         selection_id: String,
         outcome: FocusOutcome,
     },
-    CompanionSayReply(String),
+    CompanionUtterance(CompanionUtterance),
+    CompanionPreferences(CompanionPreferences),
+    CompanionNotice(&'static str),
     RuntimeShutdownComplete(bool),
 }
 
@@ -262,16 +272,6 @@ fn emit_event(
     let _ = (wake_hwnd, wake_msg);
 }
 
-#[derive(Debug, Default)]
-struct CompanionLeaseState {
-    display_instance_id: String,
-    connection_id: Option<String>,
-    runtime_epoch: Option<String>,
-    lease_id: Option<String>,
-    request_seq: u64,
-    activity_seq: u64,
-}
-
 async fn run_bridge_loop(
     paths: DesktopPaths,
     credential: PairedClientCredential,
@@ -305,17 +305,44 @@ async fn run_bridge_loop(
         })
         .map(AsyncAdminClient::new);
 
-    let companion_state = Arc::new(tokio::sync::Mutex::new(CompanionLeaseState {
-        display_instance_id: format!("desktop-{}", uuid::Uuid::new_v4().hyphenated()),
-        ..Default::default()
-    }));
+    // 最新显示状态跨连接保留。请求、候选与回执只在当前 WS 连接的队列内有效。
+    let (display_tx, display_rx) = watch::channel(CompanionDisplayState {
+        visible: false,
+        busy_reasons: Vec::new(),
+        activity_seq: 0,
+        character: None,
+    });
+    let (session_tx, session_rx) = watch::channel(None);
+    let (refresh_tx, refresh_rx) = watch::channel(Requests::default());
+    let ws_refresh = refresh_tx.clone();
+    let (ws_stop_tx, mut ws_stop_rx) = watch::channel(false);
 
-    let (ws_stop_tx, mut ws_stop_rx) = tokio::sync::watch::channel(false);
+    // 连续切换勿扰时串行提交最新选择，防止慢请求反向覆盖。勿扰不依赖展示租约。
+    let (dnd_tx, mut dnd_rx) = watch::channel(false);
+    let dnd_client = client.clone();
+    let dnd_events = evt_tx.clone();
+    tokio::spawn(async move {
+        let emit = |event| emit_event(&dnd_events, wake_hwnd, wake_msg, event);
+        let timeout = Duration::from_secs(3);
+        while dnd_rx.changed().await.is_ok() {
+            let enabled = *dnd_rx.borrow_and_update();
+            if let Ok(Ok(_)) = tokio::time::timeout(timeout, dnd_client.set_dnd(enabled)).await {
+                continue;
+            }
+            let notice = match tokio::time::timeout(timeout, dnd_client.get_dnd()).await {
+                Ok(Ok(current)) => {
+                    emit(BackendEvent::WsEvent(TypedWsEvent::DndChanged(current)));
+                    "勿扰设置未确认，已同步当前状态"
+                }
+                _ => "暂时无法确认勿扰状态，重连后将自动同步",
+            };
+            emit(BackendEvent::CompanionNotice(notice));
+        }
+    });
 
     // 后台 WS 重连循环任务（在同一 current_thread 运行时并发协作，不额外开线程）
     let ws_client = client.clone();
     let ws_tx = evt_tx.clone();
-    let ws_companion = companion_state.clone();
     let ws_task = tokio::spawn(async move {
         let mut backoff_ms: u64 = 500;
         loop {
@@ -325,12 +352,13 @@ async fn run_bridge_loop(
             match ws_client.connect_events(None).await {
                 Ok(mut ws) => {
                     backoff_ms = 500;
-                    {
-                        let mut guard = ws_companion.lock().await;
-                        guard.connection_id = Some(ws.connection_id().to_string());
-                        guard.runtime_epoch = Some(ws.runtime_epoch().to_string());
-                        guard.lease_id = None;
-                    }
+                    let (input_tx, input_rx) = tokio_mpsc::channel(32);
+                    let _ = session_tx.send(Some(input_tx.clone()));
+                    let emit = |event| emit_event(&ws_tx, wake_hwnd, wake_msg, event);
+                    let mut session = Box::pin(companion::serve(
+                        &ws_client, ws.runtime_epoch().to_owned(), ws.connection_id().to_owned(),
+                        display_rx.clone(), input_rx, emit,
+                    ));
                     emit_event(
                         &ws_tx,
                         wake_hwnd,
@@ -340,20 +368,32 @@ async fn run_bridge_loop(
                             ws_connected: true,
                         },
                     );
-                    // 刚连上立即刷新一次常规配置
-                    if let Ok(routine) = ws_client
-                        .get_json::<RoutineView>("/v1/assistant/routine", DEFAULT_MAX_RESPONSE_BYTES)
-                        .await
-                    {
-                        emit_event(
-                            &ws_tx,
-                            wake_hwnd,
-                            wake_msg,
-                            BackendEvent::RoutineLoaded(routine),
-                        );
-                    }
+                    // 陪伴请求与日常配置读取均不阻塞 WS 的提醒和待答事件。
+                    let mut routine = Box::pin(snapshots::routines(&ws_client, refresh_rx.clone(), emit));
+                    let mut initial_state = Some(Box::pin(ws_client.get_state()));
+                    let mut state_synced = false;
+                    let mut snapshots = Box::pin(snapshots::serve(&ws_client, refresh_rx.clone(), emit));
                     loop {
                         tokio::select! {
+                            // 既有 15 秒表达租约可能在连接前就已生效。实时事件优先于迟到的 GET。
+                            result = async { initial_state.as_mut().expect("initial state pending").await },
+                                if initial_state.is_some() => {
+                                initial_state = None;
+                                let state = match result {
+                                    Ok(value) => value,
+                                    // 缺少读取表达权限的旧身份仍可接收提醒，不标记为已同步。
+                                    Err(error) if error.http_status() == Some(403) => continue,
+                                    Err(_) => break,
+                                };
+                                state_synced = true;
+                                emit(BackendEvent::WsEvent(TypedWsEvent::ExpressionState(
+                                    maneki_protocol::ExpressionStatePayload { state },
+                                )));
+                            }
+                            _ = &mut snapshots, if state_synced => break,
+                            _ = &mut routine => break,
+                            // 租约终止后同一 WS 无法重新申请，必须重连。
+                            _ = &mut session => break,
                             _ = ws_stop_rx.changed() => {
                                 if *ws_stop_rx.borrow() {
                                     let _ = ws.close().await;
@@ -363,8 +403,18 @@ async fn run_bridge_loop(
                             frame = ws.next_event() => {
                                 match frame {
                                     Ok(Some(raw_evt)) => {
-                                        if let Ok(typed) = raw_evt.parse_typed() {
-                                            emit_event(&ws_tx, wake_hwnd, wake_msg, BackendEvent::WsEvent(typed));
+                                        if let Some(input) = companion::Input::from_ws(&raw_evt) {
+                                            if input_tx.try_send(input).is_err() {
+                                                break;
+                                            }
+                                        } else if let Ok(typed) = raw_evt.parse_typed() {
+                                            if matches!(typed, TypedWsEvent::ExpressionState(_)) {
+                                                // 立即丢弃可能仍占用 HTTP 连接的初始读取。
+                                                initial_state = None;
+                                                state_synced = true;
+                                            }
+                                            Requests::invalidate(&ws_refresh, &typed);
+                                            emit(BackendEvent::WsEvent(typed));
                                         }
                                     }
                                     Ok(None) | Err(_) => break,
@@ -372,11 +422,7 @@ async fn run_bridge_loop(
                             }
                         }
                     }
-                    {
-                        let mut guard = ws_companion.lock().await;
-                        guard.connection_id = None;
-                        guard.lease_id = None;
-                    }
+                    let _ = session_tx.send(None);
                     emit_event(
                         &ws_tx,
                         wake_hwnd,
@@ -414,6 +460,28 @@ async fn run_bridge_loop(
 
     while let Some(cmd) = cmd_rx.recv().await {
         match cmd {
+            UiCommand::FetchFullSnapshot => refresh_tx.send_modify(Requests::full),
+            UiCommand::FetchSessionsSnapshot => refresh_tx.send_modify(Requests::sessions),
+            UiCommand::SetDnd(enabled) => {
+                let _ = dnd_tx.send(enabled);
+            }
+            UiCommand::CompanionDisplay(display) => {
+                let _ = display_tx.send(display);
+            }
+            UiCommand::CompanionAck { .. }
+            | UiCommand::RequestCompanionSay { .. }
+            | UiCommand::SetMurmurEnabled(_)
+            | UiCommand::SnoozeCompanion2h => {
+                let notify = !matches!(cmd, UiCommand::CompanionAck { .. });
+                let sent = session_rx.borrow().as_ref().is_some_and(|input| {
+                    input.try_send(companion::Input::Ui(cmd)).is_ok()
+                });
+                if !sent && notify {
+                    emit_event(&evt_tx, wake_hwnd, wake_msg, BackendEvent::CompanionNotice(
+                        "暂时连不上小招，请稍后再试",
+                    ));
+                }
+            }
             UiCommand::StopBridge => break,
             UiCommand::ShutdownRuntimeAndQuit => {
                 let _ = ws_stop_tx.send(true);
@@ -431,13 +499,22 @@ async fn run_bridge_loop(
                 break;
             }
             other => {
+                let refresh = refresh_tx.clone();
+                let after = match other {
+                    UiCommand::AckObservation { .. } | UiCommand::DismissObservation { .. } =>
+                        Some(Requests::sessions as fn(&mut Requests)),
+                    UiCommand::RetryReminder { .. } => Some(Requests::full as fn(&mut Requests)),
+                    _ => None,
+                };
                 let c = client.clone();
                 let p = paths.clone();
                 let exe = current_exe.clone();
                 let tx = evt_tx.clone();
-                let cs = companion_state.clone();
                 tokio::spawn(async move {
-                    handle_single_command(other, c, p, exe, cs, tx, wake_hwnd, wake_msg).await;
+                    handle_single_command(other, c, p, exe, tx, wake_hwnd, wake_msg).await;
+                    if let Some(request) = after {
+                        refresh.send_modify(request);
+                    }
                 });
             }
         }
@@ -447,39 +524,16 @@ async fn run_bridge_loop(
     let _ = tokio::time::timeout(Duration::from_secs(1), ws_task).await;
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn handle_single_command(
     cmd: UiCommand,
     client: AsyncManekiClient,
     paths: DesktopPaths,
     current_exe: PathBuf,
-    companion_state: Arc<tokio::sync::Mutex<CompanionLeaseState>>,
     tx: std_mpsc::Sender<BackendEvent>,
     wake_hwnd: Option<isize>,
     wake_msg: u32,
 ) {
     match cmd {
-        UiCommand::FetchFullSnapshot => {
-            if let Ok(snap) = client.get_assistant_snapshot().await {
-                emit_event(&tx, wake_hwnd, wake_msg, BackendEvent::FullSnapshot(snap));
-            }
-            if let Ok(routine) = client
-                .get_json::<RoutineView>("/v1/assistant/routine", DEFAULT_MAX_RESPONSE_BYTES)
-                .await
-            {
-                emit_event(&tx, wake_hwnd, wake_msg, BackendEvent::RoutineLoaded(routine));
-            }
-        }
-        UiCommand::FetchSessionsSnapshot => {
-            if let Ok(snap) = client.get_assistant_sessions().await {
-                emit_event(
-                    &tx,
-                    wake_hwnd,
-                    wake_msg,
-                    BackendEvent::SessionsSnapshot(snap),
-                );
-            }
-        }
         UiCommand::AckObservation {
             selection_id,
             client_id,
@@ -498,14 +552,6 @@ async fn handle_single_command(
                     sequence,
                 })
                 .await;
-            if let Ok(snap) = client.get_assistant_sessions().await {
-                emit_event(
-                    &tx,
-                    wake_hwnd,
-                    wake_msg,
-                    BackendEvent::SessionsSnapshot(snap),
-                );
-            }
         }
         UiCommand::DismissObservation {
             selection_id,
@@ -525,14 +571,6 @@ async fn handle_single_command(
                     sequence,
                 })
                 .await;
-            if let Ok(snap) = client.get_assistant_sessions().await {
-                emit_event(
-                    &tx,
-                    wake_hwnd,
-                    wake_msg,
-                    BackendEvent::SessionsSnapshot(snap),
-                );
-            }
         }
         UiCommand::RetryReminder {
             reminder_id,
@@ -543,96 +581,6 @@ async fn handle_single_command(
                 "action": "reminder.retry",
                 "id": reminder_id,
                 "version": version,
-            });
-            let _: Result<Value, _> = client
-                .post_json("/v1/assistant/mutations", &body, &[200])
-                .await;
-            if let Ok(snap) = client.get_assistant_snapshot().await {
-                emit_event(&tx, wake_hwnd, wake_msg, BackendEvent::FullSnapshot(snap));
-            }
-        }
-        UiCommand::SetDnd(enabled) => {
-            let _ = client.set_dnd(enabled).await;
-        }
-        UiCommand::RequestCompanionSay { character } => {
-            let (conn_id, epoch, display_id, existing_lease, activity_seq, request_seq) = {
-                let mut guard = companion_state.lock().await;
-                guard.activity_seq = guard.activity_seq.saturating_add(1);
-                guard.request_seq = guard.request_seq.saturating_add(1);
-                (
-                    guard.connection_id.clone(),
-                    guard.runtime_epoch.clone(),
-                    guard.display_instance_id.clone(),
-                    guard.lease_id.clone(),
-                    guard.activity_seq,
-                    guard.request_seq,
-                )
-            };
-            let (Some(connection_id), Some(runtime_epoch)) = (conn_id, epoch) else {
-                return;
-            };
-            let lease_id = if let Some(lid) = existing_lease {
-                lid
-            } else {
-                let acquire = CompanionAcquireRequest {
-                    protocol_version: 1,
-                    runtime_epoch: runtime_epoch.clone(),
-                    connection_id,
-                    display_instance_id: display_id,
-                    state: CompanionDisplayState {
-                        visible: true,
-                        busy_reasons: Vec::new(),
-                        activity_seq,
-                        character: Some(character),
-                    },
-                };
-                match client
-                    .post_json::<_, CompanionLease>(
-                        "/v1/assistant/companion/display/acquire",
-                        &acquire,
-                        &[200],
-                    )
-                    .await
-                {
-                    Ok(lease) => {
-                        let mut guard = companion_state.lock().await;
-                        guard.lease_id = Some(lease.lease_id.clone());
-                        lease.lease_id
-                    }
-                    Err(_) => return,
-                }
-            };
-            let req = CompanionSayRequest {
-                protocol_version: 1,
-                runtime_epoch,
-                lease_id,
-                request_id: uuid::Uuid::new_v4().hyphenated().to_string(),
-                request_seq,
-            };
-            if let Ok(resp) = client
-                .post_json::<_, CompanionSayResponse>(
-                    "/v1/assistant/companion/say",
-                    &req,
-                    &[200],
-                )
-                .await
-            {
-                emit_event(
-                    &tx,
-                    wake_hwnd,
-                    wake_msg,
-                    BackendEvent::CompanionSayReply(resp.utterance.text),
-                );
-            } else {
-                // 租约可能过期，清空缓存供下次点击重新申请
-                let mut guard = companion_state.lock().await;
-                guard.lease_id = None;
-            }
-        }
-        UiCommand::SnoozeCompanion2h => {
-            let body = json!({
-                "requestId": uuid::Uuid::new_v4().hyphenated().to_string(),
-                "action": "companion.snooze",
             });
             let _: Result<Value, _> = client
                 .post_json("/v1/assistant/mutations", &body, &[200])
@@ -663,28 +611,26 @@ async fn handle_single_command(
             if let Some(b) = break_minutes {
                 map.insert("breakMinutes".into(), json!(b));
             }
-            if let Ok(bytes) = serde_json::to_vec(&Value::Object(map)) {
-                if let Ok(resp) = client
-                    .transport()
-                    .exchange(
-                        HttpMethod::Put,
-                        "/v1/assistant/routine",
-                        Some(bytes),
-                        DEFAULT_MAX_RESPONSE_BYTES,
-                    )
-                    .await
-                {
-                    if resp.status == 200 {
-                        if let Ok(updated) = serde_json::from_slice::<RoutineView>(&resp.body) {
-                            emit_event(
-                                &tx,
-                                wake_hwnd,
-                                wake_msg,
-                                BackendEvent::RoutineLoaded(updated),
-                            );
-                        }
-                    }
+            let path = "/v1/assistant/routine";
+            let body = Value::Object(map).to_string().into_bytes();
+            let saved = client
+                .transport()
+                .exchange(HttpMethod::Put, path, Some(body), DEFAULT_MAX_RESPONSE_BYTES)
+                .await
+                .ok()
+                .filter(|resp| resp.status == 200)
+                .and_then(|resp| serde_json::from_slice::<RoutineView>(&resp.body).ok());
+            if let Some(updated) = saved {
+                emit_event(&tx, wake_hwnd, wake_msg, BackendEvent::RoutineLoaded(updated));
+            } else {
+                // 乐观锁冲突时仅回读，避免用过期值覆盖其他客户端的设置。
+                if let Ok(view) = client.get_json(path, DEFAULT_MAX_RESPONSE_BYTES).await {
+                    emit_event(&tx, wake_hwnd, wake_msg, BackendEvent::RoutineLoaded(view));
                 }
+                emit_event(
+                    &tx, wake_hwnd, wake_msg,
+                    BackendEvent::CompanionNotice("陪伴设置未保存，请稍后再试"),
+                );
             }
         }
         UiCommand::FetchUsageOverview { force_refresh } => {
@@ -1001,20 +947,20 @@ async fn handle_single_command(
                 let args = vec![
                     "test-ping".to_string(),
                     "--host".to_string(),
-                    host_clone,
+                    host_clone.clone(),
                     "--config-dir".to_string(),
                     paths.runtime_dir.to_string_lossy().into_owned(),
                     "--port".to_string(),
                     paths.port.to_string(),
                     "--json".to_string(),
                 ];
-                let start = Instant::now();
                 let code = maneki_cli::run_cli_with_io(&args, &env, &mut out, &mut err);
                 if code == 0 {
-                    let latency = serde_json::from_slice::<maneki_cli::test_ping::TestPingResult>(&out)
+                    serde_json::from_slice::<maneki_cli::test_ping::TestPingResult>(&out)
+                        .ok()
+                        .filter(|r| r.ok && r.host == host_clone)
                         .map(|r| r.latency_ms)
-                        .unwrap_or_else(|_| start.elapsed().as_millis() as u64);
-                    Ok(latency)
+                        .ok_or_else(|| "测试招手回执无效".to_string())
                 } else {
                     let msg = String::from_utf8_lossy(&err).trim().to_string();
                     Err(if msg.is_empty() {
@@ -1168,7 +1114,16 @@ async fn handle_single_command(
                 },
             );
         }
-        UiCommand::ShutdownRuntimeAndQuit | UiCommand::StopBridge => {}
+        UiCommand::ShutdownRuntimeAndQuit
+        | UiCommand::FetchFullSnapshot
+        | UiCommand::FetchSessionsSnapshot
+        | UiCommand::StopBridge
+        | UiCommand::SetDnd(_)
+        | UiCommand::CompanionDisplay(_)
+        | UiCommand::RequestCompanionSay { .. }
+        | UiCommand::CompanionAck { .. }
+        | UiCommand::SetMurmurEnabled(_)
+        | UiCommand::SnoozeCompanion2h => {}
     }
 }
 
