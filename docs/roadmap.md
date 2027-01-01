@@ -14,6 +14,32 @@
 - [x] **安装、便携模式、中文优雅升级与轻引导**：交付无 UAC 单安装器 [`installer/maneki-v3.nsi`](../installer/maneki-v3.nsi)（中文优雅暂停升级、自动备份至 `backups/pre-v3-*`、安全超长用户 PATH 读写、保留 `maneki.cmd` 与 `maneki-runtime.exe` 旧版参数兼容分发）、官方便携 ZIP（`maneki.portable`）、可复现打包脚本 [`scripts/release-v3-windows.ps1`](../scripts/release-v3-windows.ps1) 与隔离 E2E 验收脚本 [`scripts/acceptance-v3-windows.ps1`](../scripts/acceptance-v3-windows.ps1)；实现纯 Rust 只读导入 alpha.8 偏好与可跳过两步初次引导卡。
 - [ ] **隔离与 24 小时实机验收**：自动化隔离 E2E 6 组套件与打包体积/内存/通道校验均已实测通过（见下表）；**尚待人工实机长测**——包括连续 24 小时稳定驻留采样、多 DPI 物理屏幕间连续拖动、真实系统休眠唤醒、真机多宿主窗口精确回跳，以及 24 小时达标后再替换日用安装版。
 
+### 图文碎碎念与小剧场
+
+本轮以 `2ce342c` 为起点，保留现有角色、动作包、轻陪伴 v1 和 SQLite v6。
+
+- [x] **角色图文气泡**。三角色各 24 句内置台词经 DirectWrite 布局验证，覆盖明暗主题、100% / 150% / 200% 缩放与头像缺失回退。外部表达和提醒继续使用纯文本。
+- [x] **轻陪伴与提醒**。真实回环 HTTP / WebSocket 测试覆盖手动点播、续租、过期重连、回执、勿扰恢复、开关和静默。自动调度在隔离 Runtime 中推进测试时钟验证。提醒正文取自 `body`，待答和提醒优先于闲聊。
+- [x] **形象与小剧场**。在 Windows x64 隔离桌面用 150% 缩放和实际 VP9 包测试换装、单次右键再开菜单、三项点播、分身穿透样式、点击中断及回到初始位置。使用窗口消息和坐标采样，不代替人眼对动作节奏的验收。
+- [x] **开窗后空闲内存短测**。Windows 11 x64 隔离桌面，150% 缩放，三只角色各三档尺寸，9 组均低于全树 30 MiB、Runtime 12 MiB 的空闲目标。真实窗口验证了面板重绘、Tab 焦点、输入法组合消息、原生 EDIT 收起清空，以及通过 UI Automation 调用影分身。
+- [ ] **连续 24 小时驻留与跨屏验收**。需要同一候选进程、同一尺寸和角色、完整采样且帧计数持续推进。步骤见[交接清单](handoff.md#尚待人工完成的实机长测与日用替换清单)。
+
+#### 开窗对照与流畅度
+
+2027-01-01，使用同一套 81 段 VP9+Alpha 和两份 Windows x64 release 预览程序。下表是先开菜单、设置和图文气泡，再播放影分身，收回两个分身约 2.75 秒后，桌面和 Runtime 两进程的合计私有内存（MiB）。每格为优化前 → 优化后。两份桌面程序 SHA-256 前八位分别为 `6f0054ce`、`64a79b8b`，并非 Git 提交号。
+
+| 角色 | 小 264 px | 标准 336 px | 大 396 px |
+|---|---:|---:|---:|
+| 星夜小招 | 40.660 → 16.016 | 43.785 → 18.305 | 45.738 → 22.656 |
+| 桃桃猴 | 36.426 → 14.852 | 39.105 → 16.398 | 51.617 → 19.078 |
+| 青团龙 | 42.465 → 15.742 | 46.918 → 16.586 | 49.359 → 18.738 |
+
+- **空闲与交互峰值分列**。新版启动稳定后 9.238–16.961 MiB，气泡关闭后 17.551–25.641 MiB，影分身结束后较原来下降 50.5%–64.6%。9 组中打开设置时最高采到 41.699 MiB，气泡中 31.203 MiB，影分身中 31.730 MiB。各阶段约 24 ms 采样一次，不能推断全程每一瞬都低于 30 MiB。
+- **连续换装**。另起大号实例，两次点播影分身，随后 6 轮共选角 18 次并反复切换设置页。换装时最高采到 46.40 MiB，6 次关窗后 GDI 对象均为 50、USER 对象均为 55，最终回到 20.45 MiB。
+- **像素一致性**。在相同输入和缩放算法下，对 112、224、336、384、396、528、1120 px 及部分镜像组合逐帧比对预乘 BGRA，543 条序列、33,966 帧的哈希均相同。分批交付的片头也逐帧对照完整片段。缓存只复用逐字节比较相同的像素，解码线程和播放器共享已封存的数据页。
+- **提交时序**。用加计时的 release 副本，测量星夜小招标准档 36 秒待机窗口提交。旧版 21.4 fps、帧间隔 p95 48.126 ms，新版 30.0 fps、p95 33.785 ms。影分身三段共 159 帧，旧版提交 116 帧，新版提交 159 帧，p95 33.976 ms。含首次开窗的整轮测试有两次间隔超过 55 ms，最长 63.471 ms。另做三实例并行、加速自动动作压力测试，6 轮未发现片头末帧占位，大号切换回待机最高采到 30.172 MiB。窗口提交数据无法说明物理屏幕的合成与刷新表现。
+- **任务优先**。本机隔离实例运行测试招手，回环往返 3 ms。用 Codex Hook 模拟工作上报后，约 99 ms 内收回分身。30 次 Hook 完整进程耗时 p95 为 47.9 ms，低于 200 ms 硬预算，未达到 25 ms 工程目标。同机隐藏控制台启动的对照组即使忽略上报，p95 也达到 33.3 ms。
+
 ### 0.3.0-alpha.1 交付与隔离实机基线
 
 2026-12-31，Windows 11 x64，基于 `eefbfb4` + Phase 6 打包与验收脚本实测（未签名预览构建，静态链接 `libvpx 1.17.0` + 全套 81 段原始 VP9+Alpha 素材）。
@@ -31,7 +57,7 @@
 
 - **全隔离 Windows E2E 验收**（`scripts/acceptance-v3-windows.ps1` 全部 6 组套件 + 宿主日用环境零污染前后比对，均通过）：
   1. **便携模式隔离**：解压便携 ZIP 后在临时端口启动 `maneki-runtime.exe`，确认 `.\data\runtime.db` / `root-token` / `runtime.lock` 与 81 段 VP9 完整就绪，注册表与日用 `installation.json` 零修改，`graceful-stop` 退出并清理锁文件。
-  2. **常驻内存与核心健康**：`maneki-desktop.exe --smoke-test` 实测全树私有内存 **4.21 MiB**（目标 ≤ 30 MiB），其中 Runtime **2.39 MiB**（目标 ≤ 12 MiB）、Desktop **1.83 MiB**，常驻 WebView2 = **0**，SQLite v6 健康。*(注：无头 `--smoke-test` 为轻量自检态，完整 24 小时驻留与连续动画内存仍需人工长测核验。)*
+  2. **无窗口核心健康检查**。`maneki-desktop.exe --smoke-test` 实测全树私有内存 **4.21 MiB**，其中 Runtime **2.39 MiB**、Desktop **1.83 MiB**、WebView2 = **0**，SQLite v6 健康。开窗内存单独计量，见[开窗对照与流畅度](#开窗对照与流畅度)。
   3. **CLI / Hook / Doctor / Test-Ping / 诊断 / 旧版兼容 / MCP 闭环**：`pair --preset watchdog` 与 `pair --preset bot --mcp-config` 均不泄露明文 token；未签名临时目录 10 次 `maneki hook codex` 完整进程壁钟耗时 min **44.41 ms**、median **46.40 ms**、p95 **49.47 ms**（低于 200 ms 硬预算；注：含 Windows 进程创建与安全扫描开销，高于 25 ms 理想目标，但 `maneki test-ping --host codex` 单次本机回环 RTT 仅 **3 ms**）；`maneki doctor --json` 健康且通过同 socket HMAC；`maneki diagnostics` 输出 `maneki-diagnostics-v1` 且零密钥/令牌泄露；`maneki-runtime.exe C:\legacy\resources\maneki-cli-bundle.mjs hook codex` 在磁盘无 `.mjs` 文件时退出码 `0`；真实 `maneki mcp` stdio JSON-RPC 握手后 `bot` 预设返回 12 个 `express+briefing+remind` 工具，严格排除 `maneki_report_session` 与 `maneki_codex_tool_finished`。
   4. **`dsh-plugin` 线协议兼容**：`maneki-desktop.exe --assistant status` 返回单行 `{"state":"ready"}`；`POST /v1/observations/sessions` 返回 `202` 并携带 `X-Maneki-Project-Parent: 1`、`X-Maneki-Focus-Hint: 1`、`X-Maneki-Wait-Start: 1`。
   5. **优雅停机与锁清理**：`maneki graceful-stop` 退出码 `0`，`runtime.lock` 清除，`--assistant status` 返回 `{"state":"stopped"}`。

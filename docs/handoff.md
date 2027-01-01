@@ -8,6 +8,8 @@
 
 ## v3 当前交付状态与实测基线
 
+2027-01-01 的桌面迭代增加了图文碎碎念、小剧场和内存优化。开窗测试的 9 组角色及尺寸在影分身结束后全树私有内存为 14.85–22.66 MiB，交互峰值另计。详见[开窗对照与流畅度](roadmap.md#开窗对照与流畅度)。以下安装器与无窗口自检数字保留为 2026-12-31 的历史基线。
+
 Maneki v3 已完成纯 Rust Cargo Workspace 全 8 个 crate、纯 Rust Per-User NSIS 安装器（[`installer/maneki-v3.nsi`](../installer/maneki-v3.nsi)）、官方便携 ZIP、可复现打包脚本、自动化隔离 E2E 验收套件及 CI 迁移：
 
 - **自动化门禁**：
@@ -64,14 +66,14 @@ pnpm --filter @maneki-pet/dsh-plugin... test
 自动化隔离验收**不能替代**以下实机人工耐力与交互核验；全部通过前，日用环境保持不替换：
 
 1. **连续 24 小时稳定驻留采样**：
-   - 使用最新构建的 `Maneki-0.3.0-windows-x64-portable.zip` 或 `--native-trial`（独立端口 `18110` 与 `.trial` 数据目录）冷启动并固定角色与位置，连续运行满 24 小时（不中断、不拼接历史采样、不主动睡眠）。
-   - 用既有采样工具记录每 30 秒进程树私有内存、CPU、句柄与健康响应：
+   - 选用包含三个原生程序和 `vp9/vp9-index.json`、不含 `maneki.portable` 的独立候选目录。用 `maneki-desktop.exe --trial --port 18110` 启动试用实例。需要指定数据目录时，给 `--config-dir` 传独立的绝对路径。便携标记会令桌面进入便携模式，无法提供试用计数。
+   - 固定角色和尺寸，保持真实动画可见。先操作菜单、设置、气泡与小剧场，收回分身后开始测量。把两个试用进程的 PID 分别填入 `$desktopId`、`$runtimeId`。使用非默认端口时还要传入同一个 `-Port`。PowerShell 7 x64 每 30 秒采样一次，默认在测试期间阻止系统自动休眠，添加 `-AllowSleep` 可保留原来的电源行为。
      ```powershell
      $out = Join-Path $env:TEMP ("maneki-v3-soak-" + [guid]::NewGuid() + ".jsonl")
      ./scripts/measure-native-soak.ps1 -DesktopId $desktopId -RuntimeId $runtimeId -OutputFile $out
      node scripts/summarize-native-soak.mjs $out
      ```
-   - 达标口径：空闲全树私有内存 ≤ 30 MiB（Runtime ≤ 12 MiB、WebView2 = 0），首尾稳定段私有内存中位数增长 ≤ 5 MiB，无异常退出或漏采。
+   - 用同一进程连续测满 24 小时。全树空闲私有内存 ≤ 30 MiB，Runtime ≤ 12 MiB，WebView2 = 0。第 15–45 分钟和末 30 分钟均需过半样本处于同角色、同尺寸的空闲场景，两段全树私有内存中位数增长 ≤ 5 MiB。窗口、服务、帧推进和采样间隔均须正常。报告单列交互峰值与相邻空闲采样间的平均提交帧率，睡眠、中断或拼接历史样本不能通过。
 2. **多 DPI 物理屏幕跨屏拖动与休眠唤醒**：
    - 在不同缩放比例（如 100% 与 150%）的双显示器间物理拖动角色窗口，核对 `WM_DPICHANGED` 重建清晰度、透明轮廓命中穿透与工作区夹取。
    - 实测真实系统休眠与唤醒后，确认 Runtime 提醒补扫、WS 重连、用量 Last-Known-Good 保鲜标注与桌宠动画正常恢复。
