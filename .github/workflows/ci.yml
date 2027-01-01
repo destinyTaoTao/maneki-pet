@@ -40,19 +40,19 @@ jobs:
       - name: Cache Windows static libvpx 1.17.0
         uses: actions/cache@v4
         with:
-          path: |
-            ${{ runner.temp }}/vcpkg-cache
-            apps/desktop/native/target/vcpkg/installed
-          key: libvpx-x64-msvc-${{ hashFiles('scripts/prepare-libvpx.ps1') }}
-      - name: Prepare static libvpx 1.17.0 and verify VP9 crates
+          # 只缓存二进制包。单独还原 installed/ 会留下缺少 .git 的 vcpkg 源码目录。
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: libvpx-binary-x64-msvc-${{ hashFiles('scripts/prepare-libvpx.ps1') }}
+      - name: Prepare static libvpx 1.17.0
         shell: pwsh
         run: |
           $env:VCPKG_DEFAULT_BINARY_CACHE = Join-Path $env:RUNNER_TEMP 'vcpkg-cache'
           New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
           ./scripts/prepare-libvpx.ps1
-          cargo test -p maneki-render --features vp9 --locked
-          cargo test -p maneki-desktop --features vp9 --locked
-          cargo clippy -p maneki-render -p maneki-desktop --features vp9 --all-targets -- -D warnings
+      - name: Test VP9 renderer and desktop (locked)
+        run: cargo test -p maneki-render -p maneki-desktop --features vp9 --locked
+      - name: Clippy VP9 renderer and desktop (-D warnings)
+        run: cargo clippy -p maneki-render -p maneki-desktop --features vp9 --all-targets --locked -- -D warnings
 
   dsh-plugin:
     name: Retained dsh-plugin Gate (Windows x64)
