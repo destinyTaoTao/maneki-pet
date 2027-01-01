@@ -6,7 +6,7 @@ use std::ptr::{self, NonNull};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 
-use super::{collect_frames, Clip, Request, COLUMNS, SIDE};
+use super::{as_bytes_mut, collect_frames, Clip, Request, COLUMNS, SIDE};
 
 extern "C" {
     fn maneki_vp9_open() -> *mut c_void;
@@ -46,15 +46,15 @@ pub(crate) fn packet<'a>(data: &mut &'a [u8]) -> Option<(&'a [u8], &'a [u8])> {
 }
 
 impl Decoder {
-    fn strip(&self, data: &mut &[u8], pixels: &mut [u32]) -> Option<()> {
-        let stride = SIDE * COLUMNS;
-        if pixels.len() != (stride * SIDE) as usize {
+    fn strip(&self, data: &mut &[u8], pixels: &mut [u32], columns: u32) -> Option<()> {
+        let stride = SIDE * columns;
+        if !matches!(columns, 1 | COLUMNS) || pixels.len() != (stride * SIDE) as usize {
             return None;
         }
-        for column in 0..COLUMNS {
+        for column in 0..columns {
             let (color, mask) = packet(data)?;
             let dst = &mut pixels[(column * SIDE) as usize..];
-            // SAFETY: 解码器按 384 行、每行 384 个 u32 写入列内，跨行步长为 3*384；
+            // SAFETY: 每列写入 384 行、每行 384 个 u32，跨行步长为列数 × 384；
             // 两段输入均在调用期有效且长度已做上限检验，C 侧不保留指针。
             let ok = unsafe {
                 maneki_vp9_write(
@@ -75,12 +75,26 @@ impl Decoder {
     }
 }
 
-/// 解码完整 VP9 动作片段，每次仅展开 3 帧带并通过 WIC Fant 缩放至目标尺寸。
+/// 需要缩小时保留原有三列 WIC Fant 采样网格，每次仅取其中一帧。
 ///
 /// # Safety
 /// 调用方必须在当前线程已初始化 COM。
-pub(super) unsafe fn decode(mut data: &[u8], count: u32, key: &Request) -> Option<Clip> {
+pub(super) unsafe fn decode(
+    mut data: &[u8], count: u32, key: &Request, preview: Option<&mut dyn FnMut(Clip)>,
+) -> Option<Clip> {
+    // 先验证整个双流的包边界与帧数，截断和尾随数据不能进入首批画面。
+    let mut packets = data;
+    for _ in 0..count {
+        packet(&mut packets)?;
+    }
+    if !packets.is_empty() {
+        return None;
+    }
     let decoder = Decoder(NonNull::new(maneki_vp9_open())?);
+    if key.edge >= SIDE {
+        // 1:1 无需第二张 WIC 位图。更大尺寸仍由 Display 使用原有放大与 alpha 裁剪。
+        return collect_frames(count, key, 1, preview, |_, dst| decoder.strip(&mut data, dst, 1));
+    }
     let factory: IWICImagingFactory =
         CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
     let edge = key.edge.min(SIDE);
@@ -97,22 +111,27 @@ pub(super) unsafe fn decode(mut data: &[u8], count: u32, key: &Request) -> Optio
     scale
         .Initialize(&bitmap, COLUMNS * edge, edge, WICBitmapInterpolationModeFant)
         .ok()?;
-    let output = collect_frames(count, key, |_, dst| {
-        let lock = bitmap.Lock(ptr::null(), WICBitmapLockWrite.0 as u32).ok()?;
-        let mut buffer = ptr::null_mut();
-        let mut size = 0;
-        lock.GetDataPointer(&mut size, &mut buffer).ok()?;
-        if buffer.is_null()
-            || !buffer.cast::<u32>().is_aligned()
-            || lock.GetStride().ok()? != stride * 4
-            || size < stride * SIDE * 4
-        {
-            return None;
+    let output = collect_frames(count, key, 1, preview, |i, dst| {
+        let column = i % COLUMNS;
+        if column == 0 {
+            let lock = bitmap.Lock(ptr::null(), WICBitmapLockWrite.0 as u32).ok()?;
+            let mut buffer = ptr::null_mut();
+            let mut size = 0;
+            lock.GetDataPointer(&mut size, &mut buffer).ok()?;
+            if buffer.is_null()
+                || !buffer.cast::<u32>().is_aligned()
+                || lock.GetStride().ok()? != stride * 4
+                || size < stride * SIDE * 4
+            {
+                return None;
+            }
+            let pixels = std::slice::from_raw_parts_mut(buffer.cast::<u32>(), (SIDE * stride) as usize);
+            decoder.strip(&mut data, pixels, COLUMNS)?;
         }
-        let pixels = std::slice::from_raw_parts_mut(buffer.cast::<u32>(), (SIDE * stride) as usize);
-        decoder.strip(&mut data, pixels)?;
-        drop(lock);
-        scale.CopyPixels(ptr::null(), COLUMNS * edge * 4, dst).ok()
+        let rect = WICRect {
+            X: (column * edge) as i32, Y: 0, Width: edge as i32, Height: edge as i32,
+        };
+        scale.CopyPixels(&rect, edge * 4, as_bytes_mut(dst)).ok()
     })?;
     data.is_empty().then_some(output)
 }

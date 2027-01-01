@@ -1,7 +1,7 @@
 //! 已校验角色动作片段（VP9+Alpha / PNG 图集）、稀疏行程像素缓存与头像加载。
 //!
-//! 完整保留 `0.2.0-alpha.10` 验证过的紧凑内存架构：
-//! - 仅缓存每行 `alpha >= HIT_ALPHA` 的非透明像素连续区间（`Span`），透明区域零内存占用；
+//! - 只缓存非透明区间。高 DPI 放大前保留全部非零 alpha，放大后再按命中阈值裁剪；
+//! - 长循环中的相同像素直接共享，任意帧独立绘制，不回放前序帧；
 //! - 文件读取前拒绝重解析点（`REPARSE = 0x400`），严格核验文件字节数与 SHA-256 哈希；
 //! - 可选 Cargo 特性 `vp9` 链接静态 `libvpx 1.17.0` 完整解码既有 81 段 VP9+Alpha 片段；
 //!   默认不开启 `vp9` 时以 WIC PNG 图集回退，保障默认 workspace 构建与测试零外部依赖。
@@ -10,9 +10,12 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+mod block;
+use block::WIDTH as BLOCK;
 pub mod display;
 pub mod portrait;
 #[cfg(all(windows, feature = "vp9"))]
@@ -100,13 +103,67 @@ pub const ACTIVE_ATLAS_EXTENSION: &str = if cfg!(feature = "vp9") { "vp9" } else
 #[derive(Debug, Clone, Copy)]
 struct Span {
     start: u32,
+    source: u32,
     length: u16,
+    bytes: u16,
 }
 
 #[derive(Debug, Clone)]
 struct Frame {
     spans: Vec<Span>,
-    offset: usize,
+}
+
+const INTRO_FRAMES: usize = 6;
+// 首批帧马上开播，第二批将可播放时长补足至 600 ms，避免等整段解完。
+const BUFFERED_FRAMES: usize = 18;
+// 保留 300 ms，给插播结束后重建长循环留出余量。
+const RESUME_FRAMES: usize = 9;
+
+// 每页最多 1 MiB。单个大 Vec 扩容会同时持有新旧两份像素，数十帧时能多占十几 MiB。
+// 同一个区间不会跨页。交付前封存当前页，已交付的片头与继续解码的工作线程共享只读数据。
+const PAGE_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, Clone, Default)]
+struct Pixels {
+    pages: Vec<Arc<Vec<u8>>>,
+    writing: Vec<u8>,
+}
+
+impl Pixels {
+    fn seal(&mut self) {
+        if !self.writing.is_empty() {
+            let mut page = std::mem::take(&mut self.writing);
+            page.shrink_to_fit();
+            self.pages.push(Arc::new(page));
+        }
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> u32 {
+        if self.writing.len() + bytes.len() > PAGE_BYTES {
+            self.seal();
+        }
+        if self.writing.is_empty() {
+            self.writing.reserve_exact(PAGE_BYTES);
+        }
+        let offset = self.pages.len() * PAGE_BYTES + self.writing.len();
+        self.writing.extend_from_slice(bytes);
+        offset as u32
+    }
+
+    fn get(&self, offset: u32, length: usize) -> Option<&[u8]> {
+        let index = offset as usize / PAGE_BYTES;
+        let start = offset as usize % PAGE_BYTES;
+        let page = if index == self.pages.len() {
+            &self.writing
+        } else {
+            self.pages.get(index)?.as_ref()
+        };
+        page.get(start..start + length)
+    }
+
+    fn len(&self) -> usize {
+        self.writing.len() + self.pages.iter().map(|p| p.len()).sum::<usize>()
+    }
 }
 
 impl Frame {
@@ -116,11 +173,17 @@ impl Frame {
         edge: usize,
         left: bool,
         min_alpha: u32,
-        pixels: &mut Vec<u32>,
+        pixels: &mut Pixels,
+        previous: &mut [u32],
     ) -> Option<Self> {
-        let offset = pixels.len();
-        let mut spans = Vec::with_capacity(edge);
-        for (y, line) in strip.chunks_exact(edge * COLUMNS as usize).enumerate() {
+        let mut frame = Self { spans: Vec::with_capacity(edge) };
+        let mut len = 0;
+        let stride = strip.len().checked_div(edge)?;
+        if edge > SIDE as usize || stride < (column + 1) * edge || stride * edge != strip.len() {
+            return None;
+        }
+        let mut mirrored = [0u32; SIDE as usize];
+        for (y, line) in strip.chunks_exact(stride).enumerate() {
             let line = &line[column * edge..(column + 1) * edge];
             let mut end = 0;
             while let Some(gap) = line[end..].iter().position(|p| p >> 24 >= min_alpha) {
@@ -130,24 +193,59 @@ impl Frame {
                     .position(|p| p >> 24 < min_alpha)
                     .map_or(edge, |n| first + n);
                 let x = if left { edge - end } else { first };
-                spans.push(Span {
-                    start: (y * edge + x) as u32,
-                    length: (end - first) as u16,
-                });
+                let start = y * edge + x;
                 let row = &line[first..end];
+                len += row.len();
                 if left {
-                    pixels.extend(row.iter().rev().copied());
+                    let reversed = &mut mirrored[..row.len()];
+                    reversed.copy_from_slice(row);
+                    reversed.reverse();
+                    frame.store_row(start, reversed, pixels, previous);
                 } else {
-                    pixels.extend_from_slice(row);
+                    frame.store_row(start, row, pixels, previous);
                 }
             }
         }
-        let len = pixels.len() - offset;
         if len == 0 || len == edge * edge {
             return None;
         }
-        spans.shrink_to_fit();
-        Some(Self { spans, offset })
+        frame.spans.shrink_to_fit();
+        Some(frame)
+    }
+
+    fn store_row(&mut self, start: usize, row: &[u32], pixels: &mut Pixels, previous: &mut [u32]) {
+        // 与物理坐标对齐，轮廓边缘轻微变化不会使整行的比较错位。
+        let mut x = start;
+        let mut row = row;
+        let mut encoded = [0; block::MAX_BYTES];
+        while !row.is_empty() {
+            let n = row.len().min(BLOCK - x % BLOCK);
+            let (block, rest) = row.split_at(n);
+            let data = block::encode(block, &mut encoded);
+            let bytes = data.len() as u16;
+            // 每个位置仅记一个候选偏移，命中前逐字节比较，无需保留前一整帧。
+            // 0 表示该位置从未写过。像素池的偏移 0 本身是有效的候选。
+            let source = if let Some(slot) = previous.get_mut(x / BLOCK) {
+                if *slot == 0 || pixels.get(*slot - 1, data.len()) != Some(data) {
+                    *slot = pixels.append(data) + 1;
+                }
+                *slot - 1
+            } else {
+                pixels.append(data)
+            };
+            // 同一页连续的读写共享区间描述符，绘制时无需分配。
+            if let Some(last) = self.spans.last_mut().filter(|s| {
+                x != start && s.source + u32::from(s.bytes) == source
+                    && s.source as usize / PAGE_BYTES == source as usize / PAGE_BYTES
+            }) {
+                last.length += n as u16;
+                last.bytes += bytes;
+            } else {
+                self.spans.push(Span { start: x as u32, source, length: n as u16, bytes });
+            }
+            x += n;
+            row = rest;
+        }
     }
 }
 
@@ -155,15 +253,57 @@ impl Frame {
 #[derive(Debug, Clone)]
 pub struct Clip {
     frames: Vec<Frame>,
-    pixels: Vec<u32>,
+    total_frames: usize,
+    pixels: Pixels,
     edge: u32,
     area: usize,
     display_edge: u32,
 }
 
 impl Clip {
+    /// 索引声明的完整时间轴长度，首批帧交付时也不缩短动作时长。
     pub fn frame_count(&self) -> usize {
+        self.total_frames
+    }
+
+    /// 已解码的帧数。片头在播放期间可继续补齐。
+    pub fn ready_frames(&self) -> usize {
         self.frames.len()
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.frames.len() == self.total_frames
+    }
+
+    /// 指定的源帧已就绪，无需保持片头末帧。
+    pub fn has_frame(&self, index: usize) -> bool {
+        !self.frames.is_empty() && (self.is_complete() || index < self.frames.len())
+    }
+
+    /// 插播期间只保留基础循环的开头。每一帧只引用此前已写入的像素，可以安全释放尾页。
+    pub fn retain_intro(&mut self) {
+        if self.frames.len() <= RESUME_FRAMES || self.pixels.len() <= 2 * PAGE_BYTES {
+            return;
+        }
+        self.frames.truncate(RESUME_FRAMES);
+        let Some(end) = self.frames.iter().flat_map(|f| &f.spans)
+            .map(|span| span.source as usize + span.bytes as usize).max() else { return };
+        let last_page = (end - 1) / PAGE_BYTES;
+        self.pixels.pages.truncate(last_page + 1);
+        // 片头可能只跨入下一页几个字节，不能因此额外保留整整 1 MiB。
+        let tail = Arc::make_mut(&mut self.pixels.pages[last_page]);
+        tail.truncate(end - last_page * PAGE_BYTES);
+        tail.shrink_to_fit();
+    }
+
+    fn frame(&self, index: usize) -> &Frame {
+        // 极慢机器上若后续帧尚未就绪，暂时保持最后一张，绝不循环播放片头。
+        let idx = if self.is_complete() {
+            index % self.frames.len()
+        } else {
+            index.min(self.frames.len() - 1)
+        };
+        &self.frames[idx]
     }
 
     pub const fn stored_edge(&self) -> u32 {
@@ -176,7 +316,23 @@ impl Clip {
 
     /// 紧凑像素缓存实际占用字节数。
     pub fn pixel_storage_bytes(&self) -> usize {
-        self.pixels.len() * std::mem::size_of::<u32>()
+        self.pixels.len()
+    }
+
+    fn decode_span(&self, span: &Span, mut dst: &mut [u32]) -> bool {
+        let Some(mut data) = self.pixels.get(span.source, span.bytes as usize) else {
+            return false;
+        };
+        let mut x = span.start as usize;
+        while !dst.is_empty() {
+            let n = dst.len().min(BLOCK - x % BLOCK);
+            let (block, rest) = dst.split_at_mut(n);
+            let Some(next) = block::decode(block, data) else { return false };
+            data = next;
+            dst = rest;
+            x += n;
+        }
+        data.is_empty()
     }
 
     /// 将第 `index` 帧展开至顶向下预乘 BGRA 缓冲 `dst`。
@@ -185,13 +341,12 @@ impl Clip {
             return false;
         }
         dst.fill(0);
-        let frame = &self.frames[index % self.frames.len()];
-        let mut src = &self.pixels[frame.offset..];
+        let frame = self.frame(index);
         for span in &frame.spans {
-            let (row, rest) = src.split_at(span.length as usize);
             let x = span.start as usize;
-            dst[x..x + row.len()].copy_from_slice(row);
-            src = rest;
+            if !self.decode_span(span, &mut dst[x..x + span.length as usize]) {
+                return false;
+            }
         }
         true
     }
@@ -212,15 +367,14 @@ impl Clip {
             ((u64::from(y) * u64::from(self.edge)) / u64::from(self.display_edge)) as u32
         };
         let target = sy * self.edge + sx;
-        let frame = &self.frames[index % self.frames.len()];
-        let mut offset = frame.offset;
+        let frame = self.frame(index);
         for span in &frame.spans {
             let span_end = span.start + u32::from(span.length);
             if target >= span.start && target < span_end {
-                let pixel = self.pixels[offset + (target - span.start) as usize];
-                return (pixel >> 24) >= HIT_ALPHA;
+                let mut row = [0; SIDE as usize];
+                return self.decode_span(span, &mut row[..span.length as usize])
+                    && row[(target - span.start) as usize] >> 24 >= HIT_ALPHA;
             }
-            offset += usize::from(span.length);
         }
         false
     }
@@ -293,6 +447,17 @@ fn sha256_hex(_bytes: &[u8]) -> Option<String> {
 
 /// 按白名单索引校验并加载动作片段（开启 `vp9` 时走静态 `libvpx`，否则走 WIC PNG）。
 pub fn load_with_index(index: &AtlasIndex, root: &Path, key: &Request) -> Option<Clip> {
+    load_with_preview(index, root, key, None)
+}
+
+/// 同一轮后台解码在第 6、18 帧交付逐步延长的片头，再返回完整片段。整个文件先验长度和 SHA-256。
+/// 最终结果仍可能因后续帧无效而失败，调用方须撤下不完整片段。
+pub fn load_with_preview(
+    index: &AtlasIndex,
+    root: &Path,
+    key: &Request,
+    preview: Option<&mut dyn FnMut(Clip)>,
+) -> Option<Clip> {
     let entry = index.lookup(&key.character, &key.clip)?;
     if !(112..=1120).contains(&key.edge)
         || !(3..=120).contains(&entry.frames)
@@ -316,9 +481,9 @@ pub fn load_with_index(index: &AtlasIndex, root: &Path, key: &Request) -> Option
                 return None;
             };
             #[cfg(feature = "vp9")]
-            let result = vp9::decode(&data, entry.frames, key);
+            let result = vp9::decode(&data, entry.frames, key, preview);
             #[cfg(not(feature = "vp9"))]
-            let result = decode_png(&data, entry.frames, key);
+            let result = decode_png(&data, entry.frames, key, preview);
             if should_uninit {
                 CoUninitialize();
             }
@@ -327,13 +492,15 @@ pub fn load_with_index(index: &AtlasIndex, root: &Path, key: &Request) -> Option
     }
     #[cfg(not(windows))]
     {
-        let _ = data;
+        let _ = (data, preview);
         None
     }
 }
 
 #[cfg(all(windows, not(feature = "vp9")))]
-unsafe fn decode_png(png: &[u8], frames: u32, key: &Request) -> Option<Clip> {
+unsafe fn decode_png(
+    png: &[u8], frames: u32, key: &Request, preview: Option<&mut dyn FnMut(Clip)>,
+) -> Option<Clip> {
     use windows::Win32::Graphics::Imaging::*;
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 
@@ -369,53 +536,66 @@ unsafe fn decode_png(png: &[u8], frames: u32, key: &Request) -> Option<Clip> {
     scale
         .Initialize(&convert, width, rows * edge, WICBitmapInterpolationModeFant)
         .ok()?;
-    collect_frames(frames, key, |y, bytes| {
+    collect_frames(frames, key, COLUMNS, preview, |y, strip| {
         let area = WICRect {
             X: 0,
             Y: (y * edge) as i32,
             Width: width as i32,
             Height: edge as i32,
         };
-        scale.CopyPixels(&area, width * 4, bytes).ok()
+        scale.CopyPixels(&area, width * 4, as_bytes_mut(strip)).ok()
     })
+}
+
+#[cfg(windows)]
+fn as_bytes_mut(pixels: &mut [u32]) -> &mut [u8] {
+    // SAFETY: 所有位模式都是有效 u32。独占借用只用于同一缓冲的 WIC 写入。
+    unsafe { std::slice::from_raw_parts_mut(pixels.as_mut_ptr().cast(), std::mem::size_of_val(pixels)) }
 }
 
 #[cfg(windows)]
 pub(super) fn collect_frames(
     frames: u32,
     key: &Request,
-    mut read: impl FnMut(u32, &mut [u8]) -> Option<()>,
+    columns: u32,
+    mut preview: Option<&mut dyn FnMut(Clip)>,
+    mut read: impl FnMut(u32, &mut [u32]) -> Option<()>,
 ) -> Option<Clip> {
     let edge = key.edge.min(SIDE);
     let min_alpha = if key.edge > SIDE { 1 } else { HIT_ALPHA };
-    let mut strip = vec![0u32; (COLUMNS * edge * edge) as usize];
-    let mut result = Vec::with_capacity(frames as usize);
-    let mut pixels = Vec::with_capacity((edge * edge * frames / 4) as usize);
-    for y in 0..frames / COLUMNS {
-        // SAFETY: `strip` 为独占可写 `u32` 缓冲，字节视图仅用于本次 WIC/VP9 拷贝。
-        let bytes = unsafe {
-            std::slice::from_raw_parts_mut(strip.as_mut_ptr().cast::<u8>(), strip.len() * 4)
-        };
-        read(y, bytes)?;
-        for column in 0..COLUMNS {
-            result.push(Frame::from_strip(
+    let mut strip = vec![0u32; (columns * edge * edge) as usize];
+    let area = (edge * edge) as usize;
+    let mut previous = vec![0; area.div_ceil(BLOCK)];
+    let mut clip = Clip {
+        frames: Vec::with_capacity(frames as usize),
+        total_frames: frames as usize,
+        pixels: Pixels::default(),
+        edge,
+        area,
+        display_edge: key.edge,
+    };
+    for y in 0..frames / columns {
+        read(y, &mut strip)?;
+        for column in 0..columns {
+            clip.frames.push(Frame::from_strip(
                 &strip,
                 column as usize,
                 edge as usize,
                 key.left,
                 min_alpha,
-                &mut pixels,
+                &mut clip.pixels,
+                &mut previous,
             )?);
         }
+        if matches!(clip.frames.len(), INTRO_FRAMES | BUFFERED_FRAMES) && !clip.is_complete() {
+            if let Some(send) = &mut preview {
+                clip.pixels.seal();
+                send(clip.clone());
+            }
+        }
     }
-    pixels.shrink_to_fit();
-    Some(Clip {
-        frames: result,
-        pixels,
-        edge,
-        area: (edge * edge) as usize,
-        display_edge: key.edge,
-    })
+    clip.pixels.seal();
+    Some(clip)
 }
 
 #[cfg(test)]
@@ -431,11 +611,12 @@ mod tests {
         strip[base + 33] = 0x0f01_0101; // 低于 HIT_ALPHA=16
         strip[base + 59] = 0x1010_1010;
         for left in [false, true] {
-            let mut pixels = Vec::new();
-            let frame = Frame::from_strip(&strip, 1, edge, left, HIT_ALPHA, &mut pixels).unwrap();
+            let mut pixels = Pixels::default();
+            let frame = Frame::from_strip(&strip, 1, edge, left, HIT_ALPHA, &mut pixels, &mut []).unwrap();
             assert_eq!(frame.spans.iter().map(|s| s.length).sum::<u16>(), 2);
             let clip = Clip {
                 frames: vec![frame],
+                total_frames: 1,
                 edge: edge as u32,
                 area: edge * edge,
                 display_edge: edge as u32,
@@ -454,6 +635,125 @@ mod tests {
             assert!(!clip.hit_test(0, 0, 0));
             let below_x = if left { (edge - 1 - 33) as u32 } else { 33 };
             assert!(!clip.hit_test(0, below_x, 3));
+        }
+    }
+
+    #[test]
+    fn repeated_and_shifted_rows_share_pixels_without_changing_random_access_or_alpha() {
+        let edge = 53usize; // 行边界和像素块错开
+        let area = edge * edge;
+        let mut previous = vec![0; area.div_ceil(BLOCK)];
+        let mut frames = Vec::new();
+        let mut pixels = Pixels::default();
+        let mut expected = Vec::new();
+        let mut strip = vec![0u32; COLUMNS as usize * area];
+        for i in 0..9 {
+            let mut original = vec![0; area];
+            for y in 1..edge - 1 {
+                let lo = if i == 3 { 6 } else { 3 };
+                for x in lo..edge - 2 {
+                    let p = match (i, x) {
+                        (4, 17..=20) => 0,
+                        (5, 7) => 0x0f00_0000,
+                        (6, 29) => 0x1001_0101,
+                        _ => 0xfe00_0000 | ((y * edge + x) as u32),
+                    };
+                    original[y * edge + x] = if p >> 24 < HIT_ALPHA { 0 } else { p };
+                }
+                let src = y * edge;
+                let dst = (y * COLUMNS as usize + i % COLUMNS as usize) * edge;
+                strip[dst..dst + edge].copy_from_slice(&original[src..src + edge]);
+            }
+            let frame = Frame::from_strip(
+                &strip, i % COLUMNS as usize, edge, false, HIT_ALPHA, &mut pixels, &mut previous,
+            ).unwrap();
+            expected.push(original);
+            frames.push(frame);
+        }
+        let clip = Clip { total_frames: frames.len(), frames, pixels, edge: edge as u32, area, display_edge: edge as u32 };
+        let original_bytes = expected.iter().flatten().filter(|p| **p != 0).count() * size_of::<u32>();
+        assert!(clip.pixel_storage_bytes() < original_bytes / 2);
+        let mut dst = vec![u32::MAX; area];
+        for i in [8, 3, 1, 4, 2, 5, 6, 7, 0, 9, 16] {
+            assert!(clip.paint(i, &mut dst));
+            assert_eq!(dst, expected[i % expected.len()]);
+            for (pos, &p) in dst.iter().enumerate() {
+                assert_eq!(
+                    clip.hit_test(i, (pos % edge) as u32, (pos / edge) as u32),
+                    p >> 24 >= HIT_ALPHA,
+                );
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn progressive_delivery_covers_slow_decode_without_changing_any_source_frame() {
+        for columns in [1, COLUMNS] {
+            let key = Request::new("starlight-neko", "idle", 112, false);
+            let mut previews = Vec::new();
+            let full = collect_frames(30, &key, columns, Some(&mut |clip| previews.push(clip)), |row, strip| {
+                strip.fill(0);
+                for col in 0..columns {
+                    let x = (col * 112) as usize;
+                    strip[x..x + 32].fill(0xff11_2233);
+                    strip[x + 10] = 0xff00_0000 + row * columns + col;
+                }
+                Some(())
+            }).unwrap();
+            assert_eq!(previews.len(), 2);
+            let mut line = vec![0; 112 * 112];
+            for (partial, count) in previews.iter().zip([6, 18]) {
+                assert!(Arc::ptr_eq(&partial.pixels.pages[0], &full.pixels.pages[0]));
+                assert_eq!(partial.frame_count(), 30);
+                assert!(!partial.has_frame(count));
+                for frame in 0..=count {
+                    assert!(partial.paint(frame, &mut line));
+                    assert_eq!(line[10], 0xff00_0000 + frame.min(count - 1) as u32);
+                }
+            }
+            for frame in 0..60 {
+                assert!(full.paint(frame, &mut line));
+                assert_eq!(line[10], 0xff00_0000 + (frame % 30) as u32);
+            }
+        }
+    }
+
+    #[test]
+    fn consecutive_offsets_across_a_page_boundary_are_not_merged() {
+        let mut pixels = Pixels::default();
+        let mut frame = Frame { spans: Vec::new() };
+        let row = [0xff12_3456; 2 * BLOCK];
+        let block_bytes = block::encode(&row[..BLOCK], &mut [0; block::MAX_BYTES]).len();
+        pixels.writing = vec![0; PAGE_BYTES - block_bytes];
+        frame.store_row(0, &row, &mut pixels, &mut [0; 2]);
+        assert_eq!(frame.spans.len(), 2);
+        assert_eq!(frame.spans[0].source as usize, PAGE_BYTES - block_bytes);
+        assert_eq!(frame.spans[1].source as usize, PAGE_BYTES);
+        for span in frame.spans {
+            let saved = pixels.get(span.source, span.bytes as usize).unwrap();
+            let mut dst = [0; BLOCK];
+            assert_eq!(block::decode(&mut dst, saved), Some(&[][..]));
+            assert_eq!(dst, row[..BLOCK]);
+        }
+    }
+
+    #[test]
+    fn duplicate_frame_is_valid_but_transparent_and_full_frames_still_fail() {
+        let edge = 32;
+        let mut strip = vec![0u32; COLUMNS as usize * edge * edge];
+        let mut previous = vec![0; (edge * edge).div_ceil(BLOCK)];
+        let mut pixels = Pixels::default();
+        strip[4..12].fill(0x0100_0000);
+        for _ in 0..2 {
+            let f = Frame::from_strip(&strip, 0, edge, false, 1, &mut pixels, &mut previous).unwrap();
+            assert_eq!(f.spans.len(), 1);
+            // 两个四像素短块各占 2 字节标志、4 字节原色及 3 个单字节差值。
+            assert_eq!(pixels.len(), 18);
+        }
+        for color in [0, 0xffff_ffff] {
+            strip.fill(color);
+            assert!(Frame::from_strip(&strip, 0, edge, false, 1, &mut pixels, &mut previous).is_none());
         }
     }
 

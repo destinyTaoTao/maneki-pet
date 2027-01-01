@@ -58,7 +58,7 @@ int maneki_vp9_write(ClipDecoder *clip, const uint8_t *rgb, uint32_t rgb_len,
                      const uint8_t *mask, uint32_t mask_len, uint32_t *dst, uint32_t stride) {
     const vpx_image_t *image = frame(&clip->color, rgb, rgb_len);
     const vpx_image_t *alpha = frame(&clip->alpha, mask, mask_len);
-    if (!image || !alpha || stride != SIDE * 3) return 0;
+    if (!image || !alpha || (stride != SIDE && stride != SIDE * 3)) return 0;
     for (int y = 0; y < SIDE; ++y) {
         const uint8_t *luma = image->planes[0] + y * image->stride[0];
         const uint8_t *u = image->planes[1] + (y / 2) * image->stride[1];
