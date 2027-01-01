@@ -299,6 +299,7 @@ stdio 桥读取 `MANEKI_RUNTIME_URL`（缺省 `http://127.0.0.1:18100`）与 `MA
 - **内存预算**：
   - 安全硬红线：Windows 空闲全相关进程树私有内存 ≤ 300 MiB（其中 Runtime ≤ 75 MiB）。
   - **v3 纯 Rust 工程目标**：Windows 空闲全相关进程树私有内存 **≤ 30 MiB**（其中 Runtime **≤ 12 MiB**），常驻 WebView2 为 **0 MiB**，24 小时驻留首尾同场景稳定段中位数增长 ≤ 5 MiB。
+  - **开窗测量口径**：只在隔离试用主窗标记内置角色、物理边长、粗粒度场景（空闲动画、临时动作、浮层、其他）和成功提交源帧的循环计数（模 4096，片头未加载完时的末帧占位不计）。桌宠不写测量文件，不含窗口内容、宿主、会话和凭证。采样器校验试用目录、端口及进程，报告全部样本的峰值，单列空闲数据和相邻同场景空闲采样间的平均提交帧率。比较第 15 至 45 分钟和最后 30 分钟同角色、同边长的空闲段，两段内空闲采样均须过半。丢失窗口、退回静态占位、空闲帧计数停滞或缺少可比空闲样本不能视为通过。
 - 桌宠每 5 秒**续约**时可复用固定读查询的 SQLite 预编译语句（Rust `rusqlite::Connection::prepare_cached`）与显式时区解析。语句归各自数据库连接所有，每次重新绑定并执行。权限、勿扰、偏好与预算不缓存查询结果。
 - **延迟预算**：
   - 事件到动画首帧：v3 目标 p95 **< 100 ms**（硬预算 < 300 ms）；
@@ -387,7 +388,7 @@ packages/
   - 允许用户或桌面「连接」页通过真实 `clients/<host>-watchdog.json`（`observe` 权限）发起端到端通路自检。
   - 在既有 `POST /v1/observations/event` 请求体上增量支持可选布尔字段 `testPing: true`（仅接受合法 `host` 与固定前缀合成会话 ID `maneki-ping-<uuid>`，长度与字符集沿用现有规则；不携带路径或正文）。Runtime 对 `testPing: true` 施加逐客户端限流（每客户端每分钟最多 6 次，超限返回 `429 test_ping_rate_limited`），防止被攻陷的 `observe` 客户端刷屏扰动桌宠。
   - Runtime 鉴权通过后返回 `202 { accepted: true, testPing: true, receivedAt }`，仅向桌面广播临时 WS 事件 `observations.test_ping`（`{ host, clientId, receivedAt }`），**不写入活动会话表、不改变 `waitingCount` 或聚合 `PetState`、不触发完成庆祝、3 秒自动过期**。
-  - 桌面收到 `observations.test_ping` 后，无论勿扰开关是否开启，均向当前打开的「连接」详情卡或新手引导实时回传“✓ 本机通道正常（延迟 XX ms）”验证回执（因属于用户主动发起的验证交互）；勿扰关闭时同步触发桌宠招手一次并展示简短确认气泡，勿扰开启时抑制桌面气泡弹出。下方继续展示宿主真实事件等待状态，收到首个真实 Hook 事件即自动转为“✓ 已收到真实事件”。若目标 Runtime 为旧版并拒绝 `testPing`（HTTP 400），CLI 返回 `runtime_upgrade_required` 且不发送脏会话。
+  - 桌面收到 `observations.test_ping` 后，无论勿扰开关是否开启，均在当前打开的「连接」详情卡或新手引导显示“✓ 本机通道正常”。只有本机发起并实际测量了往返耗时才在卡片上追加毫秒数。外部 WS 回执只有接收时间，不沿用其他请求的延迟。勿扰关闭时招手一次并展示简短确认气泡，待答与提醒优先。勿扰开启时抑制桌面气泡弹出。下方继续展示宿主真实事件等待状态，收到首个真实 Hook 事件即自动转为“✓ 已收到真实事件”。若目标 Runtime 为旧版并拒绝 `testPing`（HTTP 400），CLI 返回 `runtime_upgrade_required` 且不发送脏会话。
 
 ### 10.6 v3 订阅额度保鲜与消耗速率语义
 
@@ -402,7 +403,9 @@ packages/
 以下规范取代第 7 节中 alpha.10 的 GDI 列表绘制、分页菜单与 WebView2 迁移方式，保留三套角色、动作包校验、桌宠游走、勿扰与安全边界：
 
 - **两级原生渲染与零空闲 GPU 占用**：
-  - **角色画布窗口**：保持轻量化 `UpdateLayeredWindow` + 静态 `libvpx 1.17.0` VP9 预乘帧解码与精确透明轮廓命中（默认 `224×224 dip`，设置可选 `小 176` / `标准 224` / `大 264 dip`）。
+  - **角色画布窗口**：保持轻量化 `UpdateLayeredWindow` + 静态 `libvpx 1.17.0` VP9 预乘帧解码与精确透明轮廓命中（默认 `224×224 dip`，设置可选 `小 176` / `标准 224` / `大 264 dip`）。按 30 fps 的源时间轴提交，后台校验文件与包边界后可先交付片头。长循环按实际像素相等复用缓存，对其余像素无损保存颜色差值，保持原始缩放、透明度和逐帧命中。浮层绘制停止 500 ms 后可回收绘图表面，保留窗口、原生输入与焦点。
+  - **本机小剧场**是单主窗和原地点播的特例。只有用户在「形象」里主动选择影分身、跳舞或捣乱，才可在当前工作区内短时编排动作与位移。影分身临时创建两个不激活、穿透输入的分层窗口，共用主角的解码数据。结束、打断或解码失败后释放分身并恢复位置。普通单动作预览和外部 `play` 仍只原地播放一次，不暴露编舞、分身或移动接口。
+  - **图文碎碎念**复用轻陪伴 v1 和本机角色头像，以正文为主。素材不可用时退回文字和本地装饰。外部表达与系统提醒仅排版纯文本，不能指定图片或触发下载。
   - **环境状态胶囊、气泡与星弧浮坞（Arc Dock）**：采用 `WS_EX_LAYERED` + 懒加载 Direct2D 预乘 BGRA 位图 + 柔和多层投影（彻底废除 `CreateRoundRectRgn`）；透明表面文字强制使用 `D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE` 与调优 `IDWriteRenderingParams`，避免 ClearType 彩边。
   - **功能浮出面板（进度 / 用量 / 设置 / 引导）**：采用 `WS_POPUP | WS_EX_TOOLWINDOW` + Win11 `DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND` + `DWMWA_BORDER_COLOR` + `DWMSBT_TRANSIENTWINDOW`（Acrylic，Win10 自动降级为高质感半透明纸笺）+ Direct2D + ClearType。共享单个 `ID2D1Factory1` 与 `IDWriteFactory`，**浮窗与气泡渲染目标在打开时懒创建、关闭时立即销毁并释放位图缓冲**。
   - **DPI 与排版**：声明 `PER_MONITOR_AWARE_V2`，`WM_DPICHANGED` 按物理像素重建表面；字体栈为 `Microsoft YaHei UI`（CJK）+ `Segoe UI Variable Text`（拉丁）+ `Cascadia Mono`（百分比、倒计时、内存、端口、短 ID 强制启用 OpenType `tnum` 等宽数字）；1 dip 边框吸附物理半像素；按需步进微动效（180 ms 星弧展开、160 ms 气泡、140 ms 面板切换、240 ms 进度条），检测 `SPI_GETCLIENTAREAANIMATION == false` 时立即关闭动效。
